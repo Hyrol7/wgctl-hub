@@ -172,6 +172,41 @@ def test_public_site_log_skip(hub_en):
     assert "@nolog" not in block("hook")
 
 
+def test_site_paths(hub_en):
+    """--paths: only these paths reach the backend, on the public and the VPN path; the rest gets 404 at the hub."""
+    import subprocess
+    import sys
+    from conftest import WGCTL
+    hub_en.run("site", "add", "in-hook", "http://127.0.0.1:8787")
+    hub_en.run("site", "add", "other", "http://127.0.0.1:8788")
+    hub_en.run("add", "laptop", "--sites", "*", "--admin")
+    hub_en.run("cloudflare", "--zone", "0123456789abcdef0123456789abcdef")
+    subprocess.run([sys.executable, "-I", str(WGCTL), "site", "set", "in-hook", "--public", "on"],
+                   env=dict(hub_en.env, WGCTL_CF_FAKE="1"), check=True, capture_output=True)
+
+    def public():
+        return hub_en.read("/etc/caddy/wgctl.caddy").split("in-hook.example.org {", 1)[1].split("\n}", 1)[0]
+
+    def vpn():
+        wild = hub_en.read("/etc/caddy/wgctl.caddy").split("*.example.org {", 1)[1]
+        return wild.split("handle @site_in_hook {", 1)[1].split("\n\t}", 1)[0]
+
+    assert "@paths" not in public() and "@paths" not in vpn(), "without --paths the whole site is forwarded"
+    hub_en.run("site", "set", "in-hook", "--paths", "/hook/*", "--paths", "/health")
+    pub = public()
+    assert "\t@paths_in_hook path /hook/* /health\n\thandle @paths_in_hook {\n\t\treverse_proxy http://127.0.0.1:8787" in pub
+    assert pub.index("handle @paths_in_hook") < pub.index("rewrite * /notfound.html"), "everything else: 404"
+    v = vpn()
+    assert "@paths_in_hook path /hook/* /health" in v and "header_up -Cf-Connecting-Ip" in v and "notfound.html" in v
+    assert "@paths" not in hub_en.read("/etc/caddy/wgctl.caddy").split("handle @site_other {", 1)[1].split("\n\t}", 1)[0]
+    listed = [x for x in json.loads(hub_en.run("site", "list", "--json").stdout) if x["name"] == "in-hook"][0]
+    assert listed["paths"] == ["/hook/*", "/health"]
+    for bad in ("hook", "/a b", "/x{y}"):
+        assert hub_en.run("site", "set", "in-hook", f"--paths={bad}", ok=False).returncode != 0, bad
+    hub_en.run("site", "set", "in-hook", "--paths", "none")
+    assert "@paths" not in public() and "paths" not in [x for x in json.loads(hub_en.run("site", "list", "--json").stdout) if x["name"] == "in-hook"][0]
+
+
 def test_vpn_site_log_and_cf_headers(hub_en):
     hub_en.run("site", "add", "vpnhook", "http://127.0.0.1:8791")
     hub_en.run("site", "add", "plain", "http://127.0.0.1:8792")
