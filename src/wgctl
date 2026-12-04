@@ -99,6 +99,8 @@ CADDYFILE = P("/etc/caddy/Caddyfile")
 CADDY_GEN = P("/etc/caddy/wgctl.caddy")
 CADDY_ENV = P("/etc/caddy/cloudflare.env")
 CADDY_CERTS = P("/var/lib/caddy/.local/share/caddy/certificates")
+AOP_DIR = P("/etc/wgctl/aop")                        # Authenticated Origin Pulls: our own CA (key root-only)
+AOP_CA = P("/etc/caddy/wgctl-aop-ca.pem")            # the CA certificate Caddy checks Cloudflare against
 LOG = P("/var/log/wgctl.log")
 LOCK = P("/run/wgctl.lock")
 OUTBOX = P("/var/lib/wgctl/outbox.json")
@@ -711,9 +713,15 @@ def render_caddy(st):
             L += proxy_lines(s, 3, strip_cf=True) + ["\t\t}"]
         L += ["\t\thandle {"] + stub_lines("noaccess", 403, 3) + ["\t\t}", "\t}", ""]
     L += ["\thandle {"] + stub_lines("notfound", 404, 2) + ["\t}", "}"]
+    pub_tls = tls
+    if aop_on(st):
+        # Authenticated Origin Pulls: without a client certificate from our own CA (which only Cloudflare
+        # holds, for this zone) the TLS handshake fails. Only the public blocks: the VPN path has no certificate.
+        auth = ["\t\tclient_auth {", "\t\t\tmode require_and_verify", f"\t\t\ttrust_pool file {AOP_CA}", "\t\t}"]
+        pub_tls = (["\ttls internal {"] + auth + ["\t}"]) if tls == ["\ttls internal"] else tls[:-1] + auth + ["\t}"]
     for name in sorted(n for n, s in st["sites"].items() if s.get("public")):
         L += ["", T("# Публічний сайт: лише через Cloudflare (443 на {0} відкритий тільки для Cloudflare)", PUBLIC_IP),
-              f"{name}.{DOMAIN} {{", f"\tbind {PUBLIC_IP}"] + tls + caddy_log_lines(1, st["sites"][name].get("log", "full")) + [""]
+              f"{name}.{DOMAIN} {{", f"\tbind {PUBLIC_IP}"] + pub_tls + caddy_log_lines(1, st["sites"][name].get("log", "full")) + [""]
         skip = st["sites"][name].get("log_skip") or []
         if skip and st["sites"][name].get("log", "full") != "off":
             L += [f"\t@nolog path {' '.join(skip)}", "\tlog_skip @nolog", ""]       # a separate block: its own log
@@ -1446,7 +1454,176 @@ def cmd_cloudflare(a):
                 die(T("Zone ID: 32 символи 0-9a-f"))
             st.setdefault("cloudflare", {})["zone"] = a.zone
             save(st)
+        if a.aop == "on":
+            aop_enable(st)
+        elif a.aop == "off":
+            aop_disable(st)
+        elif a.aop == "renew":
+            aop_renew(st)
     print(T("Зона Cloudflare: {0}", st.get('cloudflare', {}).get('zone') or T("не задано")))
+    aop = st.get("cloudflare", {}).get("aop", {})
+    if aop.get("enabled"):
+        print(T("Authenticated Origin Pulls: увімкнено, сертифікат Cloudflare дійсний до {0} (ще {1} дн)",
+                fmt_ts(aop.get("expires", 0))[:10], aop_days_left(st)))
+    else:
+        print(T("Authenticated Origin Pulls: вимкнено (wgctl cloudflare --aop on)"))
+
+
+# ---- Authenticated Origin Pulls (zone-level, our own CA) -----------------------------------------
+# The firewall already lets only Cloudflare addresses reach 443 on the public IP, but any Cloudflare
+# customer could point a proxied record of their own at this IP. With zone-level AOP Cloudflare
+# presents a client certificate that only this zone has, signed by a CA that only this hub has,
+# and Caddy refuses the TLS handshake for public sites without it.
+AOP_CA_DAYS, AOP_LEAF_DAYS, AOP_WARN_DAYS = 3650, 730, 30
+AOP_PERM_HINT = T("Токену Cloudflare потрібен ще дозвіл Zone -> SSL and Certificates -> Edit (dash.cloudflare.com -> My Profile -> API Tokens)")
+
+
+def aop_on(st):
+    return bool(st.get("cloudflare", {}).get("aop", {}).get("enabled"))
+
+
+def aop_days_left(st):
+    return max(0, (int(st.get("cloudflare", {}).get("aop", {}).get("expires", 0)) - now()) // 86400)
+
+
+def aop_ca():
+    """Our CA for Cloudflare's client certificate: created once, the key never leaves /etc/wgctl/aop."""
+    key, pem = f"{AOP_DIR}/ca.key", f"{AOP_DIR}/ca.pem"
+    if not (os.path.exists(key) and os.path.exists(pem)):
+        os.makedirs(AOP_DIR, mode=0o700, exist_ok=True)
+        os.chmod(AOP_DIR, 0o700)
+        run(["openssl", "req", "-x509", "-newkey", "rsa:4096", "-nodes", "-keyout", key + ".tmp", "-out", pem,
+             "-days", str(AOP_CA_DAYS), "-subj", f"/CN={DOMAIN} wgctl origin pull CA",
+             "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign"])
+        os.chmod(key + ".tmp", 0o600)
+        os.replace(key + ".tmp", key)
+    write_file(AOP_CA, open(pem).read(), 0o644)        # public: Caddy (user caddy) reads it
+    return key, pem
+
+
+def aop_leaf():
+    """A new client certificate for Cloudflare, signed by our CA. Returns (certificate, key, expires)."""
+    ca_key, ca_pem = aop_ca()
+    with tempfile.TemporaryDirectory() as d:
+        ext = f"{d}/ext.cnf"
+        with open(ext, "w") as f:
+            f.write("basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth\n")
+        run(["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{d}/leaf.key",
+             "-out", f"{d}/leaf.csr", "-subj", f"/CN={DOMAIN}"])
+        run(["openssl", "x509", "-req", "-in", f"{d}/leaf.csr", "-CA", ca_pem, "-CAkey", ca_key,
+             "-set_serial", str(int.from_bytes(os.urandom(15), "big")), "-days", str(AOP_LEAF_DAYS),
+             "-sha256", "-extfile", ext, "-out", f"{d}/leaf.pem"])
+        cert, key = open(f"{d}/leaf.pem").read(), open(f"{d}/leaf.key").read()
+    return cert, key, now() + AOP_LEAF_DAYS * 86400
+
+
+def aop_upload(st):
+    """Uploads a new client certificate and waits until Cloudflare has deployed it. Returns (id, expires)."""
+    zone = cf_zone(st)
+    cert, key, expires = aop_leaf()
+    print(T("Завантажую сертифікат у Cloudflare..."))
+    res = cf_api("POST", f"/zones/{zone}/origin_tls_client_auth", {"certificate": cert, "private_key": key})["result"]
+    cid = res["id"]
+    if not cid.startswith("fake"):
+        for _ in range(60):
+            status = cf_api("GET", f"/zones/{zone}/origin_tls_client_auth/{cid}")["result"].get("status")
+            if status == "active":
+                break
+            if status and "timed_out" in status:
+                die(T("Cloudflare не зміг розгорнути сертифікат ({0}). Спробуйте ще раз пізніше", status))
+            time.sleep(5)
+        else:
+            die(T("Cloudflare розгортає сертифікат довше 5 хв. Повторіть команду пізніше"))
+    return cid, expires
+
+
+def aop_check(st):
+    """After Caddy started asking for the certificate: public sites must still work through Cloudflare,
+    and a direct connection to the public IP without the certificate must be refused. Returns an error or ''."""
+    if os.environ.get("WGCTL_CF_FAKE") or TEST_TLS or DRY:
+        return ""
+    pub = sorted(n for n, s in st["sites"].items() if s.get("public"))
+    if not pub:
+        return ""
+    host = f"{pub[0]}.{DOMAIN}"
+    code = None
+    for _ in range(9):                     # Cloudflare needs a few seconds to start sending the certificate
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"https://{host}/", method="HEAD"), timeout=20) as r:
+                code = r.status
+        except urllib.error.HTTPError as e:
+            code = e.code
+        except Exception:
+            code = None
+        if code and not 520 <= code <= 527:
+            break
+        time.sleep(10)
+    else:
+        return T("{0} через Cloudflare відповідає {1}", host, code) if code else T("{0} через Cloudflare не відповідає", host)
+    try:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        import socket
+        with socket.create_connection((PUBLIC_IP, 443), timeout=10) as raw, ctx.wrap_socket(raw, server_hostname=host) as c:
+            c.sendall(f"HEAD / HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
+            if c.recv(64).startswith(b"HTTP/"):
+                return T("{0} відповідає напряму без сертифіката Cloudflare", host)
+    except (OSError, ssl.SSLError):
+        pass                               # refused: as it should be
+    return ""
+
+
+def aop_enable(st):
+    cf = st.setdefault("cloudflare", {})
+    cf_zone(st)
+    print(AOP_PERM_HINT)
+    aop = cf.get("aop", {})
+    if not aop.get("cert_id"):
+        cid, expires = aop_upload(st)
+        aop = cf["aop"] = {"enabled": False, "cert_id": cid, "expires": expires}
+        save(st)
+    cf_api("PUT", f"/zones/{cf_zone(st)}/origin_tls_client_auth/settings", {"enabled": True})
+    aop["enabled"] = True
+    save(st)
+    apply_caddy(st)
+    err = aop_check(st)
+    if err:
+        aop["enabled"] = False                  # back to the previous Caddy config; Cloudflare may keep sending the certificate
+        save(st)
+        apply_caddy(st)
+        die(T("AOP не ввімкнено: {0}. Caddy повернуто до попереднього стану", err))
+    log(T("EVENT:security Увімкнено Authenticated Origin Pulls для публічних сайтів"))
+    print(T("Готово: публічні сайти приймають з'єднання лише від Cloudflare з сертифікатом вашої зони"))
+
+
+def aop_disable(st):
+    cf = st.setdefault("cloudflare", {})
+    aop = cf.get("aop", {})
+    aop["enabled"] = False                      # Caddy first: it stops asking before Cloudflare stops sending
+    save(st)
+    apply_caddy(st)
+    zone = cf_zone(st)
+    cf_api("PUT", f"/zones/{zone}/origin_tls_client_auth/settings", {"enabled": False})
+    if aop.get("cert_id") and not aop["cert_id"].startswith("fake"):
+        cf_api("DELETE", f"/zones/{zone}/origin_tls_client_auth/{aop['cert_id']}")
+    cf.pop("aop", None)
+    save(st)
+    log(T("EVENT:security Вимкнено Authenticated Origin Pulls"))
+    print(T("Authenticated Origin Pulls вимкнено"))
+
+
+def aop_renew(st):
+    """A new certificate from the same CA: Caddy's config does not change, there is no gap."""
+    aop = st.get("cloudflare", {}).get("aop", {})
+    if not aop.get("enabled"):
+        die(T("AOP не ввімкнено: wgctl cloudflare --aop on"))
+    old = aop.get("cert_id", "")
+    aop["cert_id"], aop["expires"] = aop_upload(st)
+    save(st)
+    if old and not old.startswith("fake"):
+        cf_api("DELETE", f"/zones/{cf_zone(st)}/origin_tls_client_auth/{old}")
+    log(T("EVENT:security Оновлено сертифікат Authenticated Origin Pulls"))
+    print(T("Сертифікат оновлено, дійсний до {0}", fmt_ts(aop["expires"])[:10]))
 
 
 def set_public(st, name, on):
@@ -3911,6 +4088,8 @@ def cmd_report(a):
     lines.append(T("🖥 Система: ") + ", ".join(["WireGuard ✅", "Caddy " + ("✅" if service_active("caddy") else "❌")] + loc))
     if days is not None:
         lines.append(T("🔐 Сертифікат: ще {0} дн", days) + (" ⚠️" if days <= 14 else ""))
+    if aop_on(st) and aop_days_left(st) <= AOP_WARN_DAYS:
+        lines.append(T("🔐 Сертифікат Cloudflare AOP: ще {0} дн ⚠️ sudo wgctl cloudflare --aop renew", aop_days_left(st)))
     cl = st["clients"]
     active = [n for n, c in cl.items() if c["status"] == "active"]
     disabled = [n for n, c in cl.items() if c["status"] == "disabled"]
@@ -4479,6 +4658,8 @@ def main():
 
     p = sp.add_parser("cloudflare", help=T("налаштування Cloudflare для публічних сайтів"))
     p.add_argument("--zone", help=T("Zone ID домену"))
+    p.add_argument("--aop", choices=["on", "off", "renew"],
+                   help=T("Authenticated Origin Pulls: публічні сайти приймають лише Cloudflare з сертифікатом вашої зони"))
     p.set_defaults(f=cmd_cloudflare)
 
     tc = sp.add_parser("tcp", help=T("TCP-сервіси: SSH, RDP тощо через хаб")).add_subparsers(dest="tcmd", required=True)

@@ -15,7 +15,7 @@
 | Client config | `AllowedIPs = 10.77.0.1/32`: the device routes only the hub's address into the tunnel. |
 | Hub WireGuard | Each client peer has `AllowedIPs = <its /32>`; spoofed sources are dropped by WireGuard. |
 | Hub firewall (nftables) | Input policy `drop`; `forward` policy `drop` — the hub routes nothing between peers or to home networks. Clients may reach only TCP 80/443 on the hub and the TCP service ports allowed to them. |
-| Caddy | Every site has an allow-list of client VPN addresses (`remote_ip`); other keys get a "no access" page. The panel host is allowed only for admin keys. On the VPN path `CF-Connecting-IP` and similar headers are removed, so a backend can trust them only from Cloudflare. |
+| Caddy | Every site has an allow-list of client VPN addresses (`remote_ip`); other keys get a "no access" page. The panel host is allowed only for admin keys. On the VPN path `CF-Connecting-IP` and similar headers are removed, so a backend can trust them only from Cloudflare. With `wgctl cloudflare --aop on`, public sites accept only TLS connections with your zone's Cloudflare client certificate (Authenticated Origin Pulls, own CA in `/etc/wgctl/aop`). |
 | Location router | Accepts from the tunnel only `src 10.77.0.1` to listed LAN ports; router management from the tunnel is dropped. |
 | TCP services | `systemd-socket-proxyd` per service, `DynamicUser`, sandboxed, plus an nftables rule per allowed key. |
 | systemd sandbox | Caddy (`caddy.service.d/hardening.conf`) may write only `/var/lib/caddy` and `/var/log/caddy`, keeps only the port and HTTP/3 capabilities and starts without `--environ`, so the Cloudflare token stays out of the journal. `wgctl-geo`, which downloads and parses files from the internet as root, may write only `/var/lib/wgctl`, `/var/log` and `/run`. The panel gets only what cannot break the root `wgctl` it starts through sudo: a private `/tmp`, no home directories, no new namespaces, realtime or setuid files. The other timers are not sandboxed: they run `wgctl`, which has to change `/etc`. |
@@ -54,7 +54,8 @@ Lockout guards: `setup` refuses if no key has panel access or if the current SSH
 |---|---|
 | `/etc/wireguard/wg0.conf`, `/etc/wgctl/` (client configs with private keys) | root only (600/700). Configs are kept so a lost QR can be shown again; `wgctl reissue` rotates a key. |
 | `/etc/vpnadmin/auth.json` | user `vpnadmin`, 600; scrypt hash, TOTP secret, hashed backup codes. |
-| `/etc/caddy/cloudflare.env` | root, 600; token limited to one zone's DNS. |
+| `/etc/caddy/cloudflare.env` | root, 600; token limited to one zone's DNS (plus SSL and Certificates if AOP is used). |
+| `/etc/wgctl/aop/ca.key` | root, 600; the CA for Authenticated Origin Pulls. The client certificate's key is uploaded to Cloudflare and not kept. |
 | Backups | age-encrypted to a public key; the secret key is not on the server. |
 
 ## Hardening checklist

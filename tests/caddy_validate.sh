@@ -15,5 +15,11 @@ w site add nas http://192.168.1.10:5000 >/dev/null
 w site add pve https://192.168.1.11:8006 >/dev/null
 w add phone --sites nas,pve --admin >/dev/null
 w panel on >/dev/null
+# a public site with Authenticated Origin Pulls (Cloudflare API faked): client_auth with our CA
+w cloudflare --zone 0123456789abcdef0123456789abcdef >/dev/null
+WGCTL_CF_FAKE=1 w site add hook http://127.0.0.1:8787 >/dev/null
+WGCTL_CF_FAKE=1 w site set hook --public on >/dev/null
+WGCTL_CF_FAKE=1 w cloudflare --aop on >/dev/null
+grep -q "trust_pool file $R/etc/caddy/wgctl-aop-ca.pem" "$R/etc/caddy/wgctl.caddy"
 CF_API_TOKEN=dummyTokenForValidationOnly0123456789abc "$CADDY" validate --adapter caddyfile --config "$R/etc/caddy/Caddyfile"
 echo "Caddyfile OK"
