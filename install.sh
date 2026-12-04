@@ -53,7 +53,31 @@ install_files() {
   # the panel (user vpnadmin) reads /etc/wgctl/config.toml; everything else in /etc/wgctl stays root-only (0600/0700)
   [ -d /etc/wgctl ] && chmod 0711 /etc/wgctl
   [ -f /etc/wgctl/config.toml ] && chmod 0644 /etc/wgctl/config.toml
+  caddy_hardening
   report_tz
+}
+
+# confine Caddy (templates/caddy-hardening.conf); if it then fails to start, take the file away again
+CADDY_HARD=/etc/systemd/system/caddy.service.d/hardening.conf
+caddy_hardening() {
+  id caddy >/dev/null 2>&1 || return 0
+  if [ -f "$CADDY_HARD" ] && cmp -s "$SRC/templates/caddy-hardening.conf" "$CADDY_HARD"; then return 0; fi
+  install -d /etc/systemd/system/caddy.service.d
+  install -m 0644 "$SRC/templates/caddy-hardening.conf" "$CADDY_HARD"
+  systemctl daemon-reload
+  if systemctl is-active --quiet caddy; then
+    systemctl restart caddy || true
+    caddy_check
+  fi
+}
+caddy_check() {
+  sleep 2
+  systemctl is-active --quiet caddy && return 0
+  [ -f "$CADDY_HARD" ] || return 0
+  warn "Caddy did not start with $CADDY_HARD; removing it (see: journalctl -u caddy)"
+  rm -f "$CADDY_HARD"
+  systemctl daemon-reload
+  systemctl restart caddy || true
 }
 
 # the daily report runs at 08:00 in the hub's time zone (from config.toml once it exists)
@@ -167,7 +191,8 @@ say "4/6 WireGuard, Caddy and timers"
 systemctl enable --now "wg-quick@$IFACE"
 if grep -q '^CF_API_TOKEN=.\+' /etc/caddy/cloudflare.env; then
   wgctl render
-  systemctl restart caddy
+  systemctl restart caddy || true
+  caddy_check
 else
   warn "Put your Cloudflare API token into /etc/caddy/cloudflare.env, then run: sudo wgctl render && sudo systemctl restart caddy"
 fi

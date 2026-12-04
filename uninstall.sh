@@ -52,7 +52,8 @@ rm -f /usr/local/sbin/wgctl /usr/local/sbin/vpnadmin /usr/local/sbin/wgctl-updat
 rm -rf /usr/local/share/wgctl
 rm -f /etc/systemd/system/vpnadmin.service /etc/systemd/system/wgctl-*.service /etc/systemd/system/wgctl-*.timer \
       /etc/systemd/system/wgctl-tcp@.socket /etc/systemd/system/wgctl-tcp@.service
-rm -f /etc/sudoers.d/vpnadmin /etc/systemd/system/caddy.service.d/cloudflare.conf
+rm -f /etc/sudoers.d/vpnadmin /etc/systemd/system/caddy.service.d/cloudflare.conf \
+      /etc/systemd/system/caddy.service.d/hardening.conf
 rmdir /etc/systemd/system/caddy.service.d 2>/dev/null || true
 systemctl daemon-reload
 

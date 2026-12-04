@@ -73,3 +73,13 @@ def test_admins_flag_on_any_service(hub_en):
     assert services(hub_en)["nas-ssh"]["allow"] == ["phone"]
     hub_en.run("set", "pi", "--ssh", "on")
     assert hub_en.run("tcp", "set", "pi-ssh", "--admins", "off", ok=False).returncode != 0
+
+
+def test_service_env_files_are_root_only(hub_en):
+    setup(hub_en)
+    hub_en.run("set", "pi", "--ssh", "on")
+    env = hub_en.root / "etc/wgctl/tcp/2201.env"
+    assert env.stat().st_mode & 0o777 == 0o600
+    env.chmod(0o644)                                       # as written by 1.2.0
+    hub_en.run("set", "pi", "--ssh", "2222")               # any re-render tightens it
+    assert env.stat().st_mode & 0o777 == 0o600

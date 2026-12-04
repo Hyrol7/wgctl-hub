@@ -70,6 +70,30 @@ jobs:
           sudo wg show
           sudo wgctl server
           sudo wgctl-update --help
+      - name: Hardened units (Caddy, wgctl-geo) start and score as confined
+        run: |
+          set -x
+          test -f /etc/systemd/system/caddy.service.d/hardening.conf
+          echo 'CF_API_TOKEN=dummyTokenForValidationOnly0123456789abc' | sudo tee /etc/caddy/cloudflare.env >/dev/null
+          sudo chown -R caddy:caddy /var/log/caddy    # `sudo caddy validate` above created the access log as root
+          sudo systemctl restart caddy
+          sleep 3
+          systemctl is-active caddy || { sudo journalctl -u caddy -b --no-pager | tail -40; exit 1; }
+          if sudo journalctl -u caddy -b --no-pager | grep -q dummyTokenForValidationOnly; then echo "token in the journal"; exit 1; fi
+          sudo systemctl start wgctl-geo.service
+          test "$(systemctl show -p Result --value wgctl-geo.service)" = success
+          sudo systemd-analyze security --no-pager caddy.service wgctl-geo.service
+          sudo systemd-analyze security --threshold=40 caddy.service wgctl-geo.service
+      - name: Panel sandbox still lets `sudo wgctl` change the hub
+        run: |
+          set -x
+          props=$(grep -E '^(Private|Protect|Restrict|Lock|SystemCall)[A-Za-z]*=' systemd/vpnadmin.service | sed 's/^/-p /')
+          test -n "$props"
+          sudo systemd-run --wait --pipe --quiet --uid=vpnadmin --gid=vpnadmin $props \
+            sudo -n /usr/local/sbin/wgctl add ci-panel-key --sites nas
+          sudo wgctl show ci-panel-key
+          sudo systemd-run --wait --pipe --quiet --uid=vpnadmin --gid=vpnadmin $props \
+            sudo -n /usr/local/sbin/wgctl revoke ci-panel-key -y
       - name: Upgrade in place
         run: sudo ./install.sh --upgrade
       - name: Uninstall keeps data, purge removes it

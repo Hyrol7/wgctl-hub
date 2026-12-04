@@ -158,3 +158,18 @@ def test_panel_route_names(panel):
     tok = c.csrf(t)
     for path in ("/c/--admin", "/c/-y", "/s/--public", "/t/-x"):
         assert c.req("POST", path, {"csrf": tok, "act": "disable"})[0] == 404, path
+
+
+# --- systemd units: sandboxing must not break the panel's `sudo wgctl` -------------------------
+def unit_settings(name):
+    path = os.path.join(os.path.dirname(WGCTL), "..", "systemd", name)
+    with open(path) as f:
+        return {l.split("=", 1)[0].strip() for l in f if "=" in l and not l.lstrip().startswith("#")}
+
+
+def test_panel_unit_is_sandboxed_but_keeps_sudo_working():
+    keys = unit_settings("vpnadmin.service")
+    assert {"PrivateTmp", "ProtectHome", "RestrictNamespaces", "RestrictSUIDSGID"} <= keys
+    # Any of these stops sudo or keeps the root wgctl it starts from writing /etc.
+    assert not keys & {"NoNewPrivileges", "ProtectSystem", "CapabilityBoundingSet", "DynamicUser",
+                       "PrivateUsers", "SystemCallFilter", "ProtectKernelTunables", "ReadOnlyPaths"}
