@@ -4,6 +4,7 @@
 
 - Caddy runs in a systemd sandbox (`/etc/systemd/system/caddy.service.d/hardening.conf`): it may write only `/var/lib/caddy` and `/var/log/caddy`, the rest of the system is read-only, no home directories or devices, and only the capabilities the Caddy package gives it. `systemd-analyze security caddy` goes from 8.8 to 1.9. Caddy also starts without `--environ`, which printed the Cloudflare API token into the journal at every start. `install.sh` (and so `sudo wgctl-update`) restarts Caddy once to apply it and removes the file again if Caddy does not come up.
 - `wgctl-geo.service`, which downloads and parses the DB-IP and Tor lists as root, is sandboxed the same way (writes only `/var/lib/wgctl`, `/var/log`, `/run`): 9.6 → 2.2.
+- The panel (`vpnadmin.service`) gets a light sandbox that keeps its `sudo wgctl` working: private `/tmp`, no home directories, no new namespaces, realtime or setuid/setgid files. CI runs `sudo wgctl` under the same settings to check it.
 - TCP service files `/etc/wgctl/tcp/*.env` are written root-only (0600); existing ones are fixed on the next change.
 
 ## 1.2.0
