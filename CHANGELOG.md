@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - Authenticated Origin Pulls for public sites: `wgctl cloudflare --aop on|off|renew`. wgctl creates its own CA (`/etc/wgctl/aop`, root-only), uploads a 2-year client certificate to Cloudflare (zone-level), turns AOP on and makes Caddy require that certificate on public sites only (the VPN path is unchanged). After turning it on, wgctl checks that a public site still answers through Cloudflare and that a direct connection without the certificate is refused; if not, Caddy goes back to the previous config. The daily report warns 30 days before the certificate expires. The Cloudflare token needs Zone → SSL and Certificates → Edit for this.
 
