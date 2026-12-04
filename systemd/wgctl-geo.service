@@ -4,3 +4,25 @@ Description=wgctl: update DB-IP Lite and Tor exit lists
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/wgctl geo update
+# Downloads and parses files from the internet as root, so it may write only the geo databases
+# (/var/lib/wgctl), its log (/var/log/wgctl.log, rotated in place) and the wgctl lock in /run.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/wgctl /var/log /run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_DAC_OVERRIDE

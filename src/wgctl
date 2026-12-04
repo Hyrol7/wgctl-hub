@@ -2131,7 +2131,9 @@ def apply_tcp(st, force=False):
         path = f"{TCP_DIR}/{port}.env"
         changed = not os.path.exists(path) or open(path).read() != env
         if changed:
-            write_file(path, env, 0o644)
+            write_file(path, env, 0o600)
+        elif os.stat(path).st_mode & 0o077:
+            os.chmod(path, 0o600)                  # files written by 1.2.0 and older were 0644
         if not DRY:
             if port not in have or force:
                 run(["systemctl", "enable", "--now", f"wgctl-tcp@{port}.socket"], check=False)
