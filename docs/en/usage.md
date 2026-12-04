@@ -73,6 +73,17 @@ To keep secrets in URLs (webhook paths, tokens in the query) out of `/var/log/ca
 
 Everyone on the internet can open a public site, so publish only what is meant to be public and protected by its own login.
 
+The firewall already lets only Cloudflare addresses reach 443, but any Cloudflare customer could point a proxied record of their own at the VPS. **Authenticated Origin Pulls** closes that: Cloudflare then presents a client certificate that only your zone has, signed by a CA that only the hub has, and Caddy refuses public-site connections without it. The VPN path is not affected.
+
+```bash
+sudo wgctl cloudflare --aop on      # creates the CA, uploads the certificate, turns AOP on, checks a public site
+sudo wgctl cloudflare               # shows the state and when the certificate expires (2 years)
+sudo wgctl cloudflare --aop renew   # new certificate from the same CA; the daily report reminds you 30 days ahead
+sudo wgctl cloudflare --aop off
+```
+
+The Cloudflare token needs one more permission for this: **Zone → SSL and Certificates → Edit**. If a public site stops answering through Cloudflare after `--aop on`, wgctl puts Caddy back the way it was.
+
 ## Monitoring and security signals
 
 `wgctl-monitor.timer` runs `wgctl monitor` every minute. It records connections and traffic, checks sites and services, and raises events:
