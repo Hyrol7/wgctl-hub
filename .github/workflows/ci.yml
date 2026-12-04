@@ -77,7 +77,7 @@ jobs:
           echo 'CF_API_TOKEN=dummyTokenForValidationOnly0123456789abc' | sudo tee /etc/caddy/cloudflare.env >/dev/null
           sudo systemctl restart caddy
           sleep 3
-          systemctl is-active caddy
+          systemctl is-active caddy || { sudo journalctl -u caddy -b --no-pager | tail -40; exit 1; }
           if sudo journalctl -u caddy -b --no-pager | grep -q dummyTokenForValidationOnly; then echo "token in the journal"; exit 1; fi
           sudo systemctl start wgctl-geo.service
           test "$(systemctl show -p Result --value wgctl-geo.service)" = success
