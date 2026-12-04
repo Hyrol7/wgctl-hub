@@ -75,6 +75,7 @@ jobs:
           set -x
           test -f /etc/systemd/system/caddy.service.d/hardening.conf
           echo 'CF_API_TOKEN=dummyTokenForValidationOnly0123456789abc' | sudo tee /etc/caddy/cloudflare.env >/dev/null
+          sudo chown -R caddy:caddy /var/log/caddy    # `sudo caddy validate` above created the access log as root
           sudo systemctl restart caddy
           sleep 3
           systemctl is-active caddy || { sudo journalctl -u caddy -b --no-pager | tail -40; exit 1; }
