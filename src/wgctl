@@ -1395,7 +1395,7 @@ def cmd_grant(a, revoke=False):
 
 
 # ---- Cloudflare ------------------------------------------------------------
-def cf_api(method, path, body=None):
+def cf_api(method, path, body=None, hint=""):
     if os.environ.get("WGCTL_CF_FAKE"):
         log(f"CF-FAKE {method} {path} {json.dumps(body, ensure_ascii=False) if body else ''}")
         return {"success": True, "result": [] if method == "GET" else {"id": "fake-" + str(now())}}
@@ -1414,7 +1414,7 @@ def cf_api(method, path, body=None):
             msg = "; ".join(f"{x.get('code')}: {x.get('message')}" for x in err)
         except Exception:
             msg = str(e)
-        die(T("Cloudflare відповів помилкою: {0}", msg))
+        die(T("Cloudflare відповів помилкою: {0}", msg) + (f"\n{hint}" if hint else ""))
     except Exception as e:
         die(T("Немає зв'язку з Cloudflare: {0}", e))
 
@@ -1522,7 +1522,7 @@ def aop_upload(st):
     zone = cf_zone(st)
     cert, key, expires = aop_leaf()
     print(T("Завантажую сертифікат у Cloudflare..."))
-    res = cf_api("POST", f"/zones/{zone}/origin_tls_client_auth", {"certificate": cert, "private_key": key})["result"]
+    res = cf_api("POST", f"/zones/{zone}/origin_tls_client_auth", {"certificate": cert, "private_key": key}, hint=AOP_PERM_HINT)["result"]
     cid = res["id"]
     if not cid.startswith("fake"):
         for _ in range(60):
@@ -1576,13 +1576,12 @@ def aop_check(st):
 def aop_enable(st):
     cf = st.setdefault("cloudflare", {})
     cf_zone(st)
-    print(AOP_PERM_HINT)
     aop = cf.get("aop", {})
     if not aop.get("cert_id"):
         cid, expires = aop_upload(st)
         aop = cf["aop"] = {"enabled": False, "cert_id": cid, "expires": expires}
         save(st)
-    cf_api("PUT", f"/zones/{cf_zone(st)}/origin_tls_client_auth/settings", {"enabled": True})
+    cf_api("PUT", f"/zones/{cf_zone(st)}/origin_tls_client_auth/settings", {"enabled": True}, hint=AOP_PERM_HINT)
     aop["enabled"] = True
     save(st)
     apply_caddy(st)

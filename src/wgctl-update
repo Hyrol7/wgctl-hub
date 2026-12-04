@@ -36,7 +36,8 @@ done
 say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[33m!! %s\033[0m\n' "$*"; }
 die()  { printf '\033[31mError: %s\033[0m\n' "$*" >&2; exit 1; }
-ask()  { [ "$YES" = 1 ] && return 0; read -r -p "$1 [y/N] " r; [[ "$r" =~ ^[YyТт] ]]; }
+# y/yes, т/так, and "y"/"yes" typed on a Ukrainian or Russian keyboard layout (н, нуі, нуы); not "ні"
+ask()  { [ "$YES" = 1 ] && return 0; read -r -p "$1 [y/N] " r; case "$r" in [Yy]*|Т*|т*|Н|н|нуі|Нуі|нуы) return 0 ;; esac; return 1; }
 
 [ "$(id -u)" = 0 ] || [ -n "$R" ] || die "run as root: sudo wgctl-update"
 [ -f "$CONFIG" ] || die "$CONFIG not found: the hub is not installed (use install.sh)"

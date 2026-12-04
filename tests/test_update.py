@@ -67,6 +67,17 @@ def test_update_shows_changes_and_can_be_declined(tmp_path):
     assert "Nothing changed" in r.stdout and r.returncode == 1
 
 
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("answer,yes", [("y", True), ("Yes", True), ("так", True), ("т", True),
+                                        ("н", True), ("нуі", True),  # y / yes typed on a Ukrainian layout
+                                        ("n", False), ("ні", False), ("", False), ("ok", False)])
+def test_update_prompt_answers(tmp_path, answer, yes):
+    r = run(setup(tmp_path), input=answer + "\n")
+    assert ("Nothing changed" not in r.stdout) == yes, r.stdout + r.stderr
+
+
 def test_release_with_wrong_version_is_refused(tmp_path):
     r = run(setup(tmp_path, released="6.6.6"))
     assert r.returncode != 0 and "contains version" in r.stderr
