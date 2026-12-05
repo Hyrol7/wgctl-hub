@@ -503,9 +503,12 @@ def principal(st, name):
     die(T("Немає клієнта чи локації {0}", name))
 
 
-def has_site(p, site):
-    """Explicit list, or "*" (all sites, including future ones) minus the sites excluded one by one."""
+def has_site(p, site, sites=None):
+    """Explicit list, or "*" (all sites, including future ones) minus the sites excluded one by one.
+    An external site (backend outside the network) is never part of "*": only an explicit list opens it."""
     if p.get("sites") == "*":
+        if sites and sites.get(site, {}).get("external"):
+            return False
         return site not in (p.get("except") or [])
     return site in (p.get("sites") or [])
 
@@ -648,10 +651,16 @@ def stub_lines(page, code, indent):
 CF_HEADERS = ("Cf-Connecting-Ip", "Cf-Connecting-Ipv6", "Cf-Ipcountry", "True-Client-Ip")
 
 
+# Headers that would tell an external backend about the VPN behind the hub (the key's address in the tunnel).
+FWD_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip", "Forwarded", "Via")
+
+
 def proxy_lines(site, indent, strip_cf=False):
     t = "\t" * indent
     b = site["backend"]
     sub = [f"{t}\theader_up -{h}" for h in CF_HEADERS] if strip_cf else []
+    if site.get("external"):
+        sub += [f"{t}\theader_up -{h}" for h in FWD_HEADERS]
     if site.get("insecure") and b.startswith("https://"):
         sub += [f"{t}\ttransport http {{", f"{t}\t\ttls_insecure_skip_verify", f"{t}\t}}"]
     if site.get("upstream_host"):
@@ -663,9 +672,9 @@ def proxy_lines(site, indent, strip_cf=False):
 
 def allowed_ips(st, site_name):
     ips = [c["ip"] for c in st["clients"].values()
-           if c["status"] == "active" and has_site(c, site_name)]
+           if c["status"] == "active" and has_site(c, site_name, st["sites"])]
     ips += [l["ip"] for l in st["locations"].values()
-            if has_site(l, site_name)]
+            if has_site(l, site_name, st["sites"])]
     return sorted(set(ips), key=octet)
 
 
@@ -1378,6 +1387,9 @@ def cmd_grant(a, revoke=False):
         for s in a.sites:
             get_site(st, s)
         cur = p.get("sites") or []
+        ext = [s for s in a.sites if st["sites"][s].get("external")]
+        if cur == "*" and ext and not revoke:
+            die(T("Зовнішній сайт {0} не входить в «усі сайти»: дайте {1} явний список сайтів разом із {0}", ext[0], a.who))
         if cur == "*":                       # all sites: grant/deny edit the per-site exceptions
             exc = set(p.get("except") or [])
             p["except"] = sorted(exc | set(a.sites)) if revoke else sorted(exc - set(a.sites))
@@ -1627,6 +1639,8 @@ def aop_renew(st):
 
 def set_public(st, name, on):
     s = get_site(st, name)
+    if on and s.get("external"):
+        die(T("Сайт {0} веде на зовнішній сервіс і буває лише через VPN: публічний він став би відкритим проксі", name))
     if on and not s.get("public"):
         s["cf_record"] = cf_publish(st, name)
         s["public"] = True
@@ -1669,6 +1683,26 @@ def norm_backend(b, st):
     return f"{m.group(1)}://{ip}" + (f":{m.group(3)}" if m.group(3) else "")
 
 
+EXT_HOST_RE = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
+
+
+def norm_external(b):
+    """External backend (a service in the internet, e.g. an API that a server without its own exit reaches
+    through the hub): https and a host name only. The certificate is always verified, so DNS cannot
+    turn the site towards the VPS itself or the network: such a host has no valid certificate for that name."""
+    m = re.fullmatch(r"https://([^/:]+)(?::(\d{1,5}))?/?", b.strip())
+    if not m:
+        die(T("Зовнішній бекенд у форматі https://api.example.com (лише https, без шляху)"))
+    host = m.group(1).lower().rstrip(".")
+    if not EXT_HOST_RE.fullmatch(host):
+        die(T("Зовнішній бекенд задається ім'ям хоста, не IP-адресою: {0}", host))
+    if host == DOMAIN or host.endswith("." + DOMAIN):
+        die(T("Зовнішній бекенд не може бути в домені хаба {0}", DOMAIN))
+    if m.group(2) and not 1 <= int(m.group(2)) <= 65535:
+        die(T("Порт бекенда: 1-65535"))
+    return f"https://{host}" + (f":{int(m.group(2))}" if m.group(2) else "")
+
+
 def cmd_site_add(a):
     name = a.name
     if not NAME_RE.match(name) or name in RESERVED:
@@ -1679,9 +1713,13 @@ def cmd_site_add(a):
             die(T("Сайт {0} вже є", name))
         if name in st.get("services", {}):
             die(T("Ім'я {0} зайняте TCP-сервісом", name))
-        st["sites"][name] = {"backend": norm_backend(a.backend, st), "insecure": a.insecure,
-                             "upstream_host": a.upstream_host, "public": False,
+        if a.external and a.insecure:
+            die(T("Сертифікат зовнішнього бекенда перевіряється завжди: --insecure тут не можна"))
+        st["sites"][name] = {"backend": norm_external(a.backend) if a.external else norm_backend(a.backend, st),
+                             "insecure": a.insecure, "upstream_host": a.upstream_host or a.external, "public": False,
                              "note": clean_note(a.note), "created": now(), "health": {}}
+        if a.external:
+            st["sites"][name]["external"] = True
         save(st)
         apply(st, wg=False)
     notify(T("Додано сайт: {0}.{1} -> {2}", name, DOMAIN, st['sites'][name]['backend']), "access")
@@ -1692,12 +1730,17 @@ def cmd_site_set(a):
     with Lock():
         st = load()
         s = get_site(st, a.name)
+        ext = s.get("external")
         if a.backend and a.backend.rstrip("/") != s["backend"]:       # an unchanged backend is not checked again
-            s["backend"] = norm_backend(a.backend, st)
+            s["backend"] = norm_external(a.backend) if ext else norm_backend(a.backend, st)
         if a.insecure is not None:
             s["insecure"] = onoff(a.insecure)
+            if ext and s["insecure"]:
+                die(T("Сертифікат зовнішнього бекенда перевіряється завжди: --insecure тут не можна"))
         if a.upstream_host is not None:
             s["upstream_host"] = onoff(a.upstream_host)
+            if ext and not s["upstream_host"]:
+                die(T("Зовнішньому бекенду завжди передається його власна адреса як Host"))
         if a.note is not None:
             s["note"] = clean_note(a.note)
         if a.log is not None:
@@ -1762,8 +1805,8 @@ def cmd_site_list(a):
     out = []
     for name in sorted(st["sites"]):
         s = st["sites"][name]
-        who = [n for n, c in st["clients"].items() if c["status"] != "revoked" and has_site(c, name)]
-        who += [n for n, l in st["locations"].items() if has_site(l, name)]
+        who = [n for n, c in st["clients"].items() if c["status"] != "revoked" and has_site(c, name, st["sites"])]
+        who += [n for n, l in st["locations"].items() if has_site(l, name, st["sites"])]
         kind, where = site_host(st, s)
         out.append({"name": name, "host": f"{name}.{DOMAIN}", **s, "access": sorted(who),
                     "on_kind": kind, "on": where,
@@ -4610,6 +4653,9 @@ def main():
     p.add_argument("backend", help=T("http://192.168.1.20:80 або https://192.168.1.21:8006"))
     p.add_argument("--insecure", action="store_true", help=T("бекенд із самопідписаним сертифікатом"))
     p.add_argument("--upstream-host", action="store_true", help=T("передавати бекенду його власну адресу як Host"))
+    p.add_argument("--external", action="store_true",
+                   help=T("бекенд — сервіс в інтернеті (https://ім'я): лише через VPN, сертифікат перевіряється, "
+                          "заголовки X-Forwarded-* не передаються, «усі сайти» його не включають"))
     p.add_argument("--note")
     p.set_defaults(f=cmd_site_add)
     p = site.add_parser("set", help=T("змінити сайт"))
