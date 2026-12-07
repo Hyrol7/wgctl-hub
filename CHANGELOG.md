@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Single sign-on for sites: `wgctl site set NAME --sso on|off` puts a site (VPN and public path, also with `--paths`) behind `forward_auth` to an SSO portal on the VPS, by default `127.0.0.1:9091` (`wgctl sso [--backend 127.0.0.1:PORT]`). Identity headers `Remote-User`, `Remote-Groups`, `Remote-Email`, `Remote-Name` sent by the visitor are removed before the check, so only the portal sets them. Not for `--external` sites or the portal's own site. `site list` marks such sites `[SSO]`. Setup of Authelia as the portal: docs/en/sso.md, template `templates/authelia-configuration.yml.example`.
+
 ## 1.4.0
 
 - External backends: `wgctl site add NAME https://api.example.net --external` makes a VPN-only site that proxies to a service in the internet, so a server without its own exit can reach an API through the hub. Host name and https only, the certificate is always verified, `Host` is the backend's own, `X-Forwarded-*` and Cloudflare headers are dropped, the site can never be made public and is not part of "all sites" (only an explicit `wgctl grant`). Ordinary backends still accept IPv4 addresses only.

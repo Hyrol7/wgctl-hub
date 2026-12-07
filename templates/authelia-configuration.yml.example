@@ -1,0 +1,63 @@
+# Authelia for wgctl sites with --sso on (see docs/uk/sso.md, docs/en/sso.md).
+# Replace example.com with your hub domain. Secrets are not here: they come from files
+# named in /etc/systemd/system/authelia.service.d/wgctl.conf.
+theme: auto
+
+server:
+  # Only on the VPS itself: Caddy asks it for every request to an SSO site (forward_auth).
+  address: 'tcp://127.0.0.1:9091/'
+
+log:
+  level: info
+
+totp:
+  issuer: example.com
+
+webauthn:
+  display_name: example.com
+
+authentication_backend:
+  password_reset:
+    disable: true
+  file:
+    path: /etc/authelia/users.yml
+    password:
+      algorithm: argon2
+      argon2:
+        variant: argon2id
+        iterations: 3
+        memory: 65536     # KiB per login: fits a small VPS
+        parallelism: 2
+
+access_control:
+  default_policy: deny
+  rules:
+    # One rule per site with --sso on. two_factor: password + TOTP or a passkey.
+    - domain: 'nas.example.com'
+      policy: two_factor
+    # A site only some people may open:
+    # - domain: 'shop.example.com'
+    #   policy: two_factor
+    #   subject: ['group:shop']
+
+session:
+  cookies:
+    - domain: 'example.com'
+      authelia_url: 'https://auth.example.com'
+  expiration: 12h
+  inactivity: 2h
+
+regulation:
+  max_retries: 5
+  find_time: 2m
+  ban_time: 15m
+
+storage:
+  local:
+    path: /var/lib/authelia/db.sqlite3
+
+notifier:
+  # One-time codes (e.g. when a user adds TOTP or a passkey) are written to this file; an admin passes them on.
+  # Use notifier.smtp instead if you have a mail server.
+  filesystem:
+    filename: /var/lib/authelia/notification.txt

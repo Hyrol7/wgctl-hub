@@ -57,7 +57,7 @@ sudo wgctl backup init
 
 Locations are your own list: a home, an office, a summer house — any router that speaks WireGuard. Each one gets a ready config for MikroTik, OpenWrt or a plain WireGuard file, from the CLI or the **Locations** page of the panel.
 
-Full guide: [installation](docs/en/install.md) · [locations and routers](docs/en/locations.md) · [everyday use](docs/en/usage.md) · [TCP services](docs/en/tcp-services.md) · [Signal](docs/en/signal.md) · [backups](docs/en/backups.md) · [security](docs/en/security.md) · [updating](docs/en/install.md#updating)
+Full guide: [installation](docs/en/install.md) · [locations and routers](docs/en/locations.md) · [everyday use](docs/en/usage.md) · [TCP services](docs/en/tcp-services.md) · [Signal](docs/en/signal.md) · [backups](docs/en/backups.md) · [single sign-on (SSO)](docs/en/sso.md) · [security](docs/en/security.md) · [updating](docs/en/install.md#updating)
 
 ## Screenshots
 
