@@ -320,3 +320,53 @@ def test_all_sites_key_can_lose_one_site(hub_en):
     assert "except cam" in hub_en.run("show", "mac").stdout.replace(",", "")
     hub_en.run("grant", "mac", "cam")
     assert "except" not in hub_en.state()["clients"]["mac"]
+
+
+def test_external_site(hub_en):
+    """A VPN-only site whose backend is a service in the internet: a server without its own exit reaches an API through the hub."""
+    import subprocess
+    import sys
+    from conftest import WGCTL
+    hub_en.run("add", "srv", "--role", "server", "--sites", "none")
+    hub_en.run("add", "laptop", "--admin", "--sites", "*")
+    hub_en.run("site", "add", "api", "https://API.Example.net/", "--external")
+    s = hub_en.state()["sites"]["api"]
+    assert s["backend"] == "https://api.example.net" and s["external"] and s["upstream_host"] and not s["insecure"]
+
+    def block():
+        return hub_en.read("/etc/caddy/wgctl.caddy").split("@site_api host", 1)[1].split("\n\t}\n", 1)[0]
+
+    assert "@allow_api" not in block(), "a key with all sites does not get an external site"
+    assert hub_en.run("grant", "laptop", "api", ok=False).returncode != 0
+    hub_en.run("grant", "srv", "api")
+    b = block()
+    ips = re.search(r"@allow_api remote_ip (.+)", b).group(1).split()
+    assert ips == [hub_en.state()["clients"]["srv"]["ip"]]
+    assert "reverse_proxy https://api.example.net {" in b and "header_up Host {upstream_hostport}" in b
+    for h in ("X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "Cf-Connecting-Ip"):
+        assert f"header_up -{h}" in b, h
+    assert "tls_insecure_skip_verify" not in b
+    listed = {x["name"]: x for x in json.loads(hub_en.run("site", "list", "--json").stdout)}
+    assert listed["api"]["access"] == ["srv"]
+
+    # what must never pass
+    for bad in ("http://api.example.net", "https://203.0.113.5", "https://localhost", "https://x.example.org",
+                "https://api.example.net/v3", "api.example.net", "https://a_b.example.net"):
+        assert hub_en.run("site", "add", "bad", bad, "--external", ok=False).returncode != 0, bad
+    assert hub_en.run("site", "add", "bad", "https://api.example.net", "--external", "--insecure", ok=False).returncode != 0
+    assert hub_en.run("site", "add", "bad", "https://api.example.net", ok=False).returncode != 0, "host names only with --external"
+    assert hub_en.run("site", "set", "api", "--insecure", "on", ok=False).returncode != 0
+    assert hub_en.run("site", "set", "api", "--upstream-host", "off", ok=False).returncode != 0
+    assert hub_en.run("site", "set", "api", "--backend", "http://192.168.1.5", ok=False).returncode != 0
+    hub_en.run("site", "set", "api", "--backend", "https://api2.example.net:8443")
+    assert hub_en.state()["sites"]["api"]["backend"] == "https://api2.example.net:8443"
+    hub_en.run("cloudflare", "--zone", "0123456789abcdef0123456789abcdef")
+    r = subprocess.run([sys.executable, "-I", str(WGCTL), "site", "set", "api", "--public", "on"],
+                       env=dict(hub_en.env, WGCTL_CF_FAKE="1"), capture_output=True, text=True)
+    assert r.returncode != 0 and "open proxy" in r.stderr
+    assert not hub_en.state()["sites"]["api"].get("public")
+
+    # an ordinary site is unchanged: no X-Forwarded-* removal
+    hub_en.run("site", "add", "local", "http://127.0.0.1:3000")
+    loc = hub_en.read("/etc/caddy/wgctl.caddy").split("@site_local host", 1)[1].split("\n\t}\n", 1)[0]
+    assert "X-Forwarded-For" not in loc

@@ -14,6 +14,10 @@ w location add home --networks 192.168.1.0/24 >/dev/null
 w site add nas http://192.168.1.10:5000 >/dev/null
 w site add pve https://192.168.1.11:8006 >/dev/null
 w add phone --sites nas,pve --admin >/dev/null
+# an external backend (VPN only): a host name, Host and X-Forwarded-* rewritten
+w site add api https://api.example.net --external >/dev/null
+w grant phone api >/dev/null
+grep -q "header_up -X-Forwarded-For" "$R/etc/caddy/wgctl.caddy"
 w panel on >/dev/null
 # a public site with Authenticated Origin Pulls (Cloudflare API faked): client_auth with our CA
 w cloudflare --zone 0123456789abcdef0123456789abcdef >/dev/null

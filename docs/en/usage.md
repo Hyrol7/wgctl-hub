@@ -55,9 +55,26 @@ sudo wgctl site set nas --backend http://192.168.1.10:5001
 sudo wgctl site rm nas
 ```
 
-The site is `https://nas.<domain>`. A backend is always an IPv4 address (no host names, so DNS tricks cannot point a site somewhere else): inside a location's networks, a device with a key, or the VPS itself (`http://127.0.0.1:3000`). Sites on the VPS itself need no location: on the overview map they sit on their own "This VPS" planet. On the VPS only ports from 1024 are allowed, except Caddy's admin API (2019), the panel (8090) and the TCP service ports (2201–2999).
+The site is `https://nas.<domain>`. A backend is always an IPv4 address (no host names, so DNS tricks cannot point a site somewhere else; the exception is an [external backend](#external-backend)): inside a location's networks, a device with a key, or the VPS itself (`http://127.0.0.1:3000`). Sites on the VPS itself need no location: on the overview map they sit on their own "This VPS" planet. On the VPS only ports from 1024 are allowed, except Caddy's admin API (2019), the panel (8090) and the TCP service ports (2201–2999).
 
 A key without access to a site sees a friendly "no access" page; a site whose backend is down shows "Site temporarily unavailable".
+
+### External backend
+
+A server without its own internet exit (or one that should reach the internet only through the hub) can call an external API through a hub site:
+
+```bash
+sudo wgctl site add ext-api https://api.example.net --external
+sudo wgctl grant server1 ext-api      # explicit only: "all sites" never includes external sites
+```
+
+From `server1`, `https://ext-api.<domain>` then leads to `https://api.example.net`. So that this never becomes an open proxy, such a site:
+
+- is a host name and `https` only; the backend certificate is always verified (`--insecure` is refused), so DNS cannot point the site at the VPS itself or into a network;
+- always sends the backend its own address as `Host`;
+- drops `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto` and the Cloudflare headers: the external service sees only the VPS address, not the key's tunnel address;
+- never becomes public and is not part of "all sites": only an explicit `wgctl grant` opens it;
+- is created on the command line only; the panel shows and edits it like any other site.
 
 ### Public sites
 
