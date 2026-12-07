@@ -71,6 +71,8 @@ sudo wgctl site set blog --public off       # removes it; VPN only again
 
 To keep secrets in URLs (webhook paths, tokens in the query) out of `/var/log/caddy/wgctl-access.log` (works for VPN-only and public sites): `sudo wgctl site set blog --log hide-path` logs only the first path segment (`/hook/[hidden]`); `--log off` stops logging the site. `--log-skip /s,/health` skips only these paths (Caddy path patterns, `/static/*` works too; `none` clears). Headers `Authorization` and `Cookie` are never written to the log.
 
+To publish only part of a service, `sudo wgctl site set api --paths "/api/*,/hook/*"`: only these paths (Caddy path patterns) reach the backend, on the public and the VPN path; everything else gets the hub's 404 page and never leaves the VPS. `--paths none` forwards the whole site again. The panel has the same field on the site page.
+
 Everyone on the internet can open a public site, so publish only what is meant to be public and protected by its own login.
 
 The firewall already lets only Cloudflare addresses reach 443, but any Cloudflare customer could point a proxied record of their own at the VPS. **Authenticated Origin Pulls** closes that: Cloudflare then presents a client certificate that only your zone has, signed by a CA that only the hub has, and Caddy refuses public-site connections without it. The VPN path is not affected.

@@ -648,6 +648,16 @@ def stub_lines(page, code, indent):
 CF_HEADERS = ("Cf-Connecting-Ip", "Cf-Connecting-Ipv6", "Cf-Ipcountry", "True-Client-Ip")
 
 
+def site_proxy_lines(site, indent, m, strip_cf=False):
+    """The proxy of a site; with --paths only those paths reach the backend, the rest gets 404 here."""
+    paths = site.get("paths") or []
+    if not paths:
+        return proxy_lines(site, indent, strip_cf)
+    t = "\t" * indent
+    return ([f"{t}@paths_{m} path {' '.join(paths)}", f"{t}handle @paths_{m} {{"] + proxy_lines(site, indent + 1, strip_cf)
+            + [f"{t}}}", f"{t}handle {{"] + stub_lines("notfound", 404, indent + 1) + [f"{t}}}"])
+
+
 def proxy_lines(site, indent, strip_cf=False):
     t = "\t" * indent
     b = site["backend"]
@@ -710,7 +720,7 @@ def render_caddy(st):
         L += [f"\t@site_{m} host {name}.{DOMAIN}", f"\thandle @site_{m} {{"] + site_log_lines(s, m, 2)
         if ips:
             L += [f"\t\t@allow_{m} remote_ip {' '.join(ips)}", f"\t\thandle @allow_{m} {{"]
-            L += proxy_lines(s, 3, strip_cf=True) + ["\t\t}"]
+            L += site_proxy_lines(s, 3, m, strip_cf=True) + ["\t\t}"]
         L += ["\t\thandle {"] + stub_lines("noaccess", 403, 3) + ["\t\t}", "\t}", ""]
     L += ["\thandle {"] + stub_lines("notfound", 404, 2) + ["\t}", "}"]
     pub_tls = tls
@@ -726,7 +736,7 @@ def render_caddy(st):
         if skip and st["sites"][name].get("log", "full") != "off":
             L += [f"\t@nolog path {' '.join(skip)}", "\tlog_skip @nolog", ""]       # a separate block: its own log
         L += ["\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}"]
-        L += proxy_lines(st["sites"][name], 1) + ["}"]
+        L += site_proxy_lines(st["sites"][name], 1, name.replace("-", "_")) + ["}"]
     return "\n".join(L) + "\n"
 
 
@@ -1704,6 +1714,10 @@ def cmd_site_set(a):
             s["log"] = a.log
         if a.log_skip:
             s["log_skip"] = parse_log_skip(a.log_skip)
+        if a.paths:
+            s["paths"] = parse_path_list(a.paths, "--paths")
+            if not s["paths"]:
+                s.pop("paths")
         msg = set_public(st, a.name, onoff(a.public)) if a.public is not None else None
         save(st)
         apply(st, wg=False)
@@ -1779,7 +1793,7 @@ def cmd_site_list(a):
         h = s.get("health") or {}
         state = "-" if not h else (T("ok {0} {1} мс", h.get('code'), h.get('ms')) if h.get("ok") else T("не відповідає"))
         rows.append((s["host"] + (T(" [ПУБЛІЧНИЙ]") if s.get("public") else ""),
-                     s["backend"] + (" (insecure)" if s["insecure"] else ""),
+                     s["backend"] + (" (insecure)" if s["insecure"] else "") + (f" {','.join(s['paths'])}" if s.get("paths") else ""),
                      state, T("усі (публічний)") if s.get("public") else (", ".join(s["access"]) or "-"),
                      s.get("note", "")))
     table(rows)
@@ -2873,6 +2887,12 @@ LOG_SKIP_RE = re.compile(r"/[A-Za-z0-9._~/*-]{0,200}")
 def parse_log_skip(values):
     """Paths a site does not write to the log (Caddy path matcher: /s, /health, /static/*).
     Accepts several flags and comma-separated lists; none clears."""
+    return parse_path_list(values, "--log-skip")
+
+
+def parse_path_list(values, flag):
+    """A list of Caddy path matchers (/s, /health, /static/*) from several flags and comma-separated
+    lists; none clears."""
     out = []
     for v in values:
         for x in (y.strip() for y in v.split(",")):
@@ -2882,11 +2902,11 @@ def parse_log_skip(values):
                 out = []
                 continue
             if not LOG_SKIP_RE.fullmatch(x):
-                die(T("Шлях для --log-skip: починається з /, латиниця, цифри, . _ ~ - / і * (напр. /s або /static/*)"))
+                die(T("Шлях для {0}: починається з /, латиниця, цифри, . _ ~ - / і * (напр. /s або /static/*)", flag))
             if x not in out:
                 out.append(x)
     if len(out) > 20:
-        die(T("Не більше 20 шляхів у --log-skip"))
+        die(T("Не більше 20 шляхів у {0}", flag))
     return out
 
 
@@ -4622,6 +4642,8 @@ def main():
                    help=T("журнал звернень сайту: full, hide-path (лише перший сегмент шляху), off"))
     p.add_argument("--log-skip", action="append", metavar=T("ШЛЯХИ"),
                    help=T("шляхи сайту, які не писати в журнал: /s,/health або кілька прапорців; none очищає"))
+    p.add_argument("--paths", action="append", metavar=T("ШЛЯХИ"),
+                   help=T("пропускати на бекенд лише ці шляхи (/api/*,/hook/*), решта отримує 404 на хабі; none — усі"))
     p.add_argument("--note")
     p.set_defaults(f=cmd_site_set)
     p = site.add_parser("rm", help=T("видалити сайт"))

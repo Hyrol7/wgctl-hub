@@ -20,6 +20,10 @@ w cloudflare --zone 0123456789abcdef0123456789abcdef >/dev/null
 WGCTL_CF_FAKE=1 w site add hook http://127.0.0.1:8787 >/dev/null
 WGCTL_CF_FAKE=1 w site set hook --public on >/dev/null
 WGCTL_CF_FAKE=1 w cloudflare --aop on >/dev/null
+# --paths: only these paths go to the backend (public and VPN path), the rest is 404 at the hub
+WGCTL_CF_FAKE=1 w site set hook --paths "/hook/*,/health" >/dev/null
+w site set nas --paths "/api/*" >/dev/null
+grep -q '@paths_hook path /hook/\* /health' "$R/etc/caddy/wgctl.caddy"
 grep -q "trust_pool file $R/etc/caddy/wgctl-aop-ca.pem" "$R/etc/caddy/wgctl.caddy"
 CF_API_TOKEN=dummyTokenForValidationOnly0123456789abc "$CADDY" validate --adapter caddyfile --config "$R/etc/caddy/Caddyfile"
 echo "Caddyfile OK"

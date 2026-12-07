@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `wgctl-update` accepts "y" typed on a Ukrainian or Russian keyboard layout (`н`, `нуі`) at its prompt; before, it quietly answered "Nothing changed". `ні` stays a no.
+- `wgctl site set NAME --paths "/api/*,/hook/*"`: only these paths reach the site's backend (public and VPN path); everything else gets the hub's 404 and never leaves the VPS. `none` forwards the whole site again. Also a field on the site page of the panel. Useful when the backend lives elsewhere (behind WireGuard) and the hub should only receive webhooks and API calls.
 - `wgctl cloudflare --aop on` shows the hint about the token permission only when Cloudflare refuses, not every time.
 
 ## 1.3.0
