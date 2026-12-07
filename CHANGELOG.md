@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
 
 - External backends: `wgctl site add NAME https://api.example.net --external` makes a VPN-only site that proxies to a service in the internet, so a server without its own exit can reach an API through the hub. Host name and https only, the certificate is always verified, `Host` is the backend's own, `X-Forwarded-*` and Cloudflare headers are dropped, the site can never be made public and is not part of "all sites" (only an explicit `wgctl grant`). Ordinary backends still accept IPv4 addresses only.
 - `wgctl-update` accepts "y" typed on a Ukrainian or Russian keyboard layout (`н`, `нуі`) at its prompt; before, it quietly answered "Nothing changed". `ні` stays a no.
