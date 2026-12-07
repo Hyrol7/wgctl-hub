@@ -150,7 +150,7 @@ def check():
             bad += 1
         else:
             try:
-                v.format(*range(20)) if not any(":" in f and f.split(":")[1] for f in fields(v)) else None
+                v.format(*range(64)) if not any(":" in f and f.split(":")[1] for f in fields(v)) else None
             except (IndexError, KeyError, ValueError) as ex:
                 print("format error:", v[:80], ex)
                 bad += 1
