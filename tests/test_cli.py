@@ -370,3 +370,45 @@ def test_external_site(hub_en):
     hub_en.run("site", "add", "local", "http://127.0.0.1:3000")
     loc = hub_en.read("/etc/caddy/wgctl.caddy").split("@site_local host", 1)[1].split("\n\t}\n", 1)[0]
     assert "X-Forwarded-For" not in loc
+
+
+def test_site_sso(hub_en):
+    """--sso: the site is reached only through forward_auth to the SSO portal on the VPS, on the VPN and the public path;
+    identity headers from the visitor are removed before the portal sets them."""
+    import subprocess
+    import sys
+    from conftest import WGCTL
+    hub_en.run("site", "add", "auth", "http://127.0.0.1:9091")
+    hub_en.run("site", "add", "nas", "http://127.0.0.1:8800")
+    hub_en.run("site", "add", "other", "http://127.0.0.1:8801")
+    hub_en.run("add", "laptop", "--sites", "*", "--admin")
+
+    def vpn(name):
+        wild = hub_en.read("/etc/caddy/wgctl.caddy").split("*.example.org {", 1)[1]
+        return wild.split(f"handle @site_{name} {{", 1)[1].split("\n\t}", 1)[0]
+
+    assert "forward_auth" not in hub_en.read("/etc/caddy/wgctl.caddy")
+    hub_en.run("site", "set", "nas", "--sso", "on")
+    v = vpn("nas")
+    assert "\t\t\troute {\n\t\t\t\trequest_header -Remote-User\n" in v
+    assert v.index("request_header -Remote-Email") < v.index("forward_auth 127.0.0.1:9091 {") < v.index("reverse_proxy http://127.0.0.1:8800")
+    assert "uri /api/authz/forward-auth" in v and "copy_headers Remote-User Remote-Groups Remote-Email Remote-Name" in v
+    assert "forward_auth" not in vpn("other") and "forward_auth" not in vpn("auth")
+    assert "[SSO]" in hub_en.run("site", "list").stdout
+    assert [x for x in json.loads(hub_en.run("site", "list", "--json").stdout) if x["name"] == "nas"][0]["sso"] is True
+    # the portal itself and an external site cannot be behind SSO; the portal address stays on the VPS
+    assert hub_en.run("site", "set", "auth", "--sso", "on", ok=False).returncode != 0
+    for bad in ("10.0.0.5:9091", "127.0.0.1:22", "127.0.0.1:8090", "example.com:9091", "127.0.0.1"):
+        assert hub_en.run("sso", "--backend", bad, ok=False).returncode != 0, bad
+    hub_en.run("sso", "--backend", "127.0.0.1:9092")
+    assert "forward_auth 127.0.0.1:9092 {" in vpn("nas")
+    assert json.loads(hub_en.run("sso", "--json").stdout) == {"backend": "127.0.0.1:9092", "sites": ["nas"]}
+    # public path, together with --paths: the check sits inside the allowed paths
+    hub_en.run("cloudflare", "--zone", "0123456789abcdef0123456789abcdef")
+    env = dict(hub_en.env, WGCTL_CF_FAKE="1")
+    subprocess.run([sys.executable, "-I", str(WGCTL), "site", "set", "nas", "--public", "on", "--paths", "/app/*"],
+                   env=env, check=True, capture_output=True)
+    pub = hub_en.read("/etc/caddy/wgctl.caddy").split("nas.example.org {", 1)[1].split("\n}", 1)[0]
+    assert pub.index("handle @paths_nas {") < pub.index("forward_auth 127.0.0.1:9092") < pub.index("reverse_proxy http://127.0.0.1:8800")
+    hub_en.run("site", "set", "nas", "--sso", "off")
+    assert "forward_auth" not in hub_en.read("/etc/caddy/wgctl.caddy")

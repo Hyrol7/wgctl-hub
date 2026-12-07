@@ -57,7 +57,7 @@ sudo wgctl backup init
 
 Локації — ваш власний список: дім, офіс, дача — будь-який роутер із WireGuard. Для кожної є готовий конфіг для MikroTik, OpenWrt або звичайний файл WireGuard, у CLI чи на сторінці **Локації** панелі.
 
-Повна інструкція: [встановлення](docs/uk/install.md) · [локації й роутери](docs/uk/locations.md) · [щоденне користування](docs/uk/usage.md) · [TCP-сервіси](docs/uk/tcp-services.md) · [Signal](docs/uk/signal.md) · [резервні копії](docs/uk/backups.md) · [безпека](docs/uk/security.md) · [оновлення](docs/uk/install.md#оновлення)
+Повна інструкція: [встановлення](docs/uk/install.md) · [локації й роутери](docs/uk/locations.md) · [щоденне користування](docs/uk/usage.md) · [TCP-сервіси](docs/uk/tcp-services.md) · [Signal](docs/uk/signal.md) · [резервні копії](docs/uk/backups.md) · [єдиний вхід (SSO)](docs/uk/sso.md) · [безпека](docs/uk/security.md) · [оновлення](docs/uk/install.md#оновлення)
 
 ## Знімки екрана
 

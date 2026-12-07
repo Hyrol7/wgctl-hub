@@ -655,17 +655,35 @@ CF_HEADERS = ("Cf-Connecting-Ip", "Cf-Connecting-Ipv6", "Cf-Ipcountry", "True-Cl
 FWD_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip", "Forwarded", "Via")
 
 
-def site_proxy_lines(site, indent, m, strip_cf=False):
+# Identity headers that the SSO portal (Authelia and the like) gives the backend after a successful login.
+SSO_HEADERS = ("Remote-User", "Remote-Groups", "Remote-Email", "Remote-Name")
+SSO_DEFAULT = "127.0.0.1:9091"
+
+
+def sso_backend(st):
+    return (st.get("sso") or {}).get("backend") or SSO_DEFAULT
+
+
+def site_proxy_lines(site, indent, m, strip_cf=False, sso=None):
     """The proxy of a site; with --paths only those paths reach the backend, the rest gets 404 here."""
     paths = site.get("paths") or []
     if not paths:
-        return proxy_lines(site, indent, strip_cf)
+        return proxy_lines(site, indent, strip_cf, sso)
     t = "\t" * indent
-    return ([f"{t}@paths_{m} path {' '.join(paths)}", f"{t}handle @paths_{m} {{"] + proxy_lines(site, indent + 1, strip_cf)
+    return ([f"{t}@paths_{m} path {' '.join(paths)}", f"{t}handle @paths_{m} {{"] + proxy_lines(site, indent + 1, strip_cf, sso)
             + [f"{t}}}", f"{t}handle {{"] + stub_lines("notfound", 404, indent + 1) + [f"{t}}}"])
 
 
-def proxy_lines(site, indent, strip_cf=False):
+def proxy_lines(site, indent, strip_cf=False, sso=None):
+    if sso:
+        # SSO: every request is first checked by the portal (forward_auth); without a session the visitor is sent
+        # to its login page. In a route the order is as written: identity headers that the visitor sent are removed
+        # first, so only the portal can set them for the backend.
+        t = "\t" * indent
+        return ([f"{t}route {{"] + [f"{t}\trequest_header -{h}" for h in SSO_HEADERS]
+                + [f"{t}\tforward_auth {sso} {{", f"{t}\t\turi /api/authz/forward-auth",
+                   f"{t}\t\tcopy_headers {' '.join(SSO_HEADERS)}", f"{t}\t}}"]
+                + proxy_lines(site, indent + 1, strip_cf) + [f"{t}}}"])
     t = "\t" * indent
     b = site["backend"]
     sub = [f"{t}\theader_up -{h}" for h in CF_HEADERS] if strip_cf else []
@@ -729,7 +747,7 @@ def render_caddy(st):
         L += [f"\t@site_{m} host {name}.{DOMAIN}", f"\thandle @site_{m} {{"] + site_log_lines(s, m, 2)
         if ips:
             L += [f"\t\t@allow_{m} remote_ip {' '.join(ips)}", f"\t\thandle @allow_{m} {{"]
-            L += site_proxy_lines(s, 3, m, strip_cf=True) + ["\t\t}"]
+            L += site_proxy_lines(s, 3, m, strip_cf=True, sso=sso_backend(st) if s.get("sso") else None) + ["\t\t}"]
         L += ["\t\thandle {"] + stub_lines("noaccess", 403, 3) + ["\t\t}", "\t}", ""]
     L += ["\thandle {"] + stub_lines("notfound", 404, 2) + ["\t}", "}"]
     pub_tls = tls
@@ -745,7 +763,8 @@ def render_caddy(st):
         if skip and st["sites"][name].get("log", "full") != "off":
             L += [f"\t@nolog path {' '.join(skip)}", "\tlog_skip @nolog", ""]       # a separate block: its own log
         L += ["\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}"]
-        L += site_proxy_lines(st["sites"][name], 1, name.replace("-", "_")) + ["}"]
+        s = st["sites"][name]
+        L += site_proxy_lines(s, 1, name.replace("-", "_"), sso=sso_backend(st) if s.get("sso") else None) + ["}"]
     return "\n".join(L) + "\n"
 
 
@@ -1761,15 +1780,50 @@ def cmd_site_set(a):
             s["paths"] = parse_path_list(a.paths, "--paths")
             if not s["paths"]:
                 s.pop("paths")
+        if a.sso is not None:
+            if onoff(a.sso):
+                if s.get("external"):
+                    die(T("Сайт {0} веде на зовнішній сервіс: SSO для нього не вмикається", a.name))
+                if s["backend"].split("://", 1)[-1] == sso_backend(st):
+                    die(T("Сайт {0} і є порталом SSO: закрити його самим собою не можна", a.name))
+                s["sso"] = True
+            else:
+                s.pop("sso", None)
         msg = set_public(st, a.name, onoff(a.public)) if a.public is not None else None
         save(st)
         apply(st, wg=False)
+    if a.sso is not None:
+        log(T("EVENT:security SSO для сайту {0}: {1}", a.name, "on" if st["sites"][a.name].get("sso") else "off"))
     if msg:
         on = bool(st["sites"][a.name].get("public"))
         notify(msg, "security", level="critical" if on else "warning", icon="🌍" if on else "🔒", link=f"/s/{a.name}")
     else:
         log(T("EVENT:info Змінено сайт {0}", a.name))
     print(msg or T("Сайт {0} оновлено", a.name))
+
+
+def norm_sso_backend(b):
+    """The SSO portal runs on the VPS itself: 127.0.0.1:port only, so forward_auth never leaves the hub."""
+    m = re.fullmatch(r"(?:http://)?127\.0\.0\.1:(\d{1,5})/?", b.strip())
+    if not m or not own_port_ok(int(m.group(1))) or int(m.group(1)) > 65535:
+        die(T("Портал SSO задається як 127.0.0.1:порт (порт 1024-65535, не службовий)"))
+    return f"127.0.0.1:{int(m.group(1))}"
+
+
+def cmd_sso(a):
+    with Lock():
+        st = load()
+        if a.backend:
+            st.setdefault("sso", {})["backend"] = norm_sso_backend(a.backend)
+            save(st)
+            apply(st, wg=False)
+            log(T("EVENT:security Портал SSO: {0}", st["sso"]["backend"]))
+    sites = sorted(n for n, s in st["sites"].items() if s.get("sso"))
+    if a.json:
+        print(json.dumps({"backend": sso_backend(st), "sites": sites}, ensure_ascii=False))
+        return
+    print(T("Портал SSO: {0}", sso_backend(st)))
+    print(T("Сайти з SSO: {0}", ", ".join(sites) or "-"))
 
 
 def cmd_site_rm(a):
@@ -1836,7 +1890,8 @@ def cmd_site_list(a):
         h = s.get("health") or {}
         state = "-" if not h else (T("ok {0} {1} мс", h.get('code'), h.get('ms')) if h.get("ok") else T("не відповідає"))
         rows.append((s["host"] + (T(" [ПУБЛІЧНИЙ]") if s.get("public") else ""),
-                     s["backend"] + (" (insecure)" if s["insecure"] else "") + (f" {','.join(s['paths'])}" if s.get("paths") else ""),
+                     s["backend"] + (" (insecure)" if s["insecure"] else "") + (f" {','.join(s['paths'])}" if s.get("paths") else "")
+                     + (" [SSO]" if s.get("sso") else ""),
                      state, T("усі (публічний)") if s.get("public") else (", ".join(s["access"]) or "-"),
                      s.get("note", "")))
     table(rows)
@@ -4654,6 +4709,11 @@ def main():
     p.add_argument("--ssh", help=T("on/off або порт: SSH на цей сервер для всіх ключів з роллю адмін (TCP-сервіс)"))
     p.set_defaults(f=cmd_set)
 
+    p = sp.add_parser("sso", help=T("портал SSO (Authelia) для сайтів з --sso on"))
+    p.add_argument("--backend", help=T("адреса порталу на самому VPS, типово {0}", SSO_DEFAULT))
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(f=cmd_sso)
+
     p = sp.add_parser("panel", help=T("увімкнути/вимкнути вебпанель у Caddy"))
     p.add_argument("state", choices=("on", "off"))
     p.set_defaults(f=cmd_panel)
@@ -4690,6 +4750,7 @@ def main():
                    help=T("шляхи сайту, які не писати в журнал: /s,/health або кілька прапорців; none очищає"))
     p.add_argument("--paths", action="append", metavar=T("ШЛЯХИ"),
                    help=T("пропускати на бекенд лише ці шляхи (/api/*,/hook/*), решта отримує 404 на хабі; none — усі"))
+    p.add_argument("--sso", help=T("on/off: пускати на сайт лише після входу через портал SSO (wgctl sso)"))
     p.add_argument("--note")
     p.set_defaults(f=cmd_site_set)
     p = site.add_parser("rm", help=T("видалити сайт"))
