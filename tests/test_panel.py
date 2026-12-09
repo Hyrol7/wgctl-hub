@@ -307,6 +307,21 @@ def test_sites_page_sso_filters_and_add_form(panel):
     assert ">auth<" in t and "paths only" in t
 
 
+def test_site_home_page_switch(panel):
+    """Technical sites can be kept off the home page: from the add form and from the site settings."""
+    c, tok = logged_in(panel)
+    c.req("POST", "/sites", {"csrf": tok, "name": "hook", "backend": "http://127.0.0.1:8803", "tech": "1"})
+    assert panel.hub.state()["sites"]["hook"]["home"] is False
+    st, _, t, _ = c.req("GET", "/sites")
+    assert "not on home page" in t
+    st, _, t, _ = c.req("GET", "/s/hook")
+    assert 'name="home" value="1">' in t
+    c.req("POST", "/s/hook", {"csrf": tok, "act": "save", "backend": "http://127.0.0.1:8803", "home": "1"})
+    assert "home" not in panel.hub.state()["sites"]["hook"]
+    st, _, t, _ = c.req("GET", "/s/hook")
+    assert 'name="home" value="1" checked>' in t
+
+
 def test_users_section(panel):
     """SSO users in the panel: add with a password (sent on stdin), groups, keys, site access, 2FA reset needs a code."""
     c, tok = logged_in(panel)

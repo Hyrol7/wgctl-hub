@@ -1,8 +1,10 @@
 # Changelog
 
-## 1.6.1
+## 1.6.2
 
 - Fix: the panel could not run `wgctl sso` (Users page returned an internal error, SSO state was missing on site pages). The panel may now run `sso` status, `sso portal` and `sso user list|import|add|set|rm|reset-2fa`; changing the portal address (`sso --backend`) stays SSH-only.
+- Home page: `wgctl site set NAME --home off` keeps technical sites (APIs, data intake, webhooks) off it; the site itself keeps working. In the panel: a checkbox in the site settings and in the add form, and a "not on home page" mark on the cards.
+- Home page: sites reached through the VPN get their own card colour (green with a dot), public ones stay white.
 
 ## 1.6.0
 

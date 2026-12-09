@@ -31,7 +31,7 @@ import urllib.parse
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 
 
 def _load_config():
@@ -941,6 +941,8 @@ class H(http.server.BaseHTTPRequestHandler):
             pills.append(T("<span class=\"pill\">зовнішній</span>"))
         if st.get("paths"):
             pills.append(T("<span class=\"pill\">лише шляхи</span>"))
+        if st.get("home") is False:
+            pills.append(T("<span class=\"pill\">не на головній</span>"))
         pills.append(T("<span class=\"pill\">{0} з доступом</span>", T("усі") if st.get("public") else len(st["access"])))
         ico = (f'<svg class="pl-ico" viewBox="0 0 44 44" aria-hidden="true"><circle class="pl {cls}" cx="22" cy="22" r="17"/>'
                f'<circle class="dt {cls}" cx="22" cy="22" r="5"/></svg>')
@@ -1835,7 +1837,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 args.append(opt("note", f["note"]))
             if self.act(s, args, T("Сайт додано. Тепер дайте до нього доступ ключам.")):
                 extra = ([opt("paths", str(f["paths"]).strip())] if str(f.get("paths", "")).strip() else []) + \
-                    (["--sso", "on"] if f.get("sso") and not f.get("external") else [])
+                    (["--sso", "on"] if f.get("sso") and not f.get("external") else []) + \
+                    (["--home", "off"] if f.get("tech") else [])
                 if extra:
                     self.act(s, ["site", "set", sname, *extra], T("Сайт додано. Тепер дайте до нього доступ ключам."))
                 raise Redirect(f"/s/{args[2]}")
@@ -1861,7 +1864,7 @@ class H(http.server.BaseHTTPRequestHandler):
         cards = "".join(self.site_card(x) for x in groups[flt])
         if sites:
             cards = f'<div class="filters">{fl}</div>' + f'<div class="keys sites-grid">{cards}</div>'
-        body = T("<section>{0}</section>\n{1}\n<section id=\"add\"><h2>Додати сайт</h2><div class=\"panel\"><form method=\"post\">{2}\n<div class=\"g2\"><div><label class=\"f\" for=\"sn\">Ім'я (стане ім'я.{3})</label><input type=\"text\" id=\"sn\" name=\"name\" required data-name maxlength=\"31\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" pattern=\"{4}\" title=\"{5}\"><p class=\"hint\">{6}</p></div>\n<div><label class=\"f\" for=\"sb\">Адреса сервісу</label><input type=\"text\" id=\"sb\" name=\"backend\" required placeholder=\"http://192.168.1.20:80\"></div></div>\n<label class=\"f\" for=\"snt\">Примітка</label><input type=\"text\" id=\"snt\" name=\"note\" maxlength=\"80\">\n<label class=\"f\" for=\"spa\">Пропускати на сервіс лише шляхи (через кому; порожньо — усі)</label><input type=\"text\" id=\"spa\" name=\"paths\" maxlength=\"400\" placeholder=\"/api/*, /hook/*\">\n<label class=\"check\"><input type=\"checkbox\" name=\"insecure\" value=\"1\">Сервіс на HTTPS із самопідписаним сертифікатом</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"upstream_host\" value=\"1\">Передавати сервісу його власну адресу (якщо видає «Invalid host»)</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"sso\" value=\"1\">Пускати лише після входу через SSO</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"external\" value=\"1\">Зовнішній сервіс в інтернеті (https://ім'я): лише через VPN, сертифікат перевіряється</label>\n<p class=\"small muted\">У мережі локації: адреса з її мережі, роутер має пропускати з'єднання від хаба. На пристрої з ключем: http://{7}X:порт, пристрій має бути онлайн і пускати з {8}.</p>\n<div class=\"row\"><button class=\"btn pri\">Додати сайт</button></div></form></div></section>", cards or T("<p class=\"muted\">Додайте перший сайт.</p>"), self.tcp_section(s, tcp), self.csrf(s), DOMAIN, NAME_PATTERN, NAME_HINT, NAME_HINT, NET, HUB_IP)
+        body = T("<section>{0}</section>\n{1}\n<section id=\"add\"><h2>Додати сайт</h2><div class=\"panel\"><form method=\"post\">{2}\n<div class=\"g2\"><div><label class=\"f\" for=\"sn\">Ім'я (стане ім'я.{3})</label><input type=\"text\" id=\"sn\" name=\"name\" required data-name maxlength=\"31\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" pattern=\"{4}\" title=\"{5}\"><p class=\"hint\">{6}</p></div>\n<div><label class=\"f\" for=\"sb\">Адреса сервісу</label><input type=\"text\" id=\"sb\" name=\"backend\" required placeholder=\"http://192.168.1.20:80\"></div></div>\n<label class=\"f\" for=\"snt\">Примітка</label><input type=\"text\" id=\"snt\" name=\"note\" maxlength=\"80\">\n<label class=\"f\" for=\"spa\">Пропускати на сервіс лише шляхи (через кому; порожньо — усі)</label><input type=\"text\" id=\"spa\" name=\"paths\" maxlength=\"400\" placeholder=\"/api/*, /hook/*\">\n<label class=\"check\"><input type=\"checkbox\" name=\"insecure\" value=\"1\">Сервіс на HTTPS із самопідписаним сертифікатом</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"upstream_host\" value=\"1\">Передавати сервісу його власну адресу (якщо видає «Invalid host»)</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"sso\" value=\"1\">Пускати лише після входу через SSO</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"tech\" value=\"1\">Технічний сайт (API, прийом даних): не показувати на головній</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"external\" value=\"1\">Зовнішній сервіс в інтернеті (https://ім'я): лише через VPN, сертифікат перевіряється</label>\n<p class=\"small muted\">У мережі локації: адреса з її мережі, роутер має пропускати з'єднання від хаба. На пристрої з ключем: http://{7}X:порт, пристрій має бути онлайн і пускати з {8}.</p>\n<div class=\"row\"><button class=\"btn pri\">Додати сайт</button></div></form></div></section>", cards or T("<p class=\"muted\">Додайте перший сайт.</p>"), self.tcp_section(s, tcp), self.csrf(s), DOMAIN, NAME_PATTERN, NAME_HINT, NAME_HINT, NET, HUB_IP)
         return self.layout(s, T("Сайти й сервіси"), hero, body, "sites", self.sys_state()[0])
 
     @staticmethod
@@ -1972,6 +1975,7 @@ class H(http.server.BaseHTTPRequestHandler):
                              *([opt("log", f["log"])] if f.get("log") in ("full", "hide-path", "off") else []),
                              *([opt("log-skip", f.get("log_skip", "").strip() or "none")] if "log_skip" in f else []),
                              *([opt("paths", f.get("paths", "").strip() or "none")] if "paths" in f else []),
+                             "--home", "on" if f.get("home") else "off",
                              opt("note", f.get("note", ""))], T("Сайт збережено"))
             elif a == "access":
                 want = f.get("who", [])
@@ -2049,7 +2053,8 @@ class H(http.server.BaseHTTPRequestHandler):
                  T("Публічний сайт відкритий з інтернету, тому ключі з правом «усі сайти» тут не обмежити.") if site.get("public") else
                  T("Ключам із правом «усі сайти» тут можна закрити саме цей сайт; нові сайти вони й далі отримуватимуть."),
                  e(", ".join(site.get("paths") or [])),
-                 T("<p class=\"small muted\">Зовнішній сервіс: сертифікат перевіряється завжди, заголовки X-Forwarded-* не передаються, публічним сайт не стає.</p>") if site.get("external") else "")
+                 T("<label class=\"check\"><input type=\"checkbox\" name=\"home\" value=\"1\"{0}>Показувати на головній сторінці (вимкніть для технічних сайтів: API, прийом даних)</label>\n", "" if site.get("home") is False else " checked") +
+                 (T("<p class=\"small muted\">Зовнішній сервіс: сертифікат перевіряється завжди, заголовки X-Forwarded-* не передаються, публічним сайт не стає.</p>") if site.get("external") else ""))
         return self.layout(s, site["host"], hero, body, "sites", state)
 
     def allow_form(self, cs, site, sso):
