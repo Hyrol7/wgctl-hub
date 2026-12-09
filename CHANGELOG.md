@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0
 
 - SSO users managed by wgctl: `wgctl sso user import|add|set|rm|reset-2fa|list`. wgctl writes Authelia's `users.yml` (PBKDF2-SHA512 from the standard library; passwords only on stdin), Authelia reloads it without a restart. `reset-2fa` removes TOTP and WebAuthn devices through `authelia storage` as the authelia user.
 - Per-site allow lists: `wgctl site set NAME --sso-allow user,group:NAME|none`, enforced by Caddy right after `forward_auth` (an `expression` matcher on Remote-User / Remote-Groups); others get a "No access" page. Changing them never restarts Authelia.
