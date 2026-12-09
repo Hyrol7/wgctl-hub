@@ -100,7 +100,7 @@ access_control:
 
 **Ключі користувача.** `sudo wgctl set LAPTOP --owner anna`: VPN-сайти цього ключа з'являються на головній сторінці anna.
 
-**Головна сторінка.** `sudo wgctl sso portal on` робить сам домен (`https://example.com`) публічним через Cloudflare. Після входу через SSO кожен бачить свої сайти: публічні, сайти з SSO, на які йому можна, і VPN-сайти його ключів. Щоб Authelia після входу вела сюди, у `configuration.yml` задайте `default_redirection_url: 'https://example.com'` у `session.cookies`. Сторінка входу теж має бути публічною: `sudo wgctl site set auth --public on`.
+**Головна сторінка.** `sudo wgctl sso portal on` робить сам домен (`https://example.com`) публічним через Cloudflare. Після входу через SSO кожен бачить свої сайти: публічні, сайти з SSO, на які йому можна, і VPN-сайти його ключів. Щоб Authelia після входу вела сюди, у `configuration.yml` задайте `default_redirection_url: 'https://example.com'` у `session.cookies`. Сторінка входу теж має бути публічною: `sudo wgctl site set auth --public on`. Технічні сайти (API, прийом даних) прибирає з головної `sudo wgctl site set NAME --home off` або галочка в налаштуваннях сайту; сайти через VPN мають на головній зелені картки.
 
 ## Що варто знати
 

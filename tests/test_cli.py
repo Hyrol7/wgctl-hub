@@ -488,6 +488,13 @@ def test_sso_users_allow_and_portal(hub_en):
     assert "auth.example.org\"" not in mg5.replace("auth.example.org/logout", "")
     ol = hub_en.read("/var/lib/wgctl/portal/u/oleksandr.html")
     assert "diego.example.org" in ol and "bot.example.org" in ol
+    assert 'class="c" href="https://blog.example.org"' in ol and 'class="c v" href="https://diego.example.org"' in ol
+    # technical sites (APIs) stay off the home page, the site itself keeps working
+    hub_en.run("site", "set", "blog", "--home", "off")
+    assert "blog.example.org" not in hub_en.read("/var/lib/wgctl/portal/u/oleksandr.html")
+    assert next(x for x in json.loads(hub_en.run("site", "list", "--json").stdout) if x["name"] == "blog")["home"] is False
+    hub_en.run("site", "set", "blog", "--home", "on")
+    assert "blog.example.org" in hub_en.read("/var/lib/wgctl/portal/u/oleksandr.html")
     assert not (hub_en.root / "var/lib/wgctl/portal/u/guest.html").exists(), "disabled users get no page"
     assert json.loads(hub_en.run("sso", "--json").stdout)["portal"] is True
     # removing a user drops them from allow lists, key owners and pages

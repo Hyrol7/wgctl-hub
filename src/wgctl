@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.6.0"
+VERSION = "1.6.2"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -1833,6 +1833,11 @@ def cmd_site_set(a):
                 die(T("Зовнішньому бекенду завжди передається його власна адреса як Host"))
         if a.note is not None:
             s["note"] = clean_note(a.note)
+        if a.home is not None:                  # technical sites (APIs, webhooks) stay off the home page
+            if onoff(a.home):
+                s.pop("home", None)
+            else:
+                s["home"] = False
         if a.log is not None:
             s["log"] = a.log
         if a.log_skip:
@@ -2269,7 +2274,7 @@ def portal_sites(st, user):
     out = []
     for n in sorted(st["sites"]):
         s = st["sites"][n]
-        if n in portal_site or s.get("external"):
+        if n in portal_site or s.get("external") or s.get("home") is False:
             continue
         if s.get("sso") and not sso_allowed(st, s, user):
             continue
@@ -2286,7 +2291,7 @@ def portal_html(st, user):
     cards = []
     for x in portal_sites(st, user):
         tags = ([T("публічний")] if x["public"] else [T("через VPN")]) + (["SSO"] if x["sso"] else [])
-        cards.append(f'<a class="c" href="https://{x["host"]}"><b>{_h.escape(x["name"])}</b>'
+        cards.append(f'<a class="c{"" if x["public"] else " v"}" href="https://{x["host"]}"><b>{_h.escape(x["name"])}</b>'
                      f'<span>{_h.escape(x["note"] or x["host"])}</span>'
                      f'<i>{" · ".join(_h.escape(t) for t in tags)}</i></a>')
     body = "".join(cards) or f'<p class="m">{T("Вам ще не відкрито жодного сайту.")}</p>'
@@ -2296,8 +2301,8 @@ def portal_html(st, user):
 <meta name="robots" content="noindex">
 <title>{_h.escape(DOMAIN)} · {BRAND}</title>
 <style>
-:root{{--bg:#EEF0F7;--card:#fff;--fg:#1E1B4B;--muted:#636A8A;--accent:#3B2FC9;--line:#DCDFEC}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#121329;--card:#1C1E3A;--fg:#ECEBFF;--muted:#A3A6C6;--accent:#7C74FF;--line:#2C2F55}}}}
+:root{{--bg:#EEF0F7;--card:#fff;--fg:#1E1B4B;--muted:#636A8A;--accent:#3B2FC9;--line:#DCDFEC;--vbg:#E8F6F1;--vline:#A9DCC9;--vfg:#0B7A57}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#121329;--card:#1C1E3A;--fg:#ECEBFF;--muted:#A3A6C6;--accent:#7C74FF;--line:#2C2F55;--vbg:#14302A;--vline:#1F5A49;--vfg:#4FD1A5}}}}
 *{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}}
 main{{max-width:960px;margin:0 auto;padding:32px 16px}}
 header{{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}}
@@ -2308,6 +2313,8 @@ a.o{{color:var(--muted);text-decoration:none;border:1px solid var(--line);border
 a.c{{display:flex;flex-direction:column;gap:4px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;color:inherit;text-decoration:none}}
 a.c:hover{{border-color:var(--accent)}}a.c b{{font-size:18px}}a.c span{{color:var(--muted);font-size:14px;overflow-wrap:anywhere}}
 a.c i{{font-style:normal;font-size:12px;color:var(--accent);margin-top:6px}}
+a.c.v{{background:var(--vbg);border-color:var(--vline)}}a.c.v:hover{{border-color:var(--vfg)}}a.c.v i{{color:var(--vfg)}}
+a.c.v i::before{{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--vfg);margin-right:6px;vertical-align:1px}}
 </style></head><body><main>
 <header><p class="k">{BRAND}</p><a class="o" href="https://auth.{DOMAIN}/logout">{T("Вийти")}</a></header>
 <h1>{_h.escape(T("Вітаємо, {0}", u.get("display") or user))}</h1>
@@ -5133,11 +5140,15 @@ PANEL_CMDS = {"status", "list", "show", "move", "rename", "log", "conf", "qr", "
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
 PANEL_SUBCMDS = {"location": {"add", "set", "rm", "list", "conf", "reissue"}, "site": {"add", "set", "rm", "list"}, "tcp": {"add", "set", "rm", "allow", "deny", "list"},
              "notify": {"show", "set", "test", "groups", "create-group"}, "backup": {"run", "status"}}
+PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
 
 
 def panel_allowed(a):
     if a.cmd in PANEL_CMDS:
         return True
+    if a.cmd == "sso":                       # users and the home page; the portal address stays SSH-only
+        return getattr(a, "backend", None) is None and (
+            a.sso_cmd in (None, "portal") or getattr(a, "ucmd", None) in PANEL_SSO_USER)
     sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "notify": "ncmd", "backup": "bcmd"}.get(a.cmd)
     return bool(sub) and getattr(a, sub, None) in PANEL_SUBCMDS.get(a.cmd, ())
 
@@ -5319,6 +5330,7 @@ def main():
     p.add_argument("--sso", help=T("on/off: пускати на сайт лише після входу через портал SSO (wgctl sso)"))
     p.add_argument("--sso-allow", metavar=T("ХТО"),
                    help=T("кому з користувачів SSO можна на сайт: user1,group:назва; none — усім, хто увійшов"))
+    p.add_argument("--home", help=T("on/off: показувати сайт на головній сторінці домену (off — для технічних сайтів: API, прийом даних)"))
     p.add_argument("--note")
     p.set_defaults(f=cmd_site_set)
     p = site.add_parser("rm", help=T("видалити сайт"))
