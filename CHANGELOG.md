@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- SSO users managed by wgctl: `wgctl sso user import|add|set|rm|reset-2fa|list`. wgctl writes Authelia's `users.yml` (PBKDF2-SHA512 from the standard library; passwords only on stdin), Authelia reloads it without a restart. `reset-2fa` removes TOTP and WebAuthn devices through `authelia storage` as the authelia user.
+- Per-site allow lists: `wgctl site set NAME --sso-allow user,group:NAME|none`, enforced by Caddy right after `forward_auth` (an `expression` matcher on Remote-User / Remote-Groups); others get a "No access" page. Changing them never restarts Authelia.
+- Key owners: `wgctl set KEY --owner USER|none`.
+- Personal home page on the domain itself: `wgctl sso portal on|off` publishes the apex through Cloudflare; after SSO sign-in every user gets their own generated page (public sites, SSO sites they may enter, VPN sites of their keys). Only `/` is served and always the signed-in user's own page.
+- Panel: a Users section (add, password set or generated, groups, disable, reset second factor and delete with a code, keys, SSO sites) and the home page switch; "who may enter" on the SSO section of a site page.
 - Panel, Sites: an SSO section on the site page (turn on; turning off needs a fresh code like making a site public), a warning when the sign-in portal has no site yet, and a note on the portal's own page. The add form also takes paths, SSO and external backends. Filters on the list (public, VPN, SSO, external, not responding) and SSO / external / paths marks on the cards.
 
 ## 1.5.0

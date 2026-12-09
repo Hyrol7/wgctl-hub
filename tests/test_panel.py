@@ -305,3 +305,40 @@ def test_sites_page_sso_filters_and_add_form(panel):
     assert 'href="/sites?f=sso">SSO 2</a>' in t and ">wiki<" in t and ">nas<" in t and ">auth<" not in t
     st, _, t, _ = c.req("GET", "/sites")
     assert ">auth<" in t and "paths only" in t
+
+
+def test_users_section(panel):
+    """SSO users in the panel: add with a password (sent on stdin), groups, keys, site access, 2FA reset needs a code."""
+    c, tok = logged_in(panel)
+    st, _, t, _ = c.req("GET", "/users")
+    assert st == 200 and "Users" in t and 'value="add"' in t      # no users file yet: the panel manages them
+    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "display": "Anna K", "groups": "team, admins",
+                             "password": "correct horse battery"})
+    yml = panel.hub.read("/etc/authelia/users.yml")
+    assert "anna:" in yml and '"Anna K"' in yml and "$pbkdf2-sha512$310000$" in yml and 'groups: ["admins", "team"]' in yml
+    assert "correct horse" not in yml
+    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "bob"})
+    st, _, t, _ = c.req("GET", "/users/bob")
+    assert st == 200 and "bob" in t
+    # a key belongs to anna; anna may enter nas (SSO)
+    panel.hub.run("site", "set", "nas", "--sso", "on")
+    st, _, t, _ = c.req("GET", "/users/anna")
+    cand = re.search(r'name="act" value="keys"><input type="hidden" name="cand" value="([^"]*)"', t).group(1)
+    c.req("POST", "/users/anna", {"csrf": tok, "act": "keys", "cand": cand, "key": ["phone"]})
+    assert panel.hub.state()["clients"]["phone"]["owner"] == "anna"
+    st, _, t, _ = c.req("GET", "/users/anna")
+    assert "nas · everyone who signed in" in t
+    # restrict nas to bob on the site page, then give anna access from her page
+    c.req("POST", "/s/nas", {"csrf": tok, "act": "sso_allow", "allow": ["bob"]})
+    assert panel.hub.state()["sites"]["nas"]["sso_allow"] == ["bob"]
+    c.req("POST", "/users/anna", {"csrf": tok, "act": "sites", "cand": "nas", "site": ["nas"]})
+    assert panel.hub.state()["sites"]["nas"]["sso_allow"] == ["anna", "bob"]
+    c.req("POST", "/s/nas", {"csrf": tok, "act": "sso_allow", "allow": ["group:team", "x y"]})
+    assert panel.hub.state()["sites"]["nas"]["sso_allow"] == ["group:team"]
+    # new password: generated and shown once
+    c.req("POST", "/users/bob", {"csrf": tok, "act": "password"})
+    st, _, t, _ = c.req("GET", "/users/bob")
+    assert "shown once" in t
+    # deleting needs a fresh code
+    c.req("POST", "/users/bob", {"csrf": tok, "act": "delete", "code": "000000"})
+    assert "bob" in panel.hub.state()["sso"]["users"]

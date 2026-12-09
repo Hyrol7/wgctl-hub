@@ -66,6 +66,37 @@ If a public site is behind SSO, the portal must be public too: `sudo wgctl site 
 
 First sign-in: open the site, sign in with the password, add TOTP or a passkey. Until mail is set up, Authelia writes the one-time code for that to `/var/lib/authelia/notification.txt` (`sudo tail /var/lib/authelia/notification.txt`).
 
+## Users, access and the home page
+
+Users can be managed in wgctl and in the panel (the Users section) instead of editing `users.yml` by hand:
+
+```sh
+sudo wgctl sso user import                       # once: move existing users (passwords and 2FA are kept)
+echo 'a-password-of-10+' | sudo wgctl sso user add anna --display "Anna" --groups team --password-stdin
+sudo wgctl sso user add guest                    # without --password-stdin: a random password, shown once
+sudo wgctl sso user set anna --groups team,admins
+sudo wgctl sso user set anna --disabled on
+sudo wgctl sso user reset-2fa anna               # TOTP and passkeys removed, the user adds them again
+sudo wgctl sso user rm guest
+sudo wgctl sso user list
+```
+
+Passwords go on stdin only, never in the command line. wgctl writes `users.yml` itself (PBKDF2-SHA512, which Authelia reads); Authelia picks the file up without a restart, so sessions survive.
+
+**Who may enter a site.** `sudo wgctl site set nas --sso-allow "anna,group:team"`: after sign-in Caddy lets only these users and groups through to the service, everyone else sees a "No access" page. `--sso-allow none` lets everyone who signed in through again. Authelia then needs a single rule for the whole domain:
+
+```yaml
+access_control:
+  default_policy: deny
+  rules:
+    - domain: ['example.com', '*.example.com']
+      policy: two_factor
+```
+
+**A user's keys.** `sudo wgctl set LAPTOP --owner anna`: VPN sites of that key appear on anna's home page.
+
+**Home page.** `sudo wgctl sso portal on` makes the domain itself (`https://example.com`) public through Cloudflare. After signing in through SSO everyone sees their sites: public ones, SSO sites they may enter and VPN sites of their keys. To have Authelia send users there after sign-in, set `default_redirection_url: 'https://example.com'` under `session.cookies` in `configuration.yml`. The sign-in page must be public too: `sudo wgctl site set auth --public on`.
+
 ## Good to know
 
 - Do not use `networks` in Authelia rules: for public sites the portal sees the Cloudflare address, not the visitor's.

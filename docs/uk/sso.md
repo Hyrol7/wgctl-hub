@@ -66,6 +66,37 @@ sudo wgctl site set nas --sso on
 
 Перший вхід: відкрийте сайт, увійдіть паролем, додайте TOTP або ключ доступу. Одноразовий код для цього Authelia пише у `/var/lib/authelia/notification.txt` (`sudo tail /var/lib/authelia/notification.txt`), поки не налаштовано пошту.
 
+## Користувачі, права й головна сторінка
+
+Користувачів можна вести у wgctl і в панелі (розділ «Користувачі»), а не правити `users.yml` вручну:
+
+```sh
+sudo wgctl sso user import                       # один раз: перенести наявних користувачів (паролі й 2FA лишаються)
+echo 'пароль-довжиною-10+' | sudo wgctl sso user add anna --display "Анна" --groups team --password-stdin
+sudo wgctl sso user add guest                    # без --password-stdin: випадковий пароль, показується один раз
+sudo wgctl sso user set anna --groups team,admins
+sudo wgctl sso user set anna --disabled on
+sudo wgctl sso user reset-2fa anna               # TOTP і ключі доступу видалено, користувач додасть їх знову
+sudo wgctl sso user rm guest
+sudo wgctl sso user list
+```
+
+Пароль передається лише через stdin, не в командному рядку. wgctl пише `users.yml` сам (PBKDF2-SHA512, який Authelia читає), Authelia підхоплює файл без перезапуску, тож сесії не злітають.
+
+**Хто може заходити на сайт.** `sudo wgctl site set nas --sso-allow "anna,group:team"`: після входу Caddy пропускає на сервіс лише цих користувачів і групи, решта бачить сторінку «Немає доступу». `--sso-allow none` знову пускає всіх, хто увійшов. Тоді в Authelia досить одного правила на весь домен:
+
+```yaml
+access_control:
+  default_policy: deny
+  rules:
+    - domain: ['example.com', '*.example.com']
+      policy: two_factor
+```
+
+**Ключі користувача.** `sudo wgctl set LAPTOP --owner anna`: VPN-сайти цього ключа з'являються на головній сторінці anna.
+
+**Головна сторінка.** `sudo wgctl sso portal on` робить сам домен (`https://example.com`) публічним через Cloudflare. Після входу через SSO кожен бачить свої сайти: публічні, сайти з SSO, на які йому можна, і VPN-сайти його ключів. Щоб Authelia після входу вела сюди, у `configuration.yml` задайте `default_redirection_url: 'https://example.com'` у `session.cookies`. Сторінка входу теж має бути публічною: `sudo wgctl site set auth --public on`.
+
 ## Що варто знати
 
 - Не використовуйте в правилах Authelia `networks`: для публічних сайтів портал бачить адресу Cloudflare, а не відвідувача.

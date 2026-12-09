@@ -402,7 +402,8 @@ def test_site_sso(hub_en):
         assert hub_en.run("sso", "--backend", bad, ok=False).returncode != 0, bad
     hub_en.run("sso", "--backend", "127.0.0.1:9092")
     assert "forward_auth 127.0.0.1:9092 {" in vpn("nas")
-    assert json.loads(hub_en.run("sso", "--json").stdout) == {"backend": "127.0.0.1:9092", "sites": ["nas"]}
+    j = json.loads(hub_en.run("sso", "--json").stdout)
+    assert j["backend"] == "127.0.0.1:9092" and j["sites"] == ["nas"] and j["portal"] is False
     # public path, together with --paths: the check sits inside the allowed paths
     hub_en.run("cloudflare", "--zone", "0123456789abcdef0123456789abcdef")
     env = dict(hub_en.env, WGCTL_CF_FAKE="1")
@@ -412,3 +413,83 @@ def test_site_sso(hub_en):
     assert pub.index("handle @paths_nas {") < pub.index("forward_auth 127.0.0.1:9092") < pub.index("reverse_proxy http://127.0.0.1:8800")
     hub_en.run("site", "set", "nas", "--sso", "off")
     assert "forward_auth" not in hub_en.read("/etc/caddy/wgctl.caddy")
+
+
+def test_sso_users_allow_and_portal(hub_en):
+    """Users managed by wgctl (users.yml), per-site allow lists enforced by Caddy, key owners, personal portal pages."""
+    import subprocess
+    import sys
+    from conftest import WGCTL
+    users_yml = "/etc/authelia/users.yml"
+    # an existing hand-written file must be imported first, not overwritten
+    f = hub_en.root / users_yml.lstrip("/")
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("users:\n  oleksandr:\n    displayname: 'Oleksandr'\n"
+                 "    password: '$argon2id$v=19$m=65536,t=3,p=4$abc$def'\n    email: o@example.org\n"
+                 "    groups: ['admins']\n  mg5:\n    displayname: \"МГ-5\"\n    password: '$argon2id$x'\n"
+                 "    groups:\n      - diego\n")
+    assert hub_en.run("sso", "user", "add", "x", ok=False).returncode != 0
+    hub_en.run("sso", "user", "import")
+    users = {u["name"]: u for u in json.loads(hub_en.run("sso", "user", "list", "--json").stdout)}
+    assert users["oleksandr"]["groups"] == ["admins"] and users["mg5"]["display"] == "МГ-5" and users["mg5"]["groups"] == ["diego"]
+    y = hub_en.read(users_yml)
+    assert '"$argon2id$v=19$m=65536,t=3,p=4$abc$def"' in y and "groups: [\"diego\"]" in y
+    # add with a password from stdin: never in the command line; pbkdf2-sha512 digest
+    r = subprocess.run([sys.executable, "-I", str(WGCTL), "sso", "user", "add", "mg2", "--display", "МГ-2",
+                        "--groups", "diego", "--password-stdin"], input="correct horse battery\n",
+                       env=hub_en.env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert re.search(r'mg2:\n    displayname: "МГ-2"\n    password: "\$pbkdf2-sha512\$310000\$[A-Za-z0-9./]{22}\$[A-Za-z0-9./]{86}"',
+                     hub_en.read(users_yml))
+    short = subprocess.run([sys.executable, "-I", str(WGCTL), "sso", "user", "set", "mg2", "--password-stdin"],
+                           input="short\n", env=hub_en.env, capture_output=True, text=True)
+    assert short.returncode != 0
+    out = hub_en.run("sso", "user", "add", "guest").stdout
+    assert re.search(r"\S{16}\s*$", out), "a random password is shown once"
+    for bad in ("Guest", "a b", "../x", "-x"):
+        assert hub_en.run("sso", "user", "add", bad, ok=False).returncode != 0, bad
+    hub_en.run("sso", "user", "set", "guest", "--disabled", "on")
+    assert "disabled: true" in hub_en.read(users_yml).split("guest:", 1)[1]
+
+    # allow list: Caddy lets only these users/groups through, the rest get the hub's 403 page
+    hub_en.run("site", "add", "auth", "http://127.0.0.1:9091")
+    hub_en.run("site", "add", "diego", "http://127.0.0.1:8800")
+    hub_en.run("site", "add", "bot", "http://127.0.0.1:8801")
+    hub_en.run("site", "set", "diego", "--sso", "on", "--sso-allow", "group:diego,oleksandr")
+    hub_en.run("site", "set", "bot", "--sso", "on")
+    hub_en.run("add", "laptop", "--sites", "*", "--admin")
+    caddy = hub_en.read("/etc/caddy/wgctl.caddy")
+    d = caddy.split("handle @site_diego {", 1)[1].split("\n\t}", 1)[0]
+    assert ("@sso_ok_diego expression `{http.request.header.Remote-User}.matches('^(oleksandr)$') || "
+            "{http.request.header.Remote-Groups}.matches('(^|,) *(diego) *(,|$)')`") in d
+    assert "reverse_proxy @sso_ok_diego http://127.0.0.1:8800" in d and "ssodeny.html" in d
+    assert "@sso_ok" not in caddy.split("handle @site_bot {", 1)[1].split("\n\t}", 1)[0]
+    assert hub_en.run("site", "set", "bot", "--sso-allow", "nobody", ok=False).returncode != 0
+    assert hub_en.run("site", "set", "bot", "--sso-allow", "group:Bad Name", ok=False).returncode != 0
+
+    # key owner and the personal page
+    hub_en.run("add", "mg5-pc", "--sites", "diego")
+    hub_en.run("set", "mg5-pc", "--owner", "mg5")
+    assert hub_en.run("set", "mg5-pc", "--owner", "nobody", ok=False).returncode != 0
+    hub_en.run("cloudflare", "--zone", "0123456789abcdef0123456789abcdef")
+    env = dict(hub_en.env, WGCTL_CF_FAKE="1")
+    subprocess.run([sys.executable, "-I", str(WGCTL), "site", "add", "blog", "http://127.0.0.1:8802"], env=env, check=True)
+    subprocess.run([sys.executable, "-I", str(WGCTL), "site", "set", "blog", "--public", "on"], env=env, check=True)
+    subprocess.run([sys.executable, "-I", str(WGCTL), "sso", "portal", "on"], env=env, check=True, capture_output=True)
+    caddy = hub_en.read("/etc/caddy/wgctl.caddy")
+    apex = caddy.split("\nexample.org {", 1)[1]
+    assert "bind 198.51.100.7" in apex and "forward_auth 127.0.0.1:9091" in apex
+    assert "rewrite * /u/{http.request.header.Remote-User}.html" in apex and "redir * / 302" in apex
+    mg5 = hub_en.read("/var/lib/wgctl/portal/u/mg5.html")
+    assert "diego.example.org" in mg5 and "blog.example.org" in mg5 and "bot.example.org" not in mg5
+    assert "auth.example.org\"" not in mg5.replace("auth.example.org/logout", "")
+    ol = hub_en.read("/var/lib/wgctl/portal/u/oleksandr.html")
+    assert "diego.example.org" in ol and "bot.example.org" in ol
+    assert not (hub_en.root / "var/lib/wgctl/portal/u/guest.html").exists(), "disabled users get no page"
+    assert json.loads(hub_en.run("sso", "--json").stdout)["portal"] is True
+    # removing a user drops them from allow lists, key owners and pages
+    hub_en.run("sso", "user", "rm", "oleksandr")
+    assert "oleksandr" not in hub_en.read("/etc/caddy/wgctl.caddy")
+    assert not (hub_en.root / "var/lib/wgctl/portal/u/oleksandr.html").exists()
+    subprocess.run([sys.executable, "-I", str(WGCTL), "sso", "portal", "off"], env=env, check=True, capture_output=True)
+    assert "\nexample.org {" not in hub_en.read("/etc/caddy/wgctl.caddy")
