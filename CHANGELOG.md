@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1
+
+- Fix: the panel could not run `wgctl sso` (Users page returned an internal error, SSO state was missing on site pages). The panel may now run `sso` status, `sso portal` and `sso user list|import|add|set|rm|reset-2fa`; changing the portal address (`sso --backend`) stays SSH-only.
+
 ## 1.6.0
 
 - SSO users managed by wgctl: `wgctl sso user import|add|set|rm|reset-2fa|list`. wgctl writes Authelia's `users.yml` (PBKDF2-SHA512 from the standard library; passwords only on stdin), Authelia reloads it without a restart. `reset-2fa` removes TOTP and WebAuthn devices through `authelia storage` as the authelia user.

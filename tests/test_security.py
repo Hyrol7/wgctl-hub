@@ -73,7 +73,8 @@ def test_signal_test_recipient_validated(hub_en):
 @pytest.mark.parametrize("args", [["init", "--yes", "--domain", "x.org", "--public-ip", "1.2.3.4", "--force"],
                                   ["backup", "restore", "/tmp/x", "--apply", "-y"], ["backup", "init"],
                                   ["tcp", "setup", "-y"], ["ssh", "setup", "-y"], ["ssh", "allow", "1.2.3.4"], ["location", "adopt", "evil"], ["panel", "off"],
-                                  ["render"], ["cloudflare", "--zone", "0" * 32], ["geo", "update"], ["notify", "clear"]])
+                                  ["render"], ["cloudflare", "--zone", "0" * 32], ["geo", "update"], ["notify", "clear"],
+                                  ["sso", "--backend", "127.0.0.1:9999"]])
 def test_panel_user_cannot_run_admin_only_commands(hub_en, args):
     env = dict(hub_en.env, SUDO_USER="vpnadmin")
     r = subprocess.run(["python3", "-I", str(WGCTL), *args], env=env, capture_output=True, text=True)
@@ -83,7 +84,9 @@ def test_panel_user_cannot_run_admin_only_commands(hub_en, args):
 def test_panel_user_can_run_panel_commands(hub_en):
     env = dict(hub_en.env, SUDO_USER="vpnadmin")
     for args in (["list", "--json"], ["status", "--json"], ["add", "pc"], ["site", "list", "--json"],
-                 ["backup", "status", "--json"], ["notify", "show", "--json"]):
+                 ["backup", "status", "--json"], ["notify", "show", "--json"], ["sso", "--json"],
+                 ["sso", "user", "list", "--json"], ["sso", "user", "add", "anna", "--role", "viewer"],
+                 ["sso", "user", "set", "anna", "--disabled", "on"], ["sso", "user", "rm", "anna"]):
         r = subprocess.run(["python3", "-I", str(WGCTL), *args], env=env, capture_output=True, text=True)
         assert r.returncode == 0, (args, r.stderr)
 

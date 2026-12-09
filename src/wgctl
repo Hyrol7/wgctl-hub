@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -5133,11 +5133,15 @@ PANEL_CMDS = {"status", "list", "show", "move", "rename", "log", "conf", "qr", "
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
 PANEL_SUBCMDS = {"location": {"add", "set", "rm", "list", "conf", "reissue"}, "site": {"add", "set", "rm", "list"}, "tcp": {"add", "set", "rm", "allow", "deny", "list"},
              "notify": {"show", "set", "test", "groups", "create-group"}, "backup": {"run", "status"}}
+PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
 
 
 def panel_allowed(a):
     if a.cmd in PANEL_CMDS:
         return True
+    if a.cmd == "sso":                       # users and the home page; the portal address stays SSH-only
+        return getattr(a, "backend", None) is None and (
+            a.sso_cmd in (None, "portal") or getattr(a, "ucmd", None) in PANEL_SSO_USER)
     sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "notify": "ncmd", "backup": "bcmd"}.get(a.cmd)
     return bool(sub) and getattr(a, sub, None) in PANEL_SUBCMDS.get(a.cmd, ())
 
