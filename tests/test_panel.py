@@ -279,3 +279,29 @@ def test_server_ssh_toggle_on_key_page(panel):
     assert "pi-ssh" not in panel.hub.state()["services"]
     _, _, body, _ = c.req("GET", "/c/phone")                  # an admin key has no such block
     assert "<h3>SSH for admins" not in body
+
+
+def test_sites_page_sso_filters_and_add_form(panel):
+    """SSO on the site page (off needs a code), new options in the add form, filters on the list."""
+    c, tok = logged_in(panel)
+    st, _, t, _ = c.req("GET", "/s/nas")
+    assert "Single sign-on" in t and "There is no site with the sign-in page yet" in t and 'value="sso_on"' in t
+    c.req("POST", "/sites", {"csrf": tok, "name": "auth", "backend": "http://127.0.0.1:9091"})
+    c.req("POST", "/s/nas", {"csrf": tok, "act": "sso_on"})
+    assert panel.hub.state()["sites"]["nas"]["sso"] is True
+    st, _, t, _ = c.req("GET", "/s/nas")
+    assert "There is no site with the sign-in page yet" not in t and 'value="sso_off"' in t
+    st, _, t, _ = c.req("GET", "/s/auth")
+    assert "This is the SSO sign-in page" in t and "nas" in t
+    # turning SSO off weakens protection: without a fresh code it is refused
+    c.req("POST", "/s/nas", {"csrf": tok, "act": "sso_off", "code": "000000"})
+    assert panel.hub.state()["sites"]["nas"]["sso"] is True
+    # add form: paths and SSO are applied right after the site is created
+    c.req("POST", "/sites", {"csrf": tok, "name": "wiki", "backend": "http://192.168.1.11:80",
+                             "paths": "/app/*, /api/*", "sso": "1"})
+    w = panel.hub.state()["sites"]["wiki"]
+    assert w["sso"] is True and w["paths"] == ["/app/*", "/api/*"]
+    st, _, t, _ = c.req("GET", "/sites?f=sso")
+    assert 'href="/sites?f=sso">SSO 2</a>' in t and ">wiki<" in t and ">nas<" in t and ">auth<" not in t
+    st, _, t, _ = c.req("GET", "/sites")
+    assert ">auth<" in t and "paths only" in t

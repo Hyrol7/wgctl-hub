@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Panel, Sites: an SSO section on the site page (turn on; turning off needs a fresh code like making a site public), a warning when the sign-in portal has no site yet, and a note on the portal's own page. The add form also takes paths, SSO and external backends. Filters on the list (public, VPN, SSO, external, not responding) and SSO / external / paths marks on the cards.
+
 ## 1.5.0
 
 - Single sign-on for sites: `wgctl site set NAME --sso on|off` puts a site (VPN and public path, also with `--paths`) behind `forward_auth` to an SSO portal on the VPS, by default `127.0.0.1:9091` (`wgctl sso [--backend 127.0.0.1:PORT]`). Identity headers `Remote-User`, `Remote-Groups`, `Remote-Email`, `Remote-Name` sent by the visitor are removed before the check, so only the portal sets them. Not for `--external` sites or the portal's own site. `site list` marks such sites `[SSO]`. Setup of Authelia as the portal: docs/en/sso.md, template `templates/authelia-configuration.yml.example`.
