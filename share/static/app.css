@@ -57,7 +57,7 @@ text-decoration:none;border:1.5px solid var(--line);background:var(--card);color
 .btn.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 50%,transparent)}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin-top:14px}.row form{margin:0}
 label.f{display:block;font-size:13px;color:var(--soft);margin:12px 0 5px}
-input[type=text],input[type=password],input[type=date],input[type=tel],textarea,select{width:100%;padding:11px 14px;
+input[type=text],input[type=password],input[type=date],input[type=tel],input[type=email],textarea,select{width:100%;padding:11px 14px;
 border:1.5px solid transparent;border-radius:14px;background:var(--field);color:var(--ink);font:inherit}
 textarea{min-height:96px;resize:vertical}input:focus,textarea:focus,select:focus{outline:none;border-color:var(--hub)}
 .g2{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}

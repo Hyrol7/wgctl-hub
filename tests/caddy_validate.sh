@@ -33,6 +33,12 @@ w site add auth http://127.0.0.1:9091 >/dev/null
 w site set nas --sso on >/dev/null
 WGCTL_CF_FAKE=1 w site set hook --sso on >/dev/null
 grep -q 'forward_auth 127.0.0.1:9091' "$R/etc/caddy/wgctl.caddy"
+# SSO users and allow lists (checked by Caddy after sign-in), and the personal portal page on the domain itself
+w sso user add anna --groups team >/dev/null
+w site set nas --sso-allow "anna,group:team" >/dev/null
+grep -q '@sso_ok_nas expression' "$R/etc/caddy/wgctl.caddy"
+WGCTL_CF_FAKE=1 w sso portal on >/dev/null
+grep -q '^example.org {' "$R/etc/caddy/wgctl.caddy"
 grep -q "trust_pool file $R/etc/caddy/wgctl-aop-ca.pem" "$R/etc/caddy/wgctl.caddy"
 CF_API_TOKEN=dummyTokenForValidationOnly0123456789abc "$CADDY" validate --adapter caddyfile --config "$R/etc/caddy/Caddyfile"
 echo "Caddyfile OK"

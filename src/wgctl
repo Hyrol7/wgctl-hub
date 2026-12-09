@@ -112,6 +112,12 @@ CAT_UA = {"security": T("безпека"), "access": T("доступ"), "warn": 
           "connect": T("підключення"), "info": T("інфо")}
 DRY = bool(os.environ.get("WGCTL_DRY"))              # do not touch wg and systemctl
 CADDY_BIN = os.environ.get("WGCTL_CADDY_BIN", "caddy")
+# SSO (Authelia): users file written by wgctl once it manages the users; portal pages per user
+SSO_USERS = P(cfg("sso", "users_file", "/etc/authelia/users.yml"))
+SSO_CONFIG = P(cfg("sso", "config_file", "/etc/authelia/configuration.yml"))
+SSO_STORAGE_KEY = P(cfg("sso", "storage_key_file", "/etc/authelia/secrets/storage"))
+SSO_BIN = os.environ.get("WGCTL_AUTHELIA_BIN", "authelia")
+PORTAL_DIR = P("/var/lib/wgctl/portal")
 TEST_TLS = os.environ.get("WGCTL_TEST_TLS")          # e.g. "internal" in tests
 
 DOMAIN = cfg("network", "domain", "example.com")
@@ -606,6 +612,8 @@ STUBS = {
                  T("Доступ цього пристрою до сайтів вимкнено адміністратором або закінчився термін його дії. Зверніться до адміністратора, щоб його поновити.")),
     "noaccess": (T("Немає доступу"),
                  T("Цьому пристрою не надано доступу до цього сайту. Якщо він вам потрібен, попросіть адміністратора додати його.")),
+    "ssodeny": (T("Немає доступу"),
+                T("Ви увійшли, але вашому обліковому запису не надано доступу до цього сайту. Якщо він вам потрібен, попросіть адміністратора.")),
     "notfound": (T("Сайт не знайдено"),
                  T("За цією адресою немає опублікованого сайту. Перевірте написання адреси.")),
     "unavailable": (T("Сайт тимчасово недоступний"),
@@ -664,26 +672,55 @@ def sso_backend(st):
     return (st.get("sso") or {}).get("backend") or SSO_DEFAULT
 
 
+def site_sso(st, s):
+    """forward_auth settings of a site with SSO, or None."""
+    return {"backend": sso_backend(st), "allow": s.get("sso_allow") or []} if s.get("sso") else None
+
+
+def sso_allow_expr(allow):
+    """CEL expression for Caddy: the signed-in user is in the list, or one of their groups is.
+    Names are [a-z0-9_-] only (checked on input), so they are safe inside the regular expressions."""
+    users = [x for x in allow if not x.startswith("group:")]
+    groups = [x[6:] for x in allow if x.startswith("group:")]
+    parts = []
+    if users:
+        parts.append("{http.request.header.Remote-User}.matches('^(" + "|".join(users) + ")$')")
+    if groups:
+        parts.append("{http.request.header.Remote-Groups}.matches('(^|,) *(" + "|".join(groups) + ") *(,|$)')")
+    return " || ".join(parts)
+
+
 def site_proxy_lines(site, indent, m, strip_cf=False, sso=None):
     """The proxy of a site; with --paths only those paths reach the backend, the rest gets 404 here."""
     paths = site.get("paths") or []
     if not paths:
-        return proxy_lines(site, indent, strip_cf, sso)
+        return proxy_lines(site, indent, strip_cf, sso, m)
     t = "\t" * indent
-    return ([f"{t}@paths_{m} path {' '.join(paths)}", f"{t}handle @paths_{m} {{"] + proxy_lines(site, indent + 1, strip_cf, sso)
+    return ([f"{t}@paths_{m} path {' '.join(paths)}", f"{t}handle @paths_{m} {{"] + proxy_lines(site, indent + 1, strip_cf, sso, m)
             + [f"{t}}}", f"{t}handle {{"] + stub_lines("notfound", 404, indent + 1) + [f"{t}}}"])
 
 
-def proxy_lines(site, indent, strip_cf=False, sso=None):
+def sso_auth_lines(backend, t):
+    """Identity headers from the visitor are removed, then the portal checks the session (forward_auth)."""
+    return ([f"{t}request_header -{h}" for h in SSO_HEADERS]
+            + [f"{t}forward_auth {backend} {{", f"{t}\turi /api/authz/forward-auth",
+               f"{t}\tcopy_headers {' '.join(SSO_HEADERS)}", f"{t}}}"])
+
+
+def proxy_lines(site, indent, strip_cf=False, sso=None, m="x"):
     if sso:
         # SSO: every request is first checked by the portal (forward_auth); without a session the visitor is sent
         # to its login page. In a route the order is as written: identity headers that the visitor sent are removed
-        # first, so only the portal can set them for the backend.
+        # first, so only the portal can set them for the backend. With an allow list only those users and groups
+        # reach the backend, the rest get the hub's 403 page.
         t = "\t" * indent
-        return ([f"{t}route {{"] + [f"{t}\trequest_header -{h}" for h in SSO_HEADERS]
-                + [f"{t}\tforward_auth {sso} {{", f"{t}\t\turi /api/authz/forward-auth",
-                   f"{t}\t\tcopy_headers {' '.join(SSO_HEADERS)}", f"{t}\t}}"]
-                + proxy_lines(site, indent + 1, strip_cf) + [f"{t}}}"])
+        L = [f"{t}route {{"] + sso_auth_lines(sso["backend"], t + "\t")
+        if not sso.get("allow"):
+            return L + proxy_lines(site, indent + 1, strip_cf) + [f"{t}}}"]
+        px = proxy_lines(site, indent + 1, strip_cf)
+        px[0] = px[0].replace("reverse_proxy ", f"reverse_proxy @sso_ok_{m} ", 1)
+        return (L + [f"{t}\t@sso_ok_{m} expression `{sso_allow_expr(sso['allow'])}`"] + px
+                + stub_lines("ssodeny", 403, indent + 1) + [f"{t}}}"])
     t = "\t" * indent
     b = site["backend"]
     sub = [f"{t}\theader_up -{h}" for h in CF_HEADERS] if strip_cf else []
@@ -747,7 +784,7 @@ def render_caddy(st):
         L += [f"\t@site_{m} host {name}.{DOMAIN}", f"\thandle @site_{m} {{"] + site_log_lines(s, m, 2)
         if ips:
             L += [f"\t\t@allow_{m} remote_ip {' '.join(ips)}", f"\t\thandle @allow_{m} {{"]
-            L += site_proxy_lines(s, 3, m, strip_cf=True, sso=sso_backend(st) if s.get("sso") else None) + ["\t\t}"]
+            L += site_proxy_lines(s, 3, m, strip_cf=True, sso=site_sso(st, s)) + ["\t\t}"]
         L += ["\t\thandle {"] + stub_lines("noaccess", 403, 3) + ["\t\t}", "\t}", ""]
     L += ["\thandle {"] + stub_lines("notfound", 404, 2) + ["\t}", "}"]
     pub_tls = tls
@@ -764,7 +801,18 @@ def render_caddy(st):
             L += [f"\t@nolog path {' '.join(skip)}", "\tlog_skip @nolog", ""]       # a separate block: its own log
         L += ["\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}"]
         s = st["sites"][name]
-        L += site_proxy_lines(s, 1, name.replace("-", "_"), sso=sso_backend(st) if s.get("sso") else None) + ["}"]
+        L += site_proxy_lines(s, 1, name.replace("-", "_"), sso=site_sso(st, s)) + ["}"]
+    if portal_on(st):
+        # The portal page DOMAIN itself: public through Cloudflare, only after signing in; every user gets
+        # their own page (generated by wgctl), chosen by the Remote-User that only the SSO portal sets.
+        L += ["", T("# Головна сторінка {0}: особистий список сайтів після входу через SSO", DOMAIN),
+              f"{DOMAIN} {{", f"\tbind {PUBLIC_IP}"] + pub_tls + caddy_log_lines(1) + [""]
+        L += ["\troute {"] + sso_auth_lines(sso_backend(st), "\t\t") + [
+            # only "/" serves a page, and always the signed-in user's own: /u/<other>.html is never reachable
+            "\t\t@home path /", "\t\thandle @home {", "\t\t\trewrite * /u/{http.request.header.Remote-User}.html",
+            "\t\t\theader Cache-Control \"no-store\"", "\t\t\tfile_server {",
+            f"\t\t\t\troot {PORTAL_DIR}", "\t\t\t}", "\t\t}",
+            "\t\tredir * / 302", "\t}", "}"]
     return "\n".join(L) + "\n"
 
 
@@ -799,6 +847,8 @@ def caddy_log_owner():
 
 def apply_caddy(st):
     write_stubs()
+    write_portal(st)
+    write_sso_users(st)
     new = render_caddy(st)
     old = open(CADDY_GEN).read() if os.path.exists(CADDY_GEN) else None
     if new == old:
@@ -871,7 +921,7 @@ def client_view(name, c, peers, rdays=ROTATE_DEFAULT):
         "suspect": c.get("suspect", ""), "suspect_at": c.get("suspect_at", 0),
         "endpoints": c.get("endpoints", [])[-50:], "revoked_at": c.get("revoked_at", 0),
         "geo": (c.get("endpoints") or [{}])[-1], "countries": c.get("countries", []),
-        "notes": c.get("notes", ""), "phone": c.get("phone", ""),
+        "notes": c.get("notes", ""), "phone": c.get("phone", ""), "owner": c.get("owner", ""),
         "services": [],
         "guest": guest, "guest_until": c.get("guest_until", 0), "guest_hours": c.get("guest_hours", 0),
         "guest_left": max(0, c.get("guest_until", 0) - now()) if guest else None,
@@ -1384,6 +1434,17 @@ def cmd_set(a):
             if ph != (c.get("phone") or ""):
                 c["phone"] = ph
                 msgs.append(T("телефон: {0}", ph or '-'))
+        if a.owner is not None:
+            given = True
+            own = "" if a.owner in ("", "none") else a.owner
+            if own and own not in sso_users(st):
+                die(T("Користувача SSO {0} немає", own))
+            if own != c.get("owner", ""):
+                if own:
+                    c["owner"] = own
+                else:
+                    c.pop("owner", None)
+                msgs.append(T("власник: {0}", own or "-"))
         if a.notes is not None:
             given = True
             nt = a.notes.replace("\r\n", "\n")[:4000]
@@ -1469,7 +1530,7 @@ def cf_zone(st):
 
 def cf_publish(st, name):
     """Proxied A record name.domain -> public IP of the VPS. Returns the record id."""
-    zone, fqdn = cf_zone(st), f"{name}.{DOMAIN}"
+    zone, fqdn = cf_zone(st), f"{name}.{DOMAIN}" if name else DOMAIN
     rec = {"type": "A", "name": fqdn, "content": PUBLIC_IP, "proxied": True, "ttl": 1,
            "comment": T("wgctl: публічний сайт")}
     found = cf_api("GET", f"/zones/{zone}/dns_records?type=A&name={fqdn}")["result"]
@@ -1483,7 +1544,7 @@ def cf_unpublish(st, name, rec_id):
     if rec_id and not rec_id.startswith("fake"):
         cf_api("DELETE", f"/zones/{zone}/dns_records/{rec_id}")
     else:
-        for r in cf_api("GET", f"/zones/{zone}/dns_records?type=A&name={name}.{DOMAIN}")["result"]:
+        for r in cf_api("GET", f"/zones/{zone}/dns_records?type=A&name={f'{name}.{DOMAIN}' if name else DOMAIN}")["result"]:
             cf_api("DELETE", f"/zones/{zone}/dns_records/{r['id']}")
 
 
@@ -1780,6 +1841,10 @@ def cmd_site_set(a):
             s["paths"] = parse_path_list(a.paths, "--paths")
             if not s["paths"]:
                 s.pop("paths")
+        if a.sso_allow is not None:
+            s["sso_allow"] = parse_allow(st, a.sso_allow)
+            if not s["sso_allow"]:
+                s.pop("sso_allow")
         if a.sso is not None:
             if onoff(a.sso):
                 if s.get("external"):
@@ -1792,8 +1857,10 @@ def cmd_site_set(a):
         msg = set_public(st, a.name, onoff(a.public)) if a.public is not None else None
         save(st)
         apply(st, wg=False)
-    if a.sso is not None:
-        log(T("EVENT:security SSO для сайту {0}: {1}", a.name, "on" if st["sites"][a.name].get("sso") else "off"))
+    if a.sso is not None or a.sso_allow is not None:
+        s = st["sites"][a.name]
+        log(T("EVENT:security SSO для сайту {0}: {1}", a.name, ("on" if s.get("sso") else "off") +
+              (" (" + ", ".join(s.get("sso_allow") or []) + ")" if s.get("sso_allow") else "")))
     if msg:
         on = bool(st["sites"][a.name].get("public"))
         notify(msg, "security", level="critical" if on else "warning", icon="🌍" if on else "🔒", link=f"/s/{a.name}")
@@ -1811,6 +1878,8 @@ def norm_sso_backend(b):
 
 
 def cmd_sso(a):
+    if getattr(a, "uf", None):
+        return a.uf(a)
     with Lock():
         st = load()
         if a.backend:
@@ -1819,11 +1888,472 @@ def cmd_sso(a):
             apply(st, wg=False)
             log(T("EVENT:security Портал SSO: {0}", st["sso"]["backend"]))
     sites = sorted(n for n, s in st["sites"].items() if s.get("sso"))
+    sso = st.get("sso") or {}
     if a.json:
-        print(json.dumps({"backend": sso_backend(st), "sites": sites}, ensure_ascii=False))
+        print(json.dumps({"backend": sso_backend(st), "sites": sites, "managed": bool(sso.get("managed")),
+                          "users": len(sso.get("users") or {}), "portal": portal_on(st),
+                          "portal_host": DOMAIN, "groups": sso_groups(st),
+                          "users_file": os.path.exists(SSO_USERS)}, ensure_ascii=False))
         return
     print(T("Портал SSO: {0}", sso_backend(st)))
     print(T("Сайти з SSO: {0}", ", ".join(sites) or "-"))
+    print(T("Користувачі: {0}", T("керує wgctl, {0}", len(sso.get("users") or {})) if sso.get("managed") else
+            T("файл {0} вручну (wgctl sso user import)", SSO_USERS)))
+    print(T("Головна {0}: {1}", DOMAIN, T("увімкнено") if portal_on(st) else T("вимкнено")))
+
+
+# ---- SSO users (Authelia file backend) and the personal portal page -----------
+USER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+# Every SSO user has exactly one role. It reaches Authelia and the services as a group of the same name
+# (Remote-Groups), so each service can map admin / user / viewer to its own three roles.
+# Authelia asks admins for a second factor (rule subject group:admin), the others sign in with a password.
+SSO_ROLES = ("admin", "user", "viewer")
+SSO_ROLE_UA = {"admin": T("адмін"), "user": T("користувач"), "viewer": T("перегляд")}
+
+
+def sso_users(st):
+    return (st.get("sso") or {}).get("users") or {}
+
+
+def sso_groups(st):
+    """Roles first, then the extra groups in use."""
+    return list(SSO_ROLES) + sorted({g for u in sso_users(st).values() for g in u.get("groups", [])} - set(SSO_ROLES))
+
+
+def user_role(u):
+    return u.get("role") if u.get("role") in SSO_ROLES else "user"
+
+
+def user_groups(u):
+    """What Authelia gets as the user's groups: the role, then the extra groups."""
+    return [user_role(u)] + [g for g in u.get("groups", []) if g not in SSO_ROLES]
+
+
+def check_user_name(name, what=None):
+    if not USER_RE.match(name):
+        die(T("{0}: малі латинські літери, цифри, _ і -, до 32 символів", what or T("Ім'я користувача")))
+    return name
+
+
+def parse_groups(v):
+    """Extra groups (beyond the role). A role name here is refused: the role is set with --role."""
+    if v in (None, "", "none"):
+        return []
+    out = []
+    for g in re.split(r"[,\s]+", v.strip()):
+        if g:
+            g = check_user_name(g.lower(), T("Група"))
+            if g in SSO_ROLES:
+                die(T("{0} — це роль, а не група: задайте її через --role", g))
+            out.append(g)
+    return sorted(set(out))
+
+
+def parse_role(v):
+    if v not in SSO_ROLES:
+        die(T("Роль: {0}", ", ".join(SSO_ROLES)))
+    return v
+
+
+def ab64(b):
+    import base64
+    return base64.b64encode(b).decode().replace("+", ".").rstrip("=")
+
+
+def hash_password(pw):
+    """PBKDF2-SHA512 in the format Authelia reads ($pbkdf2-sha512$rounds$salt$hash): the standard library only."""
+    salt = os.urandom(16)
+    dk = hashlib.pbkdf2_hmac("sha512", pw.encode(), salt, 310000)
+    return f"$pbkdf2-sha512$310000${ab64(salt)}${ab64(dk)}"
+
+
+def read_password(a):
+    """The password comes on stdin (the panel and scripts), never in the command line; without it a random one."""
+    if getattr(a, "password_stdin", False):
+        pw = sys.stdin.readline().rstrip("\r\n")
+        if len(pw) < 10:
+            die(T("Пароль: щонайменше 10 символів"))
+        if len(pw) > 256:
+            die(T("Пароль задовгий"))
+        return pw, False
+    import secrets
+    return secrets.token_urlsafe(12), True
+
+
+def yq(v):
+    """A YAML scalar: JSON strings are valid YAML."""
+    return json.dumps(v, ensure_ascii=False)
+
+
+def render_sso_users(st):
+    L = [T("# Згенеровано wgctl (sudo wgctl sso user ...). Не редагуйте вручну: зміни зітруться."), "users:"]
+    for n in sorted(sso_users(st)):
+        u = sso_users(st)[n]
+        L += [f"  {n}:", f"    displayname: {yq(u.get('display') or n)}", f"    password: {yq(u['hash'])}",
+              f"    email: {yq(u.get('email') or f'{n}@{DOMAIN}')}",
+              f"    groups: [{', '.join(yq(g) for g in user_groups(u))}]"]
+        if u.get("disabled"):
+            L.append("    disabled: true")
+    if not sso_users(st):
+        L[-1] = "users: {}"
+    return "\n".join(L) + "\n"
+
+
+def write_sso_users(st):
+    """Authelia watches the file and picks it up without a restart, so sessions survive."""
+    if not (st.get("sso") or {}).get("managed"):
+        return
+    new = render_sso_users(st)
+    if os.path.exists(SSO_USERS) and open(SSO_USERS).read() == new:
+        return
+    write_file(SSO_USERS, new, 0o640)
+    try:
+        import grp
+        os.chown(SSO_USERS, 0, grp.getgrnam("authelia").gr_gid)
+    except (KeyError, PermissionError, ImportError):
+        pass
+
+
+def parse_users_yml(text):
+    """The users file in the simple form Authelia documents (users: / name: / key: value, groups as [a, b] or - a)."""
+    users, cur, key = {}, None, None
+
+    def val(v):
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] == "'":
+            return v[1:-1].replace("''", "'")
+        if len(v) >= 2 and v[0] == v[-1] == '"':
+            return json.loads(v)
+        return v
+    for raw in text.splitlines():
+        line = raw.split(" #")[0].rstrip() if not raw.strip().startswith("#") else ""
+        if not line.strip() or line.strip() == "users:":
+            continue
+        ind = len(line) - len(line.lstrip())
+        m = re.match(r"^\s*([A-Za-z0-9_.-]+):\s*(.*)$", line)
+        if ind == 2 and m and not m.group(2):
+            cur = users.setdefault(m.group(1), {"groups": []})
+            key = None
+        elif cur is not None and ind >= 4 and m:
+            key, v = m.group(1), m.group(2)
+            if key == "groups":
+                cur["groups"] = [val(x) for x in v.strip("[] ").split(",") if x.strip()] if v else []
+            else:
+                cur[key] = val(v)
+        elif cur is not None and key == "groups" and line.strip().startswith("- "):
+            cur["groups"].append(val(line.strip()[2:]))
+    return users
+
+
+def cmd_sso_import(a):
+    with Lock():
+        st = load()
+        sso = st.setdefault("sso", {})
+        if sso.get("managed") and not a.force:
+            die(T("Користувачами вже керує wgctl. Повторний імпорт: --force (замінить список)"))
+        users = {}
+        if os.path.exists(SSO_USERS):
+            for n, u in parse_users_yml(open(SSO_USERS).read()).items():
+                if not USER_RE.match(n):
+                    die(T("Ім'я {0} у {1} не підходить для wgctl: малі латинські літери, цифри, _ і -", n, SSO_USERS))
+                if not str(u.get("password", "")).startswith("$"):
+                    die(T("У {0} немає хешу пароля", n))
+                gs = [g.lower() for g in u.get("groups", [])]
+                role = "admin" if {"admin", "admins"} & set(gs) else "viewer" if {"viewer", "viewers"} & set(gs) else "user"
+                gs = [g for g in gs if g not in ("admin", "admins", "user", "users", "viewer", "viewers")]
+                users[n] = {"display": u.get("displayname", n), "email": u.get("email", ""), "hash": u["password"],
+                            "role": role, "groups": parse_groups(",".join(gs)),
+                            "disabled": str(u.get("disabled", "")).lower() == "true", "created": now()}
+            backup(SSO_USERS)
+        sso["users"], sso["managed"] = users, True
+        save(st)
+        apply(st, wg=False)
+    log(T("EVENT:security Користувачі SSO під керуванням wgctl: {0}", ", ".join(sorted(users)) or "-"))
+    print(T("Імпортовано користувачів: {0}. Далі файл {1} веде wgctl.", len(users), SSO_USERS))
+
+
+def managed(st):
+    sso = st.setdefault("sso", {})
+    if not sso.get("managed"):
+        if os.path.exists(SSO_USERS):
+            die(T("Файл {0} поки ведеться вручну. Спершу перенесіть користувачів у wgctl: sudo wgctl sso user import", SSO_USERS))
+        sso["managed"] = True
+    return sso.setdefault("users", {})
+
+
+def get_user(st, name):
+    u = sso_users(st).get(name)
+    if not u:
+        die(T("Користувача {0} немає", name))
+    return u
+
+
+def cmd_sso_user_add(a):
+    check_user_name(a.name)
+    with Lock():
+        st = load()
+        users = managed(st)
+        if a.name in users:
+            die(T("Користувач {0} вже є", a.name))
+        pw, generated = read_password(a)
+        users[a.name] = {"display": clean_note(a.display or a.name), "email": clean_email(a.email),
+                         "role": parse_role(a.role or "user"), "groups": parse_groups(a.groups),
+                         "hash": hash_password(pw), "disabled": False, "created": now()}
+        save(st)
+        apply(st, wg=False)
+    log(T("EVENT:security Додано користувача SSO {0}", a.name))
+    print(T("Користувача {0} додано.", a.name))
+    if generated:
+        print(T("Пароль (показується один раз): {0}", pw))
+
+
+def clean_email(v):
+    v = (v or "").strip()
+    if v and not re.fullmatch(r"[^@\s]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}", v):
+        die(T("Email у форматі ім'я@домен"))
+    return v
+
+
+def cmd_sso_user_set(a):
+    with Lock():
+        st = load()
+        managed(st)
+        u = get_user(st, a.name)
+        msgs, pw, generated = [], None, False
+        if a.display is not None:
+            u["display"] = clean_note(a.display) or a.name
+            msgs.append(T("ім'я"))
+        if a.email is not None:
+            u["email"] = clean_email(a.email)
+            msgs.append("email")
+        if a.role is not None and parse_role(a.role) != user_role(u):
+            u["role"] = a.role
+            msgs.append(T("роль: {0}", SSO_ROLE_UA[a.role]))
+        if a.groups is not None:
+            u["groups"] = parse_groups(a.groups)
+            msgs.append(T("групи: {0}", ", ".join(u["groups"]) or "-"))
+        if a.disabled is not None:
+            u["disabled"] = onoff(a.disabled)
+            msgs.append(T("вимкнено") if u["disabled"] else T("увімкнено"))
+        if a.password_stdin or a.new_password:
+            pw, generated = read_password(a)
+            u["hash"] = hash_password(pw)
+            msgs.append(T("новий пароль"))
+        if not msgs:
+            die(T("Нічого не змінено. Див. wgctl sso user set -h"))
+        save(st)
+        apply(st, wg=False)
+    log(T("EVENT:security Змінено користувача SSO {0}: {1}", a.name, "; ".join(msgs)))
+    print(f"{a.name}: " + "; ".join(msgs))
+    if generated:
+        print(T("Пароль (показується один раз): {0}", pw))
+
+
+def cmd_sso_user_rm(a):
+    with Lock():
+        st = load()
+        managed(st)
+        get_user(st, a.name)
+        del st["sso"]["users"][a.name]
+        for s in st["sites"].values():
+            if a.name in (s.get("sso_allow") or []):
+                s["sso_allow"].remove(a.name)
+        for c in st["clients"].values():
+            if c.get("owner") == a.name:
+                c.pop("owner")
+        save(st)
+        apply(st, wg=False)
+    authelia_reset_2fa(a.name, quiet=True)
+    log(T("EVENT:security Видалено користувача SSO {0}", a.name))
+    print(T("Користувача {0} видалено", a.name))
+
+
+def authelia_reset_2fa(name, quiet=False):
+    """Removes the user's TOTP and WebAuthn devices from Authelia's database (run as the authelia user,
+    so the database files keep their owner). At the next sign-in the user registers a second factor again."""
+    if DRY or not (shutil.which(SSO_BIN) or os.path.exists(SSO_BIN)):
+        return []
+    # the whole configuration is validated, so every secret it needs comes the way the service gets it
+    sec = os.path.dirname(SSO_STORAGE_KEY)
+    env = dict(os.environ, AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=SSO_STORAGE_KEY,
+               AUTHELIA_SESSION_SECRET_FILE=f"{sec}/session",
+               AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=f"{sec}/jwt")
+    out, bad = [], []
+    for cmd in (["totp", "delete", name], ["webauthn", "delete", name, "--all"]):
+        r = run(["runuser", "-u", "authelia", "--", SSO_BIN, "storage", "user", *cmd, "--config", SSO_CONFIG],
+                check=False, env=env)
+        msg = (r.stdout or r.stderr).strip()
+        out.append(msg)
+        # a user without TOTP or passkeys is not an error
+        if r.returncode != 0 and not re.search(r"not (found|exist|have)|no (totp|webauthn|credentials|configuration)", msg, re.I):
+            bad.append(msg)
+    if bad and not quiet:
+        die(T("Authelia не скинула другий фактор: {0}", " | ".join(bad)[-600:]))
+    if not quiet:
+        for x in out:
+            if x:
+                print(x)
+    return out
+
+
+def cmd_sso_user_reset(a):
+    st = load()
+    get_user(st, a.name)
+    authelia_reset_2fa(a.name)
+    log(T("EVENT:security Скинуто другий фактор користувача SSO {0}", a.name))
+    print(T("Другий фактор {0} скинуто: при наступному вході користувач додасть його знову", a.name))
+
+
+def user_view(st, n):
+    u = sso_users(st)[n]
+    return {"name": n, "display": u.get("display") or n, "email": u.get("email", ""), "groups": u.get("groups", []),
+            "role": user_role(u),
+            "disabled": bool(u.get("disabled")), "created": u.get("created", 0),
+            "keys": sorted(k for k, c in st["clients"].items() if c.get("owner") == n and c["status"] != "revoked"),
+            "sites": [x["name"] for x in portal_sites(st, n)]}
+
+
+def cmd_sso_user_list(a):
+    st = load()
+    out = [user_view(st, n) for n in sorted(sso_users(st))]
+    if a.json:
+        print(json.dumps(out, ensure_ascii=False))
+        return
+    if not out:
+        print(T("Користувачів немає. Додати: wgctl sso user add <ім'я>") if (st.get("sso") or {}).get("managed")
+              else T("Користувачі ведуться у {0} вручну. Перенести в wgctl: sudo wgctl sso user import", SSO_USERS))
+        return
+    rows = [(T("КОРИСТУВАЧ"), T("ІМ'Я"), T("РОЛЬ"), T("ГРУПИ"), T("КЛЮЧІ"), T("САЙТИ"))]
+    for u in out:
+        rows.append((u["name"] + (T(" [вимкнено]") if u["disabled"] else ""), u["display"], SSO_ROLE_UA[u["role"]],
+                     ", ".join(u["groups"]) or "-",
+                     ", ".join(u["keys"]) or "-", ", ".join(u["sites"]) or "-"))
+    table(rows)
+
+
+def parse_allow(st, v):
+    """--sso-allow: users and group:NAME through commas; none = every signed-in user."""
+    if v in (None, "", "none", "*"):
+        return []
+    out = []
+    for x in [x.strip() for x in v.split(",") if x.strip()]:
+        if x.startswith("group:"):
+            check_user_name(x[6:], T("Група"))
+        else:
+            check_user_name(x)
+            if (st.get("sso") or {}).get("managed") and x not in sso_users(st):
+                die(T("Користувача {0} немає", x))
+        out.append(x)
+    return sorted(set(out))
+
+
+def sso_allowed(st, s, user):
+    if not s.get("sso"):
+        return False
+    allow = s.get("sso_allow") or []
+    if not allow:
+        return True
+    u = sso_users(st).get(user) or {}
+    return user in allow or any(f"group:{g}" in allow for g in user_groups(u))
+
+
+def portal_on(st):
+    return bool(((st.get("sso") or {}).get("portal") or {}).get("enabled"))
+
+
+def portal_sites(st, user):
+    """Sites on the user's page: public ones (for everyone), SSO sites they may enter,
+    and VPN sites that one of their keys can open."""
+    portal_site = [n for n, s in st["sites"].items() if s["backend"].split("://", 1)[-1] == sso_backend(st)]
+    keys = [c for c in st["clients"].values() if c.get("owner") == user and c["status"] == "active"]
+    out = []
+    for n in sorted(st["sites"]):
+        s = st["sites"][n]
+        if n in portal_site or s.get("external"):
+            continue
+        if s.get("sso") and not sso_allowed(st, s, user):
+            continue
+        vpn = any(has_site(c, n, st["sites"]) for c in keys)
+        if s.get("public") or (s.get("sso") and (vpn or not keys)) or vpn:
+            out.append({"name": n, "host": f"{n}.{DOMAIN}", "note": s.get("note", ""), "public": bool(s.get("public")),
+                        "sso": bool(s.get("sso")), "vpn": not s.get("public")})
+    return out
+
+
+def portal_html(st, user):
+    import html as _h
+    u = sso_users(st)[user]
+    cards = []
+    for x in portal_sites(st, user):
+        tags = ([T("публічний")] if x["public"] else [T("через VPN")]) + (["SSO"] if x["sso"] else [])
+        cards.append(f'<a class="c" href="https://{x["host"]}"><b>{_h.escape(x["name"])}</b>'
+                     f'<span>{_h.escape(x["note"] or x["host"])}</span>'
+                     f'<i>{" · ".join(_h.escape(t) for t in tags)}</i></a>')
+    body = "".join(cards) or f'<p class="m">{T("Вам ще не відкрито жодного сайту.")}</p>'
+    return f"""<!doctype html>
+<html lang="{LANG}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{_h.escape(DOMAIN)} · {BRAND}</title>
+<style>
+:root{{--bg:#EEF0F7;--card:#fff;--fg:#1E1B4B;--muted:#636A8A;--accent:#3B2FC9;--line:#DCDFEC}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#121329;--card:#1C1E3A;--fg:#ECEBFF;--muted:#A3A6C6;--accent:#7C74FF;--line:#2C2F55}}}}
+*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}}
+main{{max-width:960px;margin:0 auto;padding:32px 16px}}
+header{{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}}
+.k{{display:flex;align-items:center;gap:10px;font-weight:700}}.k::before{{content:"";width:14px;height:14px;border-radius:50%;background:var(--accent)}}
+h1{{font-size:26px;margin:0 0 4px;letter-spacing:-.02em}}.m{{color:var(--muted);margin:0}}
+a.o{{color:var(--muted);text-decoration:none;border:1px solid var(--line);border-radius:999px;padding:6px 14px}}
+.g{{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;margin-top:24px}}
+a.c{{display:flex;flex-direction:column;gap:4px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;color:inherit;text-decoration:none}}
+a.c:hover{{border-color:var(--accent)}}a.c b{{font-size:18px}}a.c span{{color:var(--muted);font-size:14px;overflow-wrap:anywhere}}
+a.c i{{font-style:normal;font-size:12px;color:var(--accent);margin-top:6px}}
+</style></head><body><main>
+<header><p class="k">{BRAND}</p><a class="o" href="https://auth.{DOMAIN}/logout">{T("Вийти")}</a></header>
+<h1>{_h.escape(T("Вітаємо, {0}", u.get("display") or user))}</h1>
+<p class="m">{T("Ваші сайти. Позначені «через VPN» відкриваються лише з підключеним ключем WireGuard.")}</p>
+<div class="g">{body}</div>
+</main></body></html>
+"""
+
+
+def write_portal(st):
+    """One page per user; pages of removed users are deleted. Readable by Caddy (it serves them)."""
+    if not portal_on(st) and not os.path.isdir(f"{PORTAL_DIR}/u"):
+        return
+    os.makedirs(f"{PORTAL_DIR}/u", exist_ok=True)
+    os.chmod(PORTAL_DIR, 0o755)
+    os.chmod(f"{PORTAL_DIR}/u", 0o755)
+    want = {f"{n}.html": portal_html(st, n) for n, u in sso_users(st).items() if not u.get("disabled")} if portal_on(st) else {}
+    for f in os.listdir(f"{PORTAL_DIR}/u"):
+        if f not in want:
+            os.remove(f"{PORTAL_DIR}/u/{f}")
+    for f, html_text in want.items():
+        path = f"{PORTAL_DIR}/u/{f}"
+        if not os.path.exists(path) or open(path).read() != html_text:
+            write_file(path, html_text, 0o644)
+
+
+def cmd_sso_portal(a):
+    with Lock():
+        st = load()
+        sso = st.setdefault("sso", {})
+        pt = sso.setdefault("portal", {})
+        on = onoff(a.state)
+        if on and not pt.get("enabled"):
+            if not (st.get("cloudflare") or {}).get("zone"):
+                die(T("Головна сторінка публічна через Cloudflare: спершу wgctl cloudflare --zone ..."))
+            pt["cf_record"] = cf_publish(st, "")
+            pt["enabled"] = True
+        elif not on and pt.get("enabled"):
+            cf_unpublish(st, "", pt.get("cf_record"))
+            pt["enabled"], pt["cf_record"] = False, ""
+        save(st)
+        apply(st, wg=False)
+    notify(T("Головна сторінка {0}: {1}", DOMAIN, T("увімкнено (публічна, після входу SSO)") if on else T("вимкнено")),
+           "security", level="warning", icon="🏠")
+    if on:
+        print(T("Головна https://{0} увімкнена. У налаштуваннях Authelia задайте session.cookies[].default_redirection_url: https://{1}", DOMAIN, DOMAIN))
 
 
 def cmd_site_rm(a):
@@ -4707,12 +5237,48 @@ def main():
     p.add_argument("--phone", help=T("+380XXXXXXXXX або none"))
     p.add_argument("--notes", help=T("довгі нотатки"))
     p.add_argument("--ssh", help=T("on/off або порт: SSH на цей сервер для всіх ключів з роллю адмін (TCP-сервіс)"))
+    p.add_argument("--owner", help=T("користувач SSO, якому належить ключ (для його головної сторінки), або none"))
     p.set_defaults(f=cmd_set)
 
     p = sp.add_parser("sso", help=T("портал SSO (Authelia) для сайтів з --sso on"))
     p.add_argument("--backend", help=T("адреса порталу на самому VPS, типово {0}", SSO_DEFAULT))
     p.add_argument("--json", action="store_true")
     p.set_defaults(f=cmd_sso)
+    ssp = p.add_subparsers(dest="sso_cmd")
+    q = ssp.add_parser("portal", help=T("головна сторінка домену з особистим списком сайтів (публічна, після входу)"))
+    q.add_argument("state", choices=("on", "off"))
+    q.set_defaults(uf=cmd_sso_portal)
+    us = ssp.add_parser("user", help=T("користувачі SSO")).add_subparsers(dest="ucmd", required=True)
+    q = us.add_parser("list", help=T("список"))
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(uf=cmd_sso_user_list)
+    q = us.add_parser("import", help=T("перенести користувачів із наявного файлу Authelia під керування wgctl"))
+    q.add_argument("--force", action="store_true")
+    q.set_defaults(uf=cmd_sso_import)
+    q = us.add_parser("add", help=T("додати; пароль зі stdin (--password-stdin) або випадковий"))
+    q.add_argument("name")
+    q.add_argument("--display", help=T("ім'я для показу"))
+    q.add_argument("--email")
+    q.add_argument("--role", choices=SSO_ROLES, help=T("admin (вхід з TOTP), user, viewer (лише перегляд); типово user"))
+    q.add_argument("--groups", help=T("додаткові групи через кому"))
+    q.add_argument("--password-stdin", action="store_true")
+    q.set_defaults(uf=cmd_sso_user_add)
+    q = us.add_parser("set", help=T("змінити"))
+    q.add_argument("name")
+    q.add_argument("--display")
+    q.add_argument("--email")
+    q.add_argument("--role", choices=SSO_ROLES)
+    q.add_argument("--groups", help=T("додаткові групи через кому або none"))
+    q.add_argument("--disabled", help="on/off")
+    q.add_argument("--password-stdin", action="store_true", help=T("новий пароль зі stdin"))
+    q.add_argument("--new-password", action="store_true", help=T("згенерувати новий випадковий пароль"))
+    q.set_defaults(uf=cmd_sso_user_set)
+    q = us.add_parser("rm", help=T("видалити"))
+    q.add_argument("name")
+    q.set_defaults(uf=cmd_sso_user_rm)
+    q = us.add_parser("reset-2fa", help=T("скинути TOTP і ключі доступу: користувач додасть їх знову"))
+    q.add_argument("name")
+    q.set_defaults(uf=cmd_sso_user_reset)
 
     p = sp.add_parser("panel", help=T("увімкнути/вимкнути вебпанель у Caddy"))
     p.add_argument("state", choices=("on", "off"))
@@ -4751,6 +5317,8 @@ def main():
     p.add_argument("--paths", action="append", metavar=T("ШЛЯХИ"),
                    help=T("пропускати на бекенд лише ці шляхи (/api/*,/hook/*), решта отримує 404 на хабі; none — усі"))
     p.add_argument("--sso", help=T("on/off: пускати на сайт лише після входу через портал SSO (wgctl sso)"))
+    p.add_argument("--sso-allow", metavar=T("ХТО"),
+                   help=T("кому з користувачів SSO можна на сайт: user1,group:назва; none — усім, хто увійшов"))
     p.add_argument("--note")
     p.set_defaults(f=cmd_site_set)
     p = site.add_parser("rm", help=T("видалити сайт"))
