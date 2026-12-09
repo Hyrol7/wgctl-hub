@@ -312,10 +312,10 @@ def test_users_section(panel):
     c, tok = logged_in(panel)
     st, _, t, _ = c.req("GET", "/users")
     assert st == 200 and "Users" in t and 'value="add"' in t      # no users file yet: the panel manages them
-    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "display": "Anna K", "groups": "team, admins",
-                             "password": "correct horse battery"})
+    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "display": "Anna K", "groups": "team, ops",
+                             "role": "admin", "password": "correct horse battery"})
     yml = panel.hub.read("/etc/authelia/users.yml")
-    assert "anna:" in yml and '"Anna K"' in yml and "$pbkdf2-sha512$310000$" in yml and 'groups: ["admins", "team"]' in yml
+    assert "anna:" in yml and '"Anna K"' in yml and "$pbkdf2-sha512$310000$" in yml and 'groups: ["admin", "ops", "team"]' in yml
     assert "correct horse" not in yml
     c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "bob"})
     st, _, t, _ = c.req("GET", "/users/bob")

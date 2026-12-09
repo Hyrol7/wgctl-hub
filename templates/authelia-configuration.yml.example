@@ -32,18 +32,20 @@ authentication_backend:
 access_control:
   default_policy: deny
   rules:
-    # One rule per site with --sso on. two_factor: password + TOTP or a passkey.
-    - domain: 'nas.example.com'
+    # wgctl roles (sudo wgctl sso user ... --role): admins sign in with a password and a second factor
+    # (TOTP or a passkey), users and viewers with a password. Who may enter which site is checked by Caddy
+    # (wgctl site set NAME --sso-allow ...), so these two rules cover the whole domain.
+    - domain: ['example.com', '*.example.com']
+      subject: 'group:admin'
       policy: two_factor
-    # A site only some people may open:
-    # - domain: 'shop.example.com'
-    #   policy: two_factor
-    #   subject: ['group:shop']
+    - domain: ['example.com', '*.example.com']
+      policy: one_factor
 
 session:
   cookies:
     - domain: 'example.com'
       authelia_url: 'https://auth.example.com'
+      default_redirection_url: 'https://example.com'   # the personal home page (wgctl sso portal on)
   expiration: 12h
   inactivity: 2h
 

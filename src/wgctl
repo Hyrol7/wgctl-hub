@@ -1904,6 +1904,11 @@ def cmd_sso(a):
 
 # ---- SSO users (Authelia file backend) and the personal portal page -----------
 USER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+# Every SSO user has exactly one role. It reaches Authelia and the services as a group of the same name
+# (Remote-Groups), so each service can map admin / user / viewer to its own three roles.
+# Authelia asks admins for a second factor (rule subject group:admin), the others sign in with a password.
+SSO_ROLES = ("admin", "user", "viewer")
+SSO_ROLE_UA = {"admin": T("адмін"), "user": T("користувач"), "viewer": T("перегляд")}
 
 
 def sso_users(st):
@@ -1911,7 +1916,17 @@ def sso_users(st):
 
 
 def sso_groups(st):
-    return sorted({g for u in sso_users(st).values() for g in u.get("groups", [])})
+    """Roles first, then the extra groups in use."""
+    return list(SSO_ROLES) + sorted({g for u in sso_users(st).values() for g in u.get("groups", [])} - set(SSO_ROLES))
+
+
+def user_role(u):
+    return u.get("role") if u.get("role") in SSO_ROLES else "user"
+
+
+def user_groups(u):
+    """What Authelia gets as the user's groups: the role, then the extra groups."""
+    return [user_role(u)] + [g for g in u.get("groups", []) if g not in SSO_ROLES]
 
 
 def check_user_name(name, what=None):
@@ -1921,13 +1936,23 @@ def check_user_name(name, what=None):
 
 
 def parse_groups(v):
+    """Extra groups (beyond the role). A role name here is refused: the role is set with --role."""
     if v in (None, "", "none"):
         return []
     out = []
     for g in re.split(r"[,\s]+", v.strip()):
         if g:
-            out.append(check_user_name(g.lower(), T("Група")))
+            g = check_user_name(g.lower(), T("Група"))
+            if g in SSO_ROLES:
+                die(T("{0} — це роль, а не група: задайте її через --role", g))
+            out.append(g)
     return sorted(set(out))
+
+
+def parse_role(v):
+    if v not in SSO_ROLES:
+        die(T("Роль: {0}", ", ".join(SSO_ROLES)))
+    return v
 
 
 def ab64(b):
@@ -1966,7 +1991,7 @@ def render_sso_users(st):
         u = sso_users(st)[n]
         L += [f"  {n}:", f"    displayname: {yq(u.get('display') or n)}", f"    password: {yq(u['hash'])}",
               f"    email: {yq(u.get('email') or f'{n}@{DOMAIN}')}",
-              f"    groups: [{', '.join(yq(g) for g in u.get('groups', []))}]"]
+              f"    groups: [{', '.join(yq(g) for g in user_groups(u))}]"]
         if u.get("disabled"):
             L.append("    disabled: true")
     if not sso_users(st):
@@ -2033,8 +2058,11 @@ def cmd_sso_import(a):
                     die(T("Ім'я {0} у {1} не підходить для wgctl: малі латинські літери, цифри, _ і -", n, SSO_USERS))
                 if not str(u.get("password", "")).startswith("$"):
                     die(T("У {0} немає хешу пароля", n))
+                gs = [g.lower() for g in u.get("groups", [])]
+                role = "admin" if {"admin", "admins"} & set(gs) else "viewer" if {"viewer", "viewers"} & set(gs) else "user"
+                gs = [g for g in gs if g not in ("admin", "admins", "user", "users", "viewer", "viewers")]
                 users[n] = {"display": u.get("displayname", n), "email": u.get("email", ""), "hash": u["password"],
-                            "groups": parse_groups(",".join(u.get("groups", []))),
+                            "role": role, "groups": parse_groups(",".join(gs)),
                             "disabled": str(u.get("disabled", "")).lower() == "true", "created": now()}
             backup(SSO_USERS)
         sso["users"], sso["managed"] = users, True
@@ -2069,7 +2097,8 @@ def cmd_sso_user_add(a):
             die(T("Користувач {0} вже є", a.name))
         pw, generated = read_password(a)
         users[a.name] = {"display": clean_note(a.display or a.name), "email": clean_email(a.email),
-                         "groups": parse_groups(a.groups), "hash": hash_password(pw), "disabled": False, "created": now()}
+                         "role": parse_role(a.role or "user"), "groups": parse_groups(a.groups),
+                         "hash": hash_password(pw), "disabled": False, "created": now()}
         save(st)
         apply(st, wg=False)
     log(T("EVENT:security Додано користувача SSO {0}", a.name))
@@ -2097,6 +2126,9 @@ def cmd_sso_user_set(a):
         if a.email is not None:
             u["email"] = clean_email(a.email)
             msgs.append("email")
+        if a.role is not None and parse_role(a.role) != user_role(u):
+            u["role"] = a.role
+            msgs.append(T("роль: {0}", SSO_ROLE_UA[a.role]))
         if a.groups is not None:
             u["groups"] = parse_groups(a.groups)
             msgs.append(T("групи: {0}", ", ".join(u["groups"]) or "-"))
@@ -2141,12 +2173,22 @@ def authelia_reset_2fa(name, quiet=False):
     so the database files keep their owner). At the next sign-in the user registers a second factor again."""
     if DRY or not (shutil.which(SSO_BIN) or os.path.exists(SSO_BIN)):
         return []
-    env = dict(os.environ, AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=SSO_STORAGE_KEY)
-    out = []
+    # the whole configuration is validated, so every secret it needs comes the way the service gets it
+    sec = os.path.dirname(SSO_STORAGE_KEY)
+    env = dict(os.environ, AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=SSO_STORAGE_KEY,
+               AUTHELIA_SESSION_SECRET_FILE=f"{sec}/session",
+               AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=f"{sec}/jwt")
+    out, bad = [], []
     for cmd in (["totp", "delete", name], ["webauthn", "delete", name, "--all"]):
         r = run(["runuser", "-u", "authelia", "--", SSO_BIN, "storage", "user", *cmd, "--config", SSO_CONFIG],
                 check=False, env=env)
-        out.append((r.stdout or r.stderr).strip())
+        msg = (r.stdout or r.stderr).strip()
+        out.append(msg)
+        # a user without TOTP or passkeys is not an error
+        if r.returncode != 0 and not re.search(r"not (found|exist|have)|no (totp|webauthn|credentials|configuration)", msg, re.I):
+            bad.append(msg)
+    if bad and not quiet:
+        die(T("Authelia не скинула другий фактор: {0}", " | ".join(bad)[-600:]))
     if not quiet:
         for x in out:
             if x:
@@ -2165,6 +2207,7 @@ def cmd_sso_user_reset(a):
 def user_view(st, n):
     u = sso_users(st)[n]
     return {"name": n, "display": u.get("display") or n, "email": u.get("email", ""), "groups": u.get("groups", []),
+            "role": user_role(u),
             "disabled": bool(u.get("disabled")), "created": u.get("created", 0),
             "keys": sorted(k for k, c in st["clients"].items() if c.get("owner") == n and c["status"] != "revoked"),
             "sites": [x["name"] for x in portal_sites(st, n)]}
@@ -2180,9 +2223,10 @@ def cmd_sso_user_list(a):
         print(T("Користувачів немає. Додати: wgctl sso user add <ім'я>") if (st.get("sso") or {}).get("managed")
               else T("Користувачі ведуться у {0} вручну. Перенести в wgctl: sudo wgctl sso user import", SSO_USERS))
         return
-    rows = [(T("КОРИСТУВАЧ"), T("ІМ'Я"), T("ГРУПИ"), T("КЛЮЧІ"), T("САЙТИ"))]
+    rows = [(T("КОРИСТУВАЧ"), T("ІМ'Я"), T("РОЛЬ"), T("ГРУПИ"), T("КЛЮЧІ"), T("САЙТИ"))]
     for u in out:
-        rows.append((u["name"] + (T(" [вимкнено]") if u["disabled"] else ""), u["display"], ", ".join(u["groups"]) or "-",
+        rows.append((u["name"] + (T(" [вимкнено]") if u["disabled"] else ""), u["display"], SSO_ROLE_UA[u["role"]],
+                     ", ".join(u["groups"]) or "-",
                      ", ".join(u["keys"]) or "-", ", ".join(u["sites"]) or "-"))
     table(rows)
 
@@ -2210,7 +2254,7 @@ def sso_allowed(st, s, user):
     if not allow:
         return True
     u = sso_users(st).get(user) or {}
-    return user in allow or any(f"group:{g}" in allow for g in u.get("groups", []))
+    return user in allow or any(f"group:{g}" in allow for g in user_groups(u))
 
 
 def portal_on(st):
@@ -5215,14 +5259,16 @@ def main():
     q.add_argument("name")
     q.add_argument("--display", help=T("ім'я для показу"))
     q.add_argument("--email")
-    q.add_argument("--groups", help=T("групи через кому"))
+    q.add_argument("--role", choices=SSO_ROLES, help=T("admin (вхід з TOTP), user, viewer (лише перегляд); типово user"))
+    q.add_argument("--groups", help=T("додаткові групи через кому"))
     q.add_argument("--password-stdin", action="store_true")
     q.set_defaults(uf=cmd_sso_user_add)
     q = us.add_parser("set", help=T("змінити"))
     q.add_argument("name")
     q.add_argument("--display")
     q.add_argument("--email")
-    q.add_argument("--groups", help=T("групи через кому або none"))
+    q.add_argument("--role", choices=SSO_ROLES)
+    q.add_argument("--groups", help=T("додаткові групи через кому або none"))
     q.add_argument("--disabled", help="on/off")
     q.add_argument("--password-stdin", action="store_true", help=T("новий пароль зі stdin"))
     q.add_argument("--new-password", action="store_true", help=T("згенерувати новий випадковий пароль"))

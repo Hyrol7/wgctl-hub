@@ -72,25 +72,30 @@ Users can be managed in wgctl and in the panel (the Users section) instead of ed
 
 ```sh
 sudo wgctl sso user import                       # once: move existing users (passwords and 2FA are kept)
-echo 'a-password-of-10+' | sudo wgctl sso user add anna --display "Anna" --groups team --password-stdin
+echo 'a-password-of-10+' | sudo wgctl sso user add anna --display "Anna" --role user --groups team --password-stdin
 sudo wgctl sso user add guest                    # without --password-stdin: a random password, shown once
-sudo wgctl sso user set anna --groups team,admins
+sudo wgctl sso user set anna --role admin --groups team
 sudo wgctl sso user set anna --disabled on
 sudo wgctl sso user reset-2fa anna               # TOTP and passkeys removed, the user adds them again
 sudo wgctl sso user rm guest
 sudo wgctl sso user list
 ```
 
+**Roles.** Every user has one role: `admin` (password and a second factor), `user` (password) or `viewer` (read only, password). The role reaches the services as a group of the same name in the `Remote-Groups` header, so each service maps it to its own three roles. The service itself enforces read-only access. Extra groups (`--groups`) are for access to particular sites.
+
 Passwords go on stdin only, never in the command line. wgctl writes `users.yml` itself (PBKDF2-SHA512, which Authelia reads); Authelia picks the file up without a restart, so sessions survive.
 
-**Who may enter a site.** `sudo wgctl site set nas --sso-allow "anna,group:team"`: after sign-in Caddy lets only these users and groups through to the service, everyone else sees a "No access" page. `--sso-allow none` lets everyone who signed in through again. Authelia then needs a single rule for the whole domain:
+**Who may enter a site.** `sudo wgctl site set nas --sso-allow "anna,group:team"`: after sign-in Caddy lets only these users and groups through to the service, everyone else sees a "No access" page. `--sso-allow none` lets everyone who signed in through again. Authelia then needs two rules for the whole domain: admins sign in with a password and a second factor, everyone else with a password:
 
 ```yaml
 access_control:
   default_policy: deny
   rules:
     - domain: ['example.com', '*.example.com']
+      subject: 'group:admin'
       policy: two_factor
+    - domain: ['example.com', '*.example.com']
+      policy: one_factor
 ```
 
 **A user's keys.** `sudo wgctl set LAPTOP --owner anna`: VPN sites of that key appear on anna's home page.

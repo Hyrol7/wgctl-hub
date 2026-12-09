@@ -431,9 +431,10 @@ def test_sso_users_allow_and_portal(hub_en):
     assert hub_en.run("sso", "user", "add", "x", ok=False).returncode != 0
     hub_en.run("sso", "user", "import")
     users = {u["name"]: u for u in json.loads(hub_en.run("sso", "user", "list", "--json").stdout)}
-    assert users["oleksandr"]["groups"] == ["admins"] and users["mg5"]["display"] == "МГ-5" and users["mg5"]["groups"] == ["diego"]
+    assert users["oleksandr"]["role"] == "admin" and users["oleksandr"]["groups"] == []
+    assert users["mg5"]["display"] == "МГ-5" and users["mg5"]["role"] == "user" and users["mg5"]["groups"] == ["diego"]
     y = hub_en.read(users_yml)
-    assert '"$argon2id$v=19$m=65536,t=3,p=4$abc$def"' in y and "groups: [\"diego\"]" in y
+    assert '"$argon2id$v=19$m=65536,t=3,p=4$abc$def"' in y and 'groups: ["admin"]' in y and 'groups: ["user", "diego"]' in y
     # add with a password from stdin: never in the command line; pbkdf2-sha512 digest
     r = subprocess.run([sys.executable, "-I", str(WGCTL), "sso", "user", "add", "mg2", "--display", "МГ-2",
                         "--groups", "diego", "--password-stdin"], input="correct horse battery\n",
@@ -448,22 +449,24 @@ def test_sso_users_allow_and_portal(hub_en):
     assert re.search(r"\S{16}\s*$", out), "a random password is shown once"
     for bad in ("Guest", "a b", "../x", "-x"):
         assert hub_en.run("sso", "user", "add", bad, ok=False).returncode != 0, bad
-    hub_en.run("sso", "user", "set", "guest", "--disabled", "on")
+    hub_en.run("sso", "user", "set", "guest", "--disabled", "on", "--role", "viewer")
+    assert hub_en.run("sso", "user", "set", "guest", "--groups", "admin", ok=False).returncode != 0, "roles are not groups"
     assert "disabled: true" in hub_en.read(users_yml).split("guest:", 1)[1]
+    assert 'groups: ["viewer"]' in hub_en.read(users_yml).split("guest:", 1)[1]
 
     # allow list: Caddy lets only these users/groups through, the rest get the hub's 403 page
     hub_en.run("site", "add", "auth", "http://127.0.0.1:9091")
     hub_en.run("site", "add", "diego", "http://127.0.0.1:8800")
     hub_en.run("site", "add", "bot", "http://127.0.0.1:8801")
     hub_en.run("site", "set", "diego", "--sso", "on", "--sso-allow", "group:diego,oleksandr")
-    hub_en.run("site", "set", "bot", "--sso", "on")
+    hub_en.run("site", "set", "bot", "--sso", "on", "--sso-allow", "group:admin")
     hub_en.run("add", "laptop", "--sites", "*", "--admin")
     caddy = hub_en.read("/etc/caddy/wgctl.caddy")
     d = caddy.split("handle @site_diego {", 1)[1].split("\n\t}", 1)[0]
     assert ("@sso_ok_diego expression `{http.request.header.Remote-User}.matches('^(oleksandr)$') || "
             "{http.request.header.Remote-Groups}.matches('(^|,) *(diego) *(,|$)')`") in d
     assert "reverse_proxy @sso_ok_diego http://127.0.0.1:8800" in d and "ssodeny.html" in d
-    assert "@sso_ok" not in caddy.split("handle @site_bot {", 1)[1].split("\n\t}", 1)[0]
+    assert "matches('(^|,) *(admin) *(,|$)')" in caddy.split("handle @site_bot {", 1)[1].split("\n\t}", 1)[0]
     assert hub_en.run("site", "set", "bot", "--sso-allow", "nobody", ok=False).returncode != 0
     assert hub_en.run("site", "set", "bot", "--sso-allow", "group:Bad Name", ok=False).returncode != 0
 

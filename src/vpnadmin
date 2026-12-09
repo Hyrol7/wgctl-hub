@@ -387,6 +387,14 @@ def opt(name, value):
     return f"--{name}={str(value)[:4000]}"
 
 
+SSO_ROLES = (("admin", T("Адмін (пароль + TOTP)")), ("user", T("Користувач (пароль)")), ("viewer", T("Лише перегляд (пароль)")))
+SSO_ROLE_SHORT = {"admin": T("адмін"), "user": T("користувач"), "viewer": T("перегляд")}
+
+
+def role_options(cur):
+    return "".join(f'<option value="{v}"{" selected" if v == cur else ""}>{e(t)}</option>' for v, t in SSO_ROLES)
+
+
 # ---- formatting -------------------------------------------------------------
 e = html.escape
 
@@ -2053,7 +2061,8 @@ class H(http.server.BaseHTTPRequestHandler):
         except (RuntimeError, ValueError):
             users = []
         have = set(site.get("sso_allow") or [])
-        opts = [(f"group:{g}", T("група {0}", g)) for g in sso.get("groups", [])] + \
+        opts = [(f"group:{g}", T("роль {0}", SSO_ROLE_SHORT[g]) if g in SSO_ROLE_SHORT else T("група {0}", g))
+                for g in sso.get("groups", [])] + \
             [(u["name"], f'{u["display"]} ({u["name"]})') for u in users]
         togs = "".join(f'<label class="tog"><input type="checkbox" name="allow" value="{e(v)}"{" checked" if v in have else ""}>'
                        f'<span>{e(t)}</span></label>' for v, t in opts)
@@ -2070,8 +2079,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", name):
                     self.flash(s, "bad", T("Логін: малі латинські літери, цифри, _ і -"))
                     raise Redirect("/users")
+                role = f.get("role") if f.get("role") in ("admin", "user", "viewer") else "user"
                 args = ["sso", "user", "add", name, opt("display", f.get("display", "") or name),
-                        opt("email", f.get("email", "")), opt("groups", f.get("groups", ""))]
+                        opt("email", f.get("email", "")), opt("role", role), opt("groups", f.get("groups", ""))]
                 pw = str(f.get("password", ""))
                 if pw:
                     rc, out, err = wg_in(args + ["--password-stdin"], pw + "\n")
@@ -2102,11 +2112,12 @@ class H(http.server.BaseHTTPRequestHandler):
             cards = "".join(
                 f'<a class="k" href="/users/{e(u["name"])}"><div class="nm">{e(u["display"])}</div>'
                 f'<div class="lf"><span>{e(u["name"])}</span><span>{e(", ".join(u["groups"]) or "-")}</span></div>'
-                f'<div class="pills">' + (T("<span class=\"pill bad\">вимкнено</span>") if u["disabled"] else "") +
+                f'<div class="pills"><span class="pill{" warn" if u["role"] == "admin" else ""}">{e(SSO_ROLE_SHORT[u["role"]])}</span>' +
+                (T("<span class=\"pill bad\">вимкнено</span>") if u["disabled"] else "") +
                 T("<span class=\"pill\">сайтів: {0}</span><span class=\"pill\">ключів: {1}</span>", len(u["sites"]), len(u["keys"])) +
                 '</div></a>' for u in users)
             parts.append(f'<section><div class="keys">{cards or T("<p class=muted>Користувачів ще немає.</p>")}</div></section>')
-            parts.append(T("<section id=\"add\"><h2>Додати користувача</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"add\">\n<div class=\"g2\"><div><label class=\"f\" for=\"un\">Логін</label><input type=\"text\" id=\"un\" name=\"name\" required maxlength=\"32\" pattern=\"[a-z0-9][a-z0-9_-]*\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\"></div>\n<div><label class=\"f\" for=\"ud\">Ім'я для показу</label><input type=\"text\" id=\"ud\" name=\"display\" maxlength=\"80\"></div>\n<div><label class=\"f\" for=\"ue\">Email (необов'язково)</label><input type=\"email\" id=\"ue\" name=\"email\" maxlength=\"120\"></div>\n<div><label class=\"f\" for=\"ug\">Групи (через кому)</label><input type=\"text\" id=\"ug\" name=\"groups\" maxlength=\"200\" placeholder=\"{1}\"></div></div>\n<label class=\"f\" for=\"up\">Пароль (порожньо — згенерувати)</label><input type=\"password\" id=\"up\" name=\"password\" minlength=\"10\" maxlength=\"256\" autocomplete=\"new-password\">\n<p class=\"small muted\">Згенерований пароль покажеться один раз. Другий фактор (TOTP чи ключ доступу) користувач додасть сам при першому вході.</p>\n<div class=\"row\"><button class=\"btn pri\">Додати</button></div></form></div></section>", cs, e(", ".join(sso.get("groups") or ["admins"]))))
+            parts.append(T("<section id=\"add\"><h2>Додати користувача</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"add\">\n<div class=\"g2\"><div><label class=\"f\" for=\"un\">Логін</label><input type=\"text\" id=\"un\" name=\"name\" required maxlength=\"32\" pattern=\"[a-z0-9][a-z0-9_-]*\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\"></div>\n<div><label class=\"f\" for=\"ud\">Ім'я для показу</label><input type=\"text\" id=\"ud\" name=\"display\" maxlength=\"80\"></div>\n<div><label class=\"f\" for=\"ue\">Email (необов'язково)</label><input type=\"email\" id=\"ue\" name=\"email\" maxlength=\"120\"></div>\n<div><label class=\"f\" for=\"ur\">Роль</label><select id=\"ur\" name=\"role\">{2}</select></div>\n<div><label class=\"f\" for=\"ug\">Додаткові групи (через кому, необов'язково)</label><input type=\"text\" id=\"ug\" name=\"groups\" maxlength=\"200\" placeholder=\"{1}\"></div></div>\n<label class=\"f\" for=\"up\">Пароль (порожньо — згенерувати)</label><input type=\"password\" id=\"up\" name=\"password\" minlength=\"10\" maxlength=\"256\" autocomplete=\"new-password\">\n<p class=\"small muted\">Згенерований пароль покажеться один раз. Адмін при першому вході додасть другий фактор (TOTP чи ключ доступу); користувач і перегляд входять лише паролем.</p>\n<div class=\"row\"><button class=\"btn pri\">Додати</button></div></form></div></section>", cs, e(", ".join(g for g in sso.get("groups") or [] if g not in ("admin", "user", "viewer")) or "diego"), role_options("user")))
             if sso.get("portal"):
                 ptxt, pbtn = T("Увімкнено: https://{0} показує кожному користувачу після входу його сайти.", sso["portal_host"]), \
                     f'<button class="btn" name="act" value="portal_off">{T("Вимкнути")}</button>'
@@ -2124,8 +2135,10 @@ class H(http.server.BaseHTTPRequestHandler):
         if method == "POST":
             a = f.get("act")
             if a == "save":
+                role = f.get("role") if f.get("role") in ("admin", "user", "viewer") else u["role"]
                 self.act(s, ["sso", "user", "set", name, opt("display", f.get("display", "") or name),
-                             opt("email", f.get("email", "")), opt("groups", f.get("groups", "") or "none")], T("Збережено"))
+                             opt("email", f.get("email", "")), opt("role", role),
+                             opt("groups", f.get("groups", "") or "none")], T("Збережено"))
             elif a == "password":
                 pw = str(f.get("password", ""))
                 rc, out, err = (wg_in(["sso", "user", "set", name, "--password-stdin"], pw + "\n") if pw else
@@ -2171,7 +2184,7 @@ class H(http.server.BaseHTTPRequestHandler):
         clients = [c for c in wgj("list") if c["status"] != "revoked"]
         sites = wgj("site", "list")
         cs = self.csrf(s)
-        lead = T("Логін {0}. Групи: {1}.", u["name"], ", ".join(u["groups"]) or "-") + (T(" Вимкнений: увійти не може.") if u["disabled"] else "")
+        lead = T("Логін {0}. Роль: {1}. Групи: {2}.", u["name"], SSO_ROLE_SHORT[u["role"]], ", ".join(u["groups"]) or "-") + (T(" Вимкнений: увійти не може.") if u["disabled"] else "")
         facts = [(len(u["sites"]), T("сайтів на головній")), (len(u["keys"]), T("ключів")), (T("ні") if u["disabled"] else T("так"), T("може входити"))]
         hero = self.hero(u["display"], lead, "", facts, chip=T("Вимкнений") if u["disabled"] else T("Активний"))
         ktogs = "".join(f'<label class="tog"><input type="checkbox" name="key" value="{e(c["name"])}"{" checked" if c["name"] in u["keys"] else ""}>'
@@ -2181,7 +2194,8 @@ class H(http.server.BaseHTTPRequestHandler):
         for x in [x for x in sites if x.get("sso")]:
             allow = x.get("sso_allow") or []
             via = (T("усім, хто увійшов") if not allow else
-                   next((T("через групу {0}", g[6:]) for g in allow if g.startswith("group:") and g[6:] in u["groups"]), ""))
+                   next((T("через роль {0}", SSO_ROLE_SHORT[g[6:]]) if g[6:] in SSO_ROLE_SHORT else T("через групу {0}", g[6:])
+                         for g in allow if g.startswith("group:") and g[6:] in [u["role"]] + u["groups"]), ""))
             direct = name in allow
             if via and not direct:
                 stogs.append(f'<label class="tog"><input type="checkbox" checked disabled><span>{e(x["name"])} · {e(via)}</span></label>')
@@ -2191,11 +2205,11 @@ class H(http.server.BaseHTTPRequestHandler):
                          f'<span>{e(x["name"])}</span></label>')
         dis = (f'<button class="btn" name="act" value="enable">{T("Увімкнути")}</button>' if u["disabled"] else
                f'<button class="btn" name="act" value="disable">{T("Вимкнути вхід")}</button>')
-        body = T("<section><h2>Профіль</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"ud\">Ім'я для показу</label><input type=\"text\" id=\"ud\" name=\"display\" maxlength=\"80\" value=\"{1}\"></div>\n<div><label class=\"f\" for=\"ue\">Email</label><input type=\"email\" id=\"ue\" name=\"email\" maxlength=\"120\" value=\"{2}\"></div>\n<div><label class=\"f\" for=\"ug\">Групи (через кому)</label><input type=\"text\" id=\"ug\" name=\"groups\" maxlength=\"200\" value=\"{3}\"></div></div>\n<div class=\"row\"><button class=\"btn pri\">Зберегти</button></div></form></div></section>\n<section><h2>Пароль</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"password\"><label class=\"f\" for=\"up\">Новий пароль (порожньо — згенерувати)</label><input type=\"password\" id=\"up\" name=\"password\" minlength=\"10\" maxlength=\"256\" autocomplete=\"new-password\">\n<div class=\"row\"><button class=\"btn pri\">Змінити пароль</button></div></form></div></section>\n<section><h2>Сайти з SSO <small>куди цей користувач може зайти</small></h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"sites\"><input type=\"hidden\" name=\"cand\" value=\"{4}\"><div class=\"togs\">{5}</div>\n<p class=\"small muted\">Публічні сайти бачать усі. VPN-сайти відкриваються з ключів, позначених нижче.</p><div class=\"row\"><button class=\"btn pri\">Зберегти</button></div></form></div></section>\n<section><h2>Ключі WireGuard <small>належать цьому користувачу</small></h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"keys\"><input type=\"hidden\" name=\"cand\" value=\"{6}\"><div class=\"togs\">{7}</div>\n<p class=\"small muted\">VPN-сайти цих ключів з'являються на головній сторінці користувача.</p><div class=\"row\"><button class=\"btn pri\">Зберегти</button></div></form></div></section>\n<section><h2>Безпека</h2><div class=\"panel\"><form method=\"post\" class=\"row\">{0}{8}</form><p class=\"small muted\">Скинути другий фактор: TOTP і ключі доступу буде видалено, при наступному вході користувач додасть їх знову. Потрібен код із застосунку.</p><form method=\"post\" class=\"row\">{0}{9}<button class=\"btn\" name=\"act\" value=\"reset2fa\">Скинути другий фактор</button><button class=\"btn danger\" name=\"act\" value=\"delete\" data-confirm=\"{10}\">Видалити користувача</button></form></div></section>",
+        body = T("<section><h2>Профіль</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"ud\">Ім'я для показу</label><input type=\"text\" id=\"ud\" name=\"display\" maxlength=\"80\" value=\"{1}\"></div>\n<div><label class=\"f\" for=\"ue\">Email</label><input type=\"email\" id=\"ue\" name=\"email\" maxlength=\"120\" value=\"{2}\"></div>\n<div><label class=\"f\" for=\"ur\">Роль</label><select id=\"ur\" name=\"role\">{11}</select></div>\n<div><label class=\"f\" for=\"ug\">Додаткові групи (через кому)</label><input type=\"text\" id=\"ug\" name=\"groups\" maxlength=\"200\" value=\"{3}\"></div></div>\n<div class=\"row\"><button class=\"btn pri\">Зберегти</button></div></form></div></section>\n<section><h2>Пароль</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"password\"><label class=\"f\" for=\"up\">Новий пароль (порожньо — згенерувати)</label><input type=\"password\" id=\"up\" name=\"password\" minlength=\"10\" maxlength=\"256\" autocomplete=\"new-password\">\n<div class=\"row\"><button class=\"btn pri\">Змінити пароль</button></div></form></div></section>\n<section><h2>Сайти з SSO <small>куди цей користувач може зайти</small></h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"sites\"><input type=\"hidden\" name=\"cand\" value=\"{4}\"><div class=\"togs\">{5}</div>\n<p class=\"small muted\">Публічні сайти бачать усі. VPN-сайти відкриваються з ключів, позначених нижче.</p><div class=\"row\"><button class=\"btn pri\">Зберегти</button></div></form></div></section>\n<section><h2>Ключі WireGuard <small>належать цьому користувачу</small></h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"keys\"><input type=\"hidden\" name=\"cand\" value=\"{6}\"><div class=\"togs\">{7}</div>\n<p class=\"small muted\">VPN-сайти цих ключів з'являються на головній сторінці користувача.</p><div class=\"row\"><button class=\"btn pri\">Зберегти</button></div></form></div></section>\n<section><h2>Безпека</h2><div class=\"panel\"><form method=\"post\" class=\"row\">{0}{8}</form><p class=\"small muted\">Скинути другий фактор: TOTP і ключі доступу буде видалено, при наступному вході користувач додасть їх знову. Потрібен код із застосунку.</p><form method=\"post\" class=\"row\">{0}{9}<button class=\"btn\" name=\"act\" value=\"reset2fa\">Скинути другий фактор</button><button class=\"btn danger\" name=\"act\" value=\"delete\" data-confirm=\"{10}\">Видалити користувача</button></form></div></section>",
                  cs, e(u["display"]), e(u["email"]), e(", ".join(u["groups"])), ",".join(scand),
                  "".join(stogs) or T("<p class=\"muted\">Сайтів з SSO ще немає.</p>"), ",".join(c["name"] for c in clients),
                  ktogs or T("<p class=\"muted\">Ключів ще немає.</p>"), dis, self.code_field("uc"),
-                 e(T("Видалити користувача {0}?", name)))
+                 e(T("Видалити користувача {0}?", name)), role_options(u["role"]))
         return self.layout(s, u["display"], hero, body, "users")
 
     def sso_block(self, s, site, sites):

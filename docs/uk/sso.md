@@ -72,25 +72,30 @@ sudo wgctl site set nas --sso on
 
 ```sh
 sudo wgctl sso user import                       # один раз: перенести наявних користувачів (паролі й 2FA лишаються)
-echo 'пароль-довжиною-10+' | sudo wgctl sso user add anna --display "Анна" --groups team --password-stdin
+echo 'пароль-довжиною-10+' | sudo wgctl sso user add anna --display "Анна" --role user --groups team --password-stdin
 sudo wgctl sso user add guest                    # без --password-stdin: випадковий пароль, показується один раз
-sudo wgctl sso user set anna --groups team,admins
+sudo wgctl sso user set anna --role admin --groups team
 sudo wgctl sso user set anna --disabled on
 sudo wgctl sso user reset-2fa anna               # TOTP і ключі доступу видалено, користувач додасть їх знову
 sudo wgctl sso user rm guest
 sudo wgctl sso user list
 ```
 
+**Ролі.** Кожен користувач має одну роль: `admin` (вхід паролем і другим фактором), `user` (паролем) або `viewer` (лише перегляд, паролем). Роль доходить до сервісів як група з тією ж назвою в заголовку `Remote-Groups`, тож кожен сервіс зіставляє її зі своїми трьома ролями. Права «лише перегляд» забезпечує сам сервіс. Додаткові групи (`--groups`) — для доступу до окремих сайтів.
+
 Пароль передається лише через stdin, не в командному рядку. wgctl пише `users.yml` сам (PBKDF2-SHA512, який Authelia читає), Authelia підхоплює файл без перезапуску, тож сесії не злітають.
 
-**Хто може заходити на сайт.** `sudo wgctl site set nas --sso-allow "anna,group:team"`: після входу Caddy пропускає на сервіс лише цих користувачів і групи, решта бачить сторінку «Немає доступу». `--sso-allow none` знову пускає всіх, хто увійшов. Тоді в Authelia досить одного правила на весь домен:
+**Хто може заходити на сайт.** `sudo wgctl site set nas --sso-allow "anna,group:team"`: після входу Caddy пропускає на сервіс лише цих користувачів і групи, решта бачить сторінку «Немає доступу». `--sso-allow none` знову пускає всіх, хто увійшов. Тоді в Authelia досить двох правил на весь домен: адмінам — пароль і другий фактор, решті — пароль:
 
 ```yaml
 access_control:
   default_policy: deny
   rules:
     - domain: ['example.com', '*.example.com']
+      subject: 'group:admin'
       policy: two_factor
+    - domain: ['example.com', '*.example.com']
+      policy: one_factor
 ```
 
 **Ключі користувача.** `sudo wgctl set LAPTOP --owner anna`: VPN-сайти цього ключа з'являються на головній сторінці anna.
