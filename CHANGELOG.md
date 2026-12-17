@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.3
+
+- Fix: a user added in the panel (or a changed password) could not sign in until Authelia was restarted. The new users file appeared owned by root for a moment; Authelia reloads it exactly then, could not read it and ignored the later change of group. The file now gets Authelia's group before it replaces the old one, and wgctl waits out Authelia's 0.5 s reload pause between two quick changes. The group is `[sso] group` in config.toml (default `authelia`).
+
 ## 1.6.2
 
 - Fix: the panel could not run `wgctl sso` (Users page returned an internal error, SSO state was missing on site pages). The panel may now run `sso` status, `sso portal` and `sso user list|import|add|set|rm|reset-2fa`; changing the portal address (`sso --backend`) stays SSH-only.
