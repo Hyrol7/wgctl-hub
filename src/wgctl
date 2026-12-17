@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.6.2"
+VERSION = "1.6.3"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -117,6 +117,7 @@ SSO_USERS = P(cfg("sso", "users_file", "/etc/authelia/users.yml"))
 SSO_CONFIG = P(cfg("sso", "config_file", "/etc/authelia/configuration.yml"))
 SSO_STORAGE_KEY = P(cfg("sso", "storage_key_file", "/etc/authelia/secrets/storage"))
 SSO_BIN = os.environ.get("WGCTL_AUTHELIA_BIN", "authelia")
+SSO_GROUP = cfg("sso", "group", "authelia")          # Authelia runs as this group and reads the users file
 PORTAL_DIR = P("/var/lib/wgctl/portal")
 TEST_TLS = os.environ.get("WGCTL_TEST_TLS")          # e.g. "internal" in tests
 
@@ -340,12 +341,16 @@ def run(cmd, inp=None, check=True, env=None):
     return r
 
 
-def write_file(path, text, mode=0o600):
+def write_file(path, text, mode=0o600, gid=None):
+    """Atomic: a temporary file with its final mode (and group) replaces the old one, so a program that watches
+    the file never reads it half-written or with the wrong owner."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     with open(fd, "w") as f:
         f.write(text)
+    if gid is not None:
+        os.chown(tmp, -1, gid)
     os.chmod(tmp, mode)
     os.replace(tmp, path)
 
@@ -2005,18 +2010,25 @@ def render_sso_users(st):
 
 
 def write_sso_users(st):
-    """Authelia watches the file and picks it up without a restart, so sessions survive."""
+    """Authelia watches the directory and reloads the file the moment it appears, so sessions survive.
+    The new file must already be readable by Authelia's group at that moment: a file that becomes readable
+    only after a later chown is never reloaded (Authelia ignores attribute changes) and new users or
+    passwords would wait for a restart. Authelia also skips a reload within 0.5 s of the previous one."""
     if not (st.get("sso") or {}).get("managed"):
         return
     new = render_sso_users(st)
-    if os.path.exists(SSO_USERS) and open(SSO_USERS).read() == new:
-        return
-    write_file(SSO_USERS, new, 0o640)
+    if os.path.exists(SSO_USERS):
+        if open(SSO_USERS).read() == new:
+            return
+        age = time.time() - os.stat(SSO_USERS).st_mtime
+        if 0 <= age < 0.6:
+            time.sleep(0.6 - age)
     try:
         import grp
-        os.chown(SSO_USERS, 0, grp.getgrnam("authelia").gr_gid)
-    except (KeyError, PermissionError, ImportError):
-        pass
+        gid = grp.getgrnam(SSO_GROUP).gr_gid
+    except (KeyError, ImportError):
+        gid = None
+    write_file(SSO_USERS, new, 0o640, gid)
 
 
 def parse_users_yml(text):

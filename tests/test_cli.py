@@ -2,6 +2,7 @@
 import json
 import re
 
+import os
 import pytest
 
 
@@ -503,3 +504,46 @@ def test_sso_users_allow_and_portal(hub_en):
     assert not (hub_en.root / "var/lib/wgctl/portal/u/oleksandr.html").exists()
     subprocess.run([sys.executable, "-I", str(WGCTL), "sso", "portal", "off"], env=env, check=True, capture_output=True)
     assert "\nexample.org {" not in hub_en.read("/etc/caddy/wgctl.caddy")
+
+
+def test_sso_users_file_readable_when_it_appears(hub_en):
+    """Authelia reloads users.yml the moment the new file appears in its directory and ignores later attribute
+    changes: the file must already carry Authelia's group then, or new users and passwords wait for a restart."""
+    import ctypes
+    import grp
+    import struct
+    import threading
+    other = [g for g in os.getgroups() if g != os.getegid()] if os.geteuid() else [1]
+    if not other:
+        pytest.skip("needs a second group to tell the file's group apart")
+    gid = other[0]
+    cfg = hub_en.root / "etc/wgctl/config.toml"
+    cfg.write_text(cfg.read_text() + f'\n[sso]\ngroup = "{grp.getgrgid(gid).gr_name}"\n')
+    hub_en.run("sso", "user", "add", "anna")                   # creates the file, wgctl manages the users
+    d = hub_en.root / "etc/authelia"
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init()
+    assert fd >= 0
+    IN_MOVED_TO, IN_CREATE = 0x80, 0x100
+    assert libc.inotify_add_watch(fd, str(d).encode(), IN_MOVED_TO | IN_CREATE) >= 0
+    seen = []
+
+    def watch():
+        buf = os.read(fd, 4096)
+        i = 0
+        while i < len(buf):
+            _, mask, _, ln = struct.unpack_from("iIII", buf, i)
+            name = buf[i + 16:i + 16 + ln].rstrip(b"\0").decode()
+            if name == "users.yml":
+                seen.append(os.stat(d / name).st_gid)     # what Authelia sees when it reloads
+                return
+            i += 16 + ln
+        watch()
+
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    hub_en.run("sso", "user", "add", "bob", "--password-stdin", input="correct horse battery\n")
+    t.join(10)
+    os.close(fd)
+    assert seen == [gid]
+    assert "bob:" in (d / "users.yml").read_text()
