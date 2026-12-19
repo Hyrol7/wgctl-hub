@@ -102,6 +102,27 @@ access_control:
 
 **Головна сторінка.** `sudo wgctl sso portal on` робить сам домен (`https://example.com`) публічним через Cloudflare. Після входу через SSO кожен бачить свої сайти: публічні, сайти з SSO, на які йому можна, і VPN-сайти його ключів. Щоб Authelia після входу вела сюди, у `configuration.yml` задайте `default_redirection_url: 'https://example.com'` у `session.cookies`. Сторінка входу теж має бути публічною: `sudo wgctl site set auth --public on`. Технічні сайти (API, прийом даних) прибирає з головної `sudo wgctl site set NAME --home off` або галочка в налаштуваннях сайту; сайти через VPN мають на головній зелені картки.
 
+## Вхід для застосунків поза VPN (OIDC)
+
+Authelia може бути постачальником входу OpenID Connect для сайтів і застосунків, які працюють не через цей хаб: за Cloudflare Access або з власним входом OIDC (Grafana, Portainer, ваші проєкти). Логіни, ролі й правило «другий фактор лише для адмінів» ті самі, що й для сайтів з SSO.
+
+Що потрібно: користувачі ведуться в wgctl (`sudo wgctl sso user import`) і сторінка входу публічна (`sudo wgctl site set auth --public on`), бо застосунки й Cloudflare звертаються до неї з інтернету.
+
+```
+sudo wgctl sso oidc on              # ключі підпису створюються самі
+sudo wgctl sso oidc                 # адреси для застосунків: issuer, discovery, token, jwks
+```
+
+wgctl пише розділ `identity_providers.oidc` в окремий файл `/etc/authelia/oidc.yml` і додає drop-in `authelia.service.d/wgctl-oidc.conf`, щоб Authelia читала його після `configuration.yml`. Перед кожною зміною wgctl перевіряє всю конфігурацію (`authelia validate-config`); якщо Authelia її не приймає, файл повертається як був. Authelia читає OIDC лише при старті, тому кожна зміна клієнтів її перезапускає: сесії живуть у пам'яті, усі користувачі SSO входять заново.
+
+**Cloudflare Access.** `sudo wgctl sso oidc client add cf --cloudflare КОМАНДА` (КОМАНДА — як у `КОМАНДА.cloudflareaccess.com`). Секрет покажеться один раз. У Cloudflare: Zero Trust → Integrations → Identity providers → Add → OpenID Connect; App ID `cf`, Client secret, Auth URL `https://auth.example.com/api/oidc/authorization`, Token URL `https://auth.example.com/api/oidc/token`, Certificate URL `https://auth.example.com/jwks.json`, увімкніть PKCE, OIDC Claims `preferred_username`, `groups`. Потім у застосунку Access виберіть цей вхід і задайте правила за claim `groups` (`admin`, `user`, `viewer` або ваші групи).
+
+**Власний застосунок.** `sudo wgctl sso oidc client add grafana --name Grafana --redirect https://grafana.example.org/login/generic_oauth`. Застосунок налаштовується за discovery-адресою `https://auth.example.com/.well-known/openid-configuration` з client_id і секретом; scopes `openid profile email groups`, PKCE S256 обов'язковий. Застосунок без сервера (SPA, мобільний): `--public`, без секрету. Секрет передається `client_secret_basic`; якщо застосунок уміє лише POST, `--auth-method client_secret_post`.
+
+**Хто може входити.** `--allow "anna,group:ops"` при додаванні або `sudo wgctl sso oidc client set ID --allow ...`; без списку — усі користувачі SSO. Решта отримує відмову від Authelia, застосунок про них не дізнається. Новий секрет: `client set ID --new-secret` (старий одразу перестає діяти). Те саме в панелі: «Користувачі» → «Застосунки (OIDC)»; увімкнення, новий секрет і видалення потребують коду.
+
+Застосунок отримує в ID-токені `preferred_username` (логін), `name`, `email` і `groups`, серед них роль. Прив'язуйте обліковий запис у застосунку до `sub` або `preferred_username`.
+
 ## Що варто знати
 
 - Не використовуйте в правилах Authelia `networks`: для публічних сайтів портал бачить адресу Cloudflare, а не відвідувача.

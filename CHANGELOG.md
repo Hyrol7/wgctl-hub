@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0
+
+- OIDC: Authelia as the sign-in for sites and applications outside the VPN (Cloudflare Access, Grafana, own projects). `wgctl sso oidc on|off` creates the signing keys and loads wgctl's `/etc/authelia/oidc.yml` through a systemd drop-in; `wgctl sso oidc client add|set|rm|list` manages clients: redirect URIs, `--cloudflare TEAM` for Cloudflare Access, `--public` for apps without a server, `--allow` users and groups, a new secret. Secrets are shown once and stored as PBKDF2 digests. Each client gets its own policy: admins with a second factor, everyone else with a password, others refused when an allow list is set. Every change is validated with `authelia validate-config` and rolled back if Authelia refuses it; Authelia restarts (all SSO users sign in again).
+- Panel: Users → Applications (OIDC): turn on (with a code), add Cloudflare Access or an application, the endpoints and Cloudflare settings to copy, who may sign in, a new secret and deleting (with a code).
+
 ## 1.6.3
 
 - Fix: a user added in the panel (or a changed password) could not sign in until Authelia was restarted. The new users file appeared owned by root for a moment; Authelia reloads it exactly then, could not read it and ignored the later change of group. The file now gets Authelia's group before it replaces the old one, and wgctl waits out Authelia's 0.5 s reload pause between two quick changes. The group is `[sso] group` in config.toml (default `authelia`).

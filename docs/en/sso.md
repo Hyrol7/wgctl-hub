@@ -102,6 +102,27 @@ access_control:
 
 **Home page.** `sudo wgctl sso portal on` makes the domain itself (`https://example.com`) public through Cloudflare. After signing in through SSO everyone sees their sites: public ones, SSO sites they may enter and VPN sites of their keys. To have Authelia send users there after sign-in, set `default_redirection_url: 'https://example.com'` under `session.cookies` in `configuration.yml`. The sign-in page must be public too: `sudo wgctl site set auth --public on`. Keep technical sites (APIs, data intake) off it with `sudo wgctl site set NAME --home off` or the checkbox in the site settings; sites reached through the VPN get green cards there.
 
+## Sign-in for applications outside the VPN (OIDC)
+
+Authelia can be an OpenID Connect sign-in provider for sites and applications that do not go through this hub: behind Cloudflare Access or with their own OIDC sign-in (Grafana, Portainer, your own projects). The logins, roles and the "second factor only for admins" rule are the same as for SSO sites.
+
+Needed: the users are managed by wgctl (`sudo wgctl sso user import`) and the sign-in page is public (`sudo wgctl site set auth --public on`), because applications and Cloudflare reach it from the internet.
+
+```
+sudo wgctl sso oidc on              # signing keys are created automatically
+sudo wgctl sso oidc                 # addresses for applications: issuer, discovery, token, jwks
+```
+
+wgctl writes the `identity_providers.oidc` section to its own file `/etc/authelia/oidc.yml` and adds the drop-in `authelia.service.d/wgctl-oidc.conf` so Authelia reads it after `configuration.yml`. Before every change wgctl checks the whole configuration (`authelia validate-config`); if Authelia refuses it, the file goes back to what it was. Authelia reads OIDC only at start, so every client change restarts it: sessions live in memory, all SSO users sign in again.
+
+**Cloudflare Access.** `sudo wgctl sso oidc client add cf --cloudflare TEAM` (TEAM as in `TEAM.cloudflareaccess.com`). The secret is shown once. In Cloudflare: Zero Trust → Integrations → Identity providers → Add → OpenID Connect; App ID `cf`, the client secret, Auth URL `https://auth.example.com/api/oidc/authorization`, Token URL `https://auth.example.com/api/oidc/token`, Certificate URL `https://auth.example.com/jwks.json`, turn on PKCE, OIDC Claims `preferred_username`, `groups`. Then pick this login method in the Access application and write rules on the `groups` claim (`admin`, `user`, `viewer` or your own groups).
+
+**Your own application.** `sudo wgctl sso oidc client add grafana --name Grafana --redirect https://grafana.example.org/login/generic_oauth`. Configure the application with the discovery address `https://auth.example.com/.well-known/openid-configuration`, the client_id and the secret; scopes `openid profile email groups`, PKCE S256 is required. An application without a server (SPA, mobile): `--public`, no secret. The secret is sent with `client_secret_basic`; if the application can only POST it, `--auth-method client_secret_post`.
+
+**Who may sign in.** `--allow "anna,group:ops"` when adding, or `sudo wgctl sso oidc client set ID --allow ...`; without a list, every SSO user. Everyone else is refused by Authelia and never reaches the application. A new secret: `client set ID --new-secret` (the old one stops working at once). The same in the panel: Users → Applications (OIDC); turning on, a new secret and deleting need a code.
+
+The application gets `preferred_username` (the login), `name`, `email` and `groups`, including the role, in the ID token. Tie the account in the application to `sub` or `preferred_username`.
+
 ## Good to know
 
 - Do not use `networks` in Authelia rules: for public sites the portal sees the Cloudflare address, not the visitor's.
