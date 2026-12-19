@@ -122,7 +122,7 @@ def test_negative_content_length(panel):
 def test_pages_render_in_english(panel):
     c, _ = logged_in(panel)
     for p in ("/", "/?f=online", "/?f=server", "/sites", "/s/nas", "/c/phone", "/new", "/log", "/log?cat=security",
-              "/server", "/settings", "/locations", "/l/home"):
+              "/server", "/settings", "/locations", "/l/home", "/users", "/apps"):
         st, _, t, _ = c.req("GET", p)
         assert st == 200 and "<footer>" in t and "Traceback" not in t, p
         visible = re.sub(r"<[^>]+>", " ", t).replace("Українська", "")   # language names stay native
@@ -357,3 +357,40 @@ def test_users_section(panel):
     # deleting needs a fresh code
     c.req("POST", "/users/bob", {"csrf": tok, "act": "delete", "code": "000000"})
     assert "bob" in panel.hub.state()["sso"]["users"]
+
+
+def test_apps_oidc(panel):
+    """Applications outside the VPN (OIDC): turning on needs a code; add a Cloudflare Access client and an app
+    with a secret; the secret is shown once; a new secret and deleting need a code."""
+    c, tok = logged_in(panel)
+    panel.hub.run("site", "add", "auth", "http://127.0.0.1:9091")
+    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "role": "admin", "password": "correct horse battery"})
+    st, _, t, _ = c.req("GET", "/apps")
+    assert st == 200 and 'value="oidc_on"' in t
+    c.req("POST", "/apps", {"csrf": tok, "act": "oidc_on", "code": "000000"})
+    assert not panel.hub.state()["sso"].get("oidc", {}).get("enabled")
+    c.req("POST", "/apps", {"csrf": tok, "act": "oidc_on", "code": panel.code()})
+    assert panel.hub.state()["sso"]["oidc"]["enabled"]
+    st, _, t, _ = c.req("GET", "/apps")
+    assert "https://auth.example.org/jwks.json" in t and 'name="kind"' in t
+    c.req("POST", "/apps", {"csrf": tok, "act": "add", "id": "cf", "kind": "cloudflare", "team": "myteam"})
+    st, _, t, _ = c.req("GET", "/apps/cf")
+    assert st == 200 and "Client secret" in t and "https://auth.example.org/api/oidc/token" in t
+    assert panel.hub.state()["sso"]["oidc"]["clients"]["cf"]["redirects"] == ["https://myteam.cloudflareaccess.com/cdn-cgi/access/callback"]
+    c.req("POST", "/apps", {"csrf": tok, "act": "add", "id": "grafana", "kind": "secret", "allow": ["group:admin", "x y"],
+                            "redirects": "https://grafana.example.net/cb\nhttps://grafana.example.net/cb2"})
+    g = panel.hub.state()["sso"]["oidc"]["clients"]["grafana"]
+    assert g["redirects"] == ["https://grafana.example.net/cb", "https://grafana.example.net/cb2"] and g["allow"] == ["group:admin"]
+    c.req("POST", "/apps/grafana", {"csrf": tok, "act": "save", "name": "Grafana", "redirects": "https://grafana.example.net/cb",
+                                    "auth_method": "client_secret_post"})
+    g = panel.hub.state()["sso"]["oidc"]["clients"]["grafana"]
+    assert g["name"] == "Grafana" and g["allow"] == [] and g["auth_method"] == "client_secret_post"
+    old = g["hash"]
+    c.req("POST", "/apps/grafana", {"csrf": tok, "act": "secret", "code": "000000"})
+    assert panel.hub.state()["sso"]["oidc"]["clients"]["grafana"]["hash"] == old
+    c.req("POST", "/apps/grafana", {"csrf": tok, "act": "secret", "code": panel.code()})
+    assert panel.hub.state()["sso"]["oidc"]["clients"]["grafana"]["hash"] != old
+    st, _, t, _ = c.req("GET", "/apps")
+    assert "Grafana" in t and "Cloudflare Access" in t
+    c.req("POST", "/apps/grafana", {"csrf": tok, "act": "delete", "code": panel.code()})
+    assert "grafana" not in panel.hub.state()["sso"]["oidc"]["clients"]

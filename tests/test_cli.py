@@ -1,6 +1,8 @@
 """wgctl command line: setup, keys, sites, locations, TCP services; both languages."""
 import json
+import os
 import re
+import subprocess
 
 import pytest
 
@@ -503,3 +505,111 @@ def test_sso_users_allow_and_portal(hub_en):
     assert not (hub_en.root / "var/lib/wgctl/portal/u/oleksandr.html").exists()
     subprocess.run([sys.executable, "-I", str(WGCTL), "sso", "portal", "off"], env=env, check=True, capture_output=True)
     assert "\nexample.org {" not in hub_en.read("/etc/caddy/wgctl.caddy")
+
+
+def test_sso_users_file_readable_when_it_appears(hub_en):
+    """Authelia reloads users.yml the moment the new file appears in its directory and ignores later attribute
+    changes: the file must already carry Authelia's group then, or new users and passwords wait for a restart."""
+    import ctypes
+    import grp
+    import struct
+    import threading
+    other = [g for g in os.getgroups() if g != os.getegid()] if os.geteuid() else [1]
+    if not other:
+        pytest.skip("needs a second group to tell the file's group apart")
+    gid = other[0]
+    cfg = hub_en.root / "etc/wgctl/config.toml"
+    cfg.write_text(cfg.read_text() + f'\n[sso]\ngroup = "{grp.getgrgid(gid).gr_name}"\n')
+    hub_en.run("sso", "user", "add", "anna")                   # creates the file, wgctl manages the users
+    d = hub_en.root / "etc/authelia"
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init()
+    assert fd >= 0
+    IN_MOVED_TO, IN_CREATE = 0x80, 0x100
+    assert libc.inotify_add_watch(fd, str(d).encode(), IN_MOVED_TO | IN_CREATE) >= 0
+    seen = []
+
+    def watch():
+        buf = os.read(fd, 4096)
+        i = 0
+        while i < len(buf):
+            _, mask, _, ln = struct.unpack_from("iIII", buf, i)
+            name = buf[i + 16:i + 16 + ln].rstrip(b"\0").decode()
+            if name == "users.yml":
+                seen.append(os.stat(d / name).st_gid)     # what Authelia sees when it reloads
+                return
+            i += 16 + ln
+        watch()
+
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    hub_en.run("sso", "user", "add", "bob", "--password-stdin", input="correct horse battery\n")
+    t.join(10)
+    os.close(fd)
+    assert seen == [gid]
+    assert "bob:" in (d / "users.yml").read_text()
+
+
+def test_sso_oidc_clients(hub_en):
+    """OIDC: clients for apps outside the VPN, written to Authelia's second configuration file with
+    hashed secrets, per-client policies (admins two_factor, allow lists), Cloudflare Access preset."""
+    import re
+    hub_en.run("site", "add", "auth", "http://127.0.0.1:9091")
+    hub_en.run("sso", "user", "add", "anna", "--role", "admin")
+    hub_en.run("sso", "user", "add", "bob", "--groups", "ops")
+    assert hub_en.run("sso", "oidc", "client", "add", "x", "--redirect", "https://x.example.net/cb", ok=False).returncode != 0
+    hub_en.run("sso", "oidc", "on")
+    st = hub_en.state()["sso"]["oidc"]
+    assert st["enabled"] and "BEGIN PRIVATE KEY" in st["key"] and len(st["hmac"]) >= 64
+    dropin = hub_en.read("/etc/systemd/system/authelia.service.d/wgctl-oidc.conf")
+    assert "ExecStart=\n" in dropin and "--config /etc/authelia/configuration.yml --config /etc/authelia/oidc.yml" in dropin.replace(str(hub_en.root), "")
+    assert hub_en.read("/etc/authelia/oidc.yml").strip().endswith("{}")      # no clients yet: nothing for Authelia
+    out = hub_en.run("sso", "oidc", "client", "add", "grafana", "--redirect", "https://grafana.example.net/cb",
+                     "--allow", "bob,group:ops").stdout
+    secret = re.search(r"Client secret: (\S+)", out).group(1)
+    assert "https://auth.example.org/api/oidc/token" in out
+    hub_en.run("sso", "oidc", "client", "add", "cf", "--cloudflare", "myteam.cloudflareaccess.com", "--auth-method", "client_secret_post")
+    hub_en.run("sso", "oidc", "client", "add", "spa", "--public", "--redirect", "http://localhost:5173/cb")
+    for bad in (["--redirect", "http://evil.example.net/cb"], ["--redirect", "https://a.example.net/#x"], ["--redirect", "javascript:alert(1)"]):
+        assert hub_en.run("sso", "oidc", "client", "add", "bad", *bad, ok=False).returncode != 0
+    y = hub_en.read("/etc/authelia/oidc.yml")
+    assert secret not in y and y.count("$pbkdf2-sha512$310000$") == 2
+    assert '- "https://myteam.cloudflareaccess.com/cdn-cgi/access/callback"' in y
+    assert 'token_endpoint_auth_method: "client_secret_post"' in y and 'token_endpoint_auth_method: "none"' in y
+    assert '- ["group:admin", "user:bob"]' in y and 'default_policy: "deny"' in y        # allow list: others refused
+    assert 'subject: "group:admin"' in y and 'claims_policy: "wgctl"' in y
+    # changing the secret, the allow list; removing a user narrows, never widens
+    out = hub_en.run("sso", "oidc", "client", "set", "grafana", "--new-secret").stdout
+    assert re.search(r"secret.*: (\S+)", out).group(1) != secret
+    hub_en.run("sso", "oidc", "client", "set", "grafana", "--allow", "bob")
+    hub_en.run("sso", "user", "rm", "bob")
+    assert hub_en.state()["sso"]["oidc"]["clients"]["grafana"]["allow"] == ["group:admin"]
+    j = json.loads(hub_en.run("sso", "oidc", "--json").stdout)
+    assert j["enabled"] and [c["id"] for c in j["clients"]] == ["cf", "grafana", "spa"] and j["portal_site"] == "auth"
+    assert j["endpoints"]["jwks"] == "https://auth.example.org/jwks.json" and not j["portal_public"]
+    assert "secret" not in json.dumps(j).replace("client_secret_", "")
+    # Authelia itself accepts the file (when its binary is available)
+    authelia = os.environ.get("WGCTL_TEST_AUTHELIA")
+    if authelia:
+        d = hub_en.root / "authelia-check"
+        d.mkdir()
+        for n in ("session", "storage", "jwt"):
+            (d / n).write_text(os.urandom(32).hex())
+        (d / "users.yml").write_text(hub_en.read("/etc/authelia/users.yml"))
+        (d / "c.yml").write_text(f"""server: {{address: 'tcp://127.0.0.1:1/'}}
+authentication_backend: {{file: {{path: '{d}/users.yml'}}}}
+access_control: {{default_policy: deny, rules: [{{domain: ['example.org', '*.example.org'], policy: one_factor}}]}}
+session: {{cookies: [{{domain: 'example.org', authelia_url: 'https://auth.example.org'}}]}}
+storage: {{local: {{path: '{d}/db.sqlite3'}}}}
+notifier: {{filesystem: {{filename: '{d}/n.txt'}}}}
+""")
+        env = dict(os.environ, AUTHELIA_SESSION_SECRET_FILE=str(d / "session"),
+                   AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=str(d / "storage"),
+                   AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=str(d / "jwt"))
+        r = subprocess.run([authelia, "validate-config", "--config", str(d / "c.yml"), "--config",
+                            str(hub_en.root / "etc/authelia/oidc.yml")], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+    hub_en.run("sso", "oidc", "client", "rm", "spa")
+    hub_en.run("sso", "oidc", "off")
+    assert not (hub_en.root / "etc/systemd/system/authelia.service.d/wgctl-oidc.conf").exists()
+    assert "grafana" in hub_en.state()["sso"]["oidc"]["clients"]

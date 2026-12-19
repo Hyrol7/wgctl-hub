@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.6.2"
+VERSION = "1.7.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -117,6 +117,9 @@ SSO_USERS = P(cfg("sso", "users_file", "/etc/authelia/users.yml"))
 SSO_CONFIG = P(cfg("sso", "config_file", "/etc/authelia/configuration.yml"))
 SSO_STORAGE_KEY = P(cfg("sso", "storage_key_file", "/etc/authelia/secrets/storage"))
 SSO_BIN = os.environ.get("WGCTL_AUTHELIA_BIN", "authelia")
+SSO_GROUP = cfg("sso", "group", "authelia")          # Authelia runs as this group and reads the users file
+SSO_OIDC = P(cfg("sso", "oidc_file", "/etc/authelia/oidc.yml"))    # identity_providers.oidc, written by wgctl
+SSO_OIDC_DROPIN = P("/etc/systemd/system/authelia.service.d/wgctl-oidc.conf")
 PORTAL_DIR = P("/var/lib/wgctl/portal")
 TEST_TLS = os.environ.get("WGCTL_TEST_TLS")          # e.g. "internal" in tests
 
@@ -340,12 +343,16 @@ def run(cmd, inp=None, check=True, env=None):
     return r
 
 
-def write_file(path, text, mode=0o600):
+def write_file(path, text, mode=0o600, gid=None):
+    """Atomic: a temporary file with its final mode (and group) replaces the old one, so a program that watches
+    the file never reads it half-written or with the wrong owner."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     with open(fd, "w") as f:
         f.write(text)
+    if gid is not None:
+        os.chown(tmp, -1, gid)
     os.chmod(tmp, mode)
     os.replace(tmp, path)
 
@@ -2005,18 +2012,25 @@ def render_sso_users(st):
 
 
 def write_sso_users(st):
-    """Authelia watches the file and picks it up without a restart, so sessions survive."""
+    """Authelia watches the directory and reloads the file the moment it appears, so sessions survive.
+    The new file must already be readable by Authelia's group at that moment: a file that becomes readable
+    only after a later chown is never reloaded (Authelia ignores attribute changes) and new users or
+    passwords would wait for a restart. Authelia also skips a reload within 0.5 s of the previous one."""
     if not (st.get("sso") or {}).get("managed"):
         return
     new = render_sso_users(st)
-    if os.path.exists(SSO_USERS) and open(SSO_USERS).read() == new:
-        return
-    write_file(SSO_USERS, new, 0o640)
+    if os.path.exists(SSO_USERS):
+        if open(SSO_USERS).read() == new:
+            return
+        age = time.time() - os.stat(SSO_USERS).st_mtime
+        if 0 <= age < 0.6:
+            time.sleep(0.6 - age)
     try:
         import grp
-        os.chown(SSO_USERS, 0, grp.getgrnam("authelia").gr_gid)
-    except (KeyError, PermissionError, ImportError):
-        pass
+        gid = grp.getgrnam(SSO_GROUP).gr_gid
+    except (KeyError, ImportError):
+        gid = None
+    write_file(SSO_USERS, new, 0o640, gid)
 
 
 def parse_users_yml(text):
@@ -2166,6 +2180,13 @@ def cmd_sso_user_rm(a):
         for c in st["clients"].values():
             if c.get("owner") == a.name:
                 c.pop("owner")
+        oc = [c for c in oidc_clients(st).values() if a.name in (c.get("allow") or [])]
+        for c in oc:
+            c["allow"].remove(a.name)
+            if not c["allow"]:
+                c["allow"] = ["group:admin"]          # never widen a closed client to everyone
+        if oc:
+            oidc_apply(st)
         save(st)
         apply(st, wg=False)
     authelia_reset_2fa(a.name, quiet=True)
@@ -2178,14 +2199,10 @@ def authelia_reset_2fa(name, quiet=False):
     so the database files keep their owner). At the next sign-in the user registers a second factor again."""
     if DRY or not (shutil.which(SSO_BIN) or os.path.exists(SSO_BIN)):
         return []
-    # the whole configuration is validated, so every secret it needs comes the way the service gets it
-    sec = os.path.dirname(SSO_STORAGE_KEY)
-    env = dict(os.environ, AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=SSO_STORAGE_KEY,
-               AUTHELIA_SESSION_SECRET_FILE=f"{sec}/session",
-               AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=f"{sec}/jwt")
+    env = authelia_env()
     out, bad = [], []
     for cmd in (["totp", "delete", name], ["webauthn", "delete", name, "--all"]):
-        r = run(["runuser", "-u", "authelia", "--", SSO_BIN, "storage", "user", *cmd, "--config", SSO_CONFIG],
+        r = run(["runuser", "-u", "authelia", "--", SSO_BIN, "storage", "user", *cmd, *authelia_configs()],
                 check=False, env=env)
         msg = (r.stdout or r.stderr).strip()
         out.append(msg)
@@ -2361,6 +2378,405 @@ def cmd_sso_portal(a):
            "security", level="warning", icon="🏠")
     if on:
         print(T("Головна https://{0} увімкнена. У налаштуваннях Authelia задайте session.cookies[].default_redirection_url: https://{1}", DOMAIN, DOMAIN))
+
+
+# ---- OIDC: Authelia as the sign-in for projects outside the VPS (Cloudflare Access, own apps) ----------
+# wgctl writes the whole identity_providers.oidc section to its own file, which Authelia loads after
+# configuration.yml (a systemd drop-in adds the second --config). Authelia reads it only at start, so every
+# change validates the configuration and restarts Authelia: sessions are kept in memory, everyone signs in again.
+OIDC_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+OIDC_CLAIMS = ["groups", "email", "email_verified", "preferred_username", "name"]
+OIDC_SCOPES = ["openid", "profile", "email", "groups"]
+OIDC_AUTH_METHODS = ("client_secret_basic", "client_secret_post")
+
+
+def oidc_state(st):
+    return st.setdefault("sso", {}).setdefault("oidc", {})
+
+
+def oidc_on(st):
+    return bool(((st.get("sso") or {}).get("oidc") or {}).get("enabled"))
+
+
+def oidc_clients(st):
+    return ((st.get("sso") or {}).get("oidc") or {}).get("clients") or {}
+
+
+def sso_portal_site(st):
+    """The site that serves the Authelia portal (its backend is the portal address), or None."""
+    return next((n for n, s in sorted(st["sites"].items())
+                 if s["backend"].split("://", 1)[-1] == sso_backend(st)), None)
+
+
+def oidc_issuer(st):
+    n = sso_portal_site(st)
+    return f"https://{n}.{DOMAIN}" if n else ""
+
+
+def norm_redirect(v):
+    """https redirect address of an app (http only for localhost, for development); no fragment."""
+    from urllib.parse import urlsplit
+    v = v.strip()
+    try:
+        u = urlsplit(v)
+        host = (u.hostname or "").lower()
+        u.port
+    except ValueError:
+        die(T("Адреса повернення {0}: не схожа на URL", v))
+    local = host in ("localhost", "127.0.0.1", "::1")
+    if not host or u.fragment or u.username or u.password or not (u.scheme == "https" or (u.scheme == "http" and local)):
+        die(T("Адреса повернення {0}: https://ім'я/шлях (http лише для localhost), без # і без логіна", v))
+    if any(c in v for c in " \"'<>\\{}|^`"):
+        die(T("Адреса повернення {0}: недопустимі символи", v))
+    return v
+
+
+def parse_redirects(v):
+    out = []
+    for x in re.split(r"[,\s]+", v or ""):
+        if x:
+            out.append(norm_redirect(x))
+    if not out:
+        die(T("Потрібна хоча б одна адреса повернення (--redirect)"))
+    return list(dict.fromkeys(out))
+
+
+def cloudflare_redirect(team):
+    team = (team or "").strip().lower()
+    if team.endswith(".cloudflareaccess.com"):
+        team = team[:-len(".cloudflareaccess.com")]
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", team):
+        die(T("Назва команди Cloudflare Zero Trust: як у адресі ІМ'Я.cloudflareaccess.com"))
+    return f"https://{team}.cloudflareaccess.com/cdn-cgi/access/callback"
+
+
+def oidc_policy(c):
+    """Same rule as the sites: admins always with a second factor, everyone else with a password;
+    with an allow list only those users and groups get in, the rest are refused."""
+    subj = [f"user:{x}" if not x.startswith("group:") else x for x in c.get("allow") or []]
+    if not subj:
+        return {"default_policy": "one_factor", "rules": [{"policy": "two_factor", "subject": "group:admin"}]}
+    return {"default_policy": "deny",
+            "rules": [{"policy": "two_factor", "subject": [["group:admin", s] for s in subj]},
+                      {"policy": "one_factor", "subject": subj}]}
+
+
+def yaml_val(v, ind):
+    """A small YAML writer for the generated file: JSON scalars, nested maps and lists."""
+    pad = " " * ind
+    if isinstance(v, dict):
+        out = []
+        for k, x in v.items():
+            if isinstance(x, (dict, list)) and x:
+                out.append(f"{pad}{k}:\n{yaml_val(x, ind + 2)}")
+            else:
+                out.append(f"{pad}{k}: {yq(x) if not isinstance(x, (dict, list)) else ('{}' if isinstance(x, dict) else '[]')}")
+        return "\n".join(out)
+    if isinstance(v, list):
+        out = []
+        for x in v:
+            if isinstance(x, dict):
+                body = yaml_val(x, ind + 2).split("\n")
+                out.append(f"{pad}- {body[0].lstrip()}" + ("\n" + "\n".join(body[1:]) if len(body) > 1 else ""))
+            elif isinstance(x, list):
+                out.append(f"{pad}- [{', '.join(yq(y) for y in x)}]")
+            else:
+                out.append(f"{pad}- {yq(x)}")
+        return "\n".join(out)
+    return pad + yq(v)
+
+
+def render_oidc(st):
+    o = oidc_state(st)
+    clients, policies = [], {}
+    for cid in sorted(oidc_clients(st)):
+        c = oidc_clients(st)[cid]
+        pol = f"wgctl_{cid.replace('-', '_')}"
+        policies[pol] = oidc_policy(c)
+        x = {"client_id": cid, "client_name": c.get("name") or cid, "public": bool(c.get("public"))}
+        if not c.get("public"):
+            x["client_secret"] = c["hash"]
+        x.update({"authorization_policy": pol, "claims_policy": "wgctl", "consent_mode": "implicit",
+                  "require_pkce": True, "pkce_challenge_method": "S256",
+                  "redirect_uris": c["redirects"], "scopes": OIDC_SCOPES,
+                  "response_types": ["code"], "grant_types": ["authorization_code"],
+                  "access_token_signed_response_alg": "none", "userinfo_signed_response_alg": "none",
+                  "token_endpoint_auth_method": "none" if c.get("public") else c.get("auth_method") or OIDC_AUTH_METHODS[0]})
+        clients.append(x)
+    head = T("# Згенеровано wgctl (sudo wgctl sso oidc ...). Не редагуйте вручну: зміни зітруться.") + "\n"
+    if not clients:
+        return head + "{}\n"
+    doc = {"identity_providers": {"oidc": {
+        "hmac_secret": o["hmac"],
+        "jwks": [{"key_id": "wgctl", "algorithm": "RS256", "use": "sig", "key": o["key"]}],
+        "claims_policies": {"wgctl": {"id_token": OIDC_CLAIMS}},
+        "authorization_policies": policies,
+        "clients": clients}}}
+    return head + yaml_val(doc, 0) + "\n"
+
+
+def oidc_dropin():
+    """systemd drop-in: Authelia loads wgctl's OIDC file after its own configuration."""
+    exe = shutil.which(SSO_BIN) or "/usr/bin/authelia"
+    return ("# wgctl: OIDC clients from " + SSO_OIDC + "\n[Service]\nExecStart=\n"
+            f"ExecStart={exe} --config {SSO_CONFIG} --config {SSO_OIDC}\n")
+
+
+def authelia_env():
+    """Secrets the way the service gets them (the whole configuration is validated by every command)."""
+    sec = os.path.dirname(SSO_STORAGE_KEY)
+    return dict(os.environ, AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=SSO_STORAGE_KEY,
+                AUTHELIA_SESSION_SECRET_FILE=f"{sec}/session",
+                AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=f"{sec}/jwt")
+
+
+def authelia_configs():
+    return ["--config", SSO_CONFIG] + (["--config", SSO_OIDC] if os.path.exists(SSO_OIDC_DROPIN) else [])
+
+
+def authelia_live():
+    return not DRY and bool(shutil.which(SSO_BIN) or os.path.exists(SSO_BIN))
+
+
+def oidc_apply(st, dropin=None):
+    """Writes the OIDC file (and the drop-in), checks the whole configuration with Authelia and restarts it.
+    A configuration Authelia refuses is rolled back before anything is saved, so the running Authelia
+    and the state stay as they were."""
+    new = render_oidc(st) if oidc_on(st) else None
+    want_dropin = oidc_on(st) if dropin is None else dropin
+    old = open(SSO_OIDC).read() if os.path.exists(SSO_OIDC) else None
+    had_dropin = os.path.exists(SSO_OIDC_DROPIN)
+    if new == old and want_dropin == had_dropin:
+        return False
+    try:
+        import grp
+        gid = grp.getgrnam(SSO_GROUP).gr_gid
+    except (KeyError, ImportError):
+        gid = None
+    if new is not None:
+        write_file(SSO_OIDC, new, 0o640, gid)
+    if want_dropin:
+        write_file(SSO_OIDC_DROPIN, oidc_dropin(), 0o644)
+    elif had_dropin:
+        os.remove(SSO_OIDC_DROPIN)
+
+    def rollback():
+        if old is None:
+            if os.path.exists(SSO_OIDC):
+                os.remove(SSO_OIDC)
+        else:
+            write_file(SSO_OIDC, old, 0o640, gid)
+        if had_dropin and not os.path.exists(SSO_OIDC_DROPIN):
+            write_file(SSO_OIDC_DROPIN, oidc_dropin(), 0o644)
+        elif not had_dropin and os.path.exists(SSO_OIDC_DROPIN):
+            os.remove(SSO_OIDC_DROPIN)
+
+    if authelia_live():
+        r = run([SSO_BIN, "validate-config", *authelia_configs()], check=False, env=authelia_env())
+        if r.returncode != 0:
+            rollback()
+            die(T("Authelia не прийняла налаштування OIDC, нічого не змінено: {0}", (r.stderr or r.stdout).strip()[-800:]))
+        run(["systemctl", "daemon-reload"], check=False)
+        r = run(["systemctl", "restart", "authelia"], check=False)
+        if r.returncode != 0:
+            rollback()
+            run(["systemctl", "daemon-reload"], check=False)
+            run(["systemctl", "restart", "authelia"], check=False)
+            die(T("Authelia не запустилася з новими налаштуваннями OIDC, повернуто попередні: {0}", (r.stderr or r.stdout).strip()[-400:]))
+    return True
+
+
+def oidc_secret():
+    import secrets
+    return secrets.token_urlsafe(32)
+
+
+def oidc_client_view(st, cid):
+    c = oidc_clients(st)[cid]
+    return {"id": cid, "name": c.get("name") or cid, "redirects": c["redirects"], "public": bool(c.get("public")),
+            "auth_method": "none" if c.get("public") else c.get("auth_method") or OIDC_AUTH_METHODS[0],
+            "allow": c.get("allow") or [], "created": c.get("created", 0), "cloudflare": bool(c.get("cloudflare"))}
+
+
+def oidc_endpoints(st):
+    iss = oidc_issuer(st)
+    return {"issuer": iss, "discovery": f"{iss}/.well-known/openid-configuration",
+            "authorization": f"{iss}/api/oidc/authorization", "token": f"{iss}/api/oidc/token",
+            "userinfo": f"{iss}/api/oidc/userinfo", "jwks": f"{iss}/jwks.json"} if iss else {}
+
+
+def cmd_sso_oidc(a):
+    st = load()
+    o = (st.get("sso") or {}).get("oidc") or {}
+    portal = sso_portal_site(st)
+    info = {"enabled": oidc_on(st), "clients": [oidc_client_view(st, c) for c in sorted(oidc_clients(st))],
+            "endpoints": oidc_endpoints(st), "portal_site": portal or "",
+            "portal_public": bool(portal and st["sites"][portal].get("public")),
+            "managed": bool((st.get("sso") or {}).get("managed")), "since": o.get("since", 0)}
+    if a.json:
+        print(json.dumps(info, ensure_ascii=False))
+        return
+    print(T("OIDC: {0}", T("увімкнено") if info["enabled"] else T("вимкнено (wgctl sso oidc on)")))
+    for k, v in info["endpoints"].items():
+        print(f"  {k:<14}{v}")
+    if portal and not info["portal_public"]:
+        print(T("Увага: сайт порталу {0} не публічний, застосунки поза VPN до нього не дістануться: wgctl site set {0} --public on", portal))
+    print(T("Клієнти: {0}", ", ".join(c["id"] for c in info["clients"]) or "-"))
+
+
+def cmd_sso_oidc_state(a):
+    on = onoff(a.state)
+    with Lock():
+        st = load()
+        if on:
+            if not (st.get("sso") or {}).get("managed"):
+                die(T("Спершу перенесіть користувачів у wgctl: sudo wgctl sso user import"))
+            if not sso_portal_site(st):
+                die(T("Немає сайту порталу SSO (сайт із бекендом {0}): OIDC працює через нього", sso_backend(st)))
+            o = oidc_state(st)
+            if not o.get("key"):
+                with tempfile.TemporaryDirectory() as d:
+                    run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", f"{d}/k.pem"])
+                    o["key"] = open(f"{d}/k.pem").read()
+                import secrets
+                o["hmac"] = secrets.token_hex(48)
+            o["enabled"] = True
+            o.setdefault("clients", {})
+            o["since"] = o.get("since") or now()
+        elif not oidc_on(st):
+            print(T("OIDC вже вимкнено"))
+            return
+        else:
+            oidc_state(st)["enabled"] = False
+        oidc_apply(st)
+        save(st)
+    log(T("EVENT:security OIDC {0}", "on" if on else "off"))
+    if on:
+        print(T("OIDC увімкнено. Видавець: {0}. Додайте застосунок: wgctl sso oidc client add ІМ'Я --redirect https://...", oidc_issuer(st)))
+        if not oidc_clients(st):
+            print(T("Authelia підхопить OIDC з першим клієнтом."))
+    else:
+        print(T("OIDC вимкнено: застосунки більше не можуть входити через {0}. Клієнти збережено.", oidc_issuer(st)))
+
+
+def get_oidc_client(st, cid):
+    c = oidc_clients(st).get(cid)
+    if not c:
+        die(T("Клієнта OIDC {0} немає", cid))
+    return c
+
+
+def oidc_ready(st):
+    if not oidc_on(st):
+        die(T("OIDC вимкнено: sudo wgctl sso oidc on"))
+
+
+def cmd_oidc_client_add(a):
+    if not OIDC_ID_RE.match(a.id):
+        die(T("ID клієнта: малі латинські літери, цифри, _ і -, до 32 символів"))
+    with Lock():
+        st = load()
+        oidc_ready(st)
+        if a.id in oidc_clients(st):
+            die(T("Клієнт {0} вже є", a.id))
+        redirects = ([cloudflare_redirect(a.cloudflare)] if a.cloudflare else []) + \
+            (parse_redirects(",".join(a.redirect)) if a.redirect else [])
+        if not redirects:
+            die(T("Потрібна адреса повернення (--redirect) або --cloudflare КОМАНДА"))
+        if a.public and a.cloudflare:
+            die(T("Cloudflare Access — конфіденційний клієнт, із секретом: без --public"))
+        secret = None if a.public else oidc_secret()
+        c = {"name": clean_note(a.title or a.id), "redirects": list(dict.fromkeys(redirects)), "public": bool(a.public),
+             "allow": parse_allow(st, a.allow), "created": now()}
+        if a.cloudflare:
+            c["cloudflare"] = True
+        if secret:
+            c["hash"] = hash_password(secret)
+            c["auth_method"] = a.auth_method or OIDC_AUTH_METHODS[0]
+        oidc_state(st)["clients"][a.id] = c
+        oidc_apply(st)
+        save(st)
+    log(T("EVENT:security Додано клієнта OIDC {0}", a.id))
+    print_client_setup(st, a.id, secret)
+
+
+def print_client_setup(st, cid, secret):
+    e = oidc_endpoints(st)
+    print(T("Клієнт {0} готовий.", cid))
+    print(f"  Client ID:     {cid}")
+    if secret:
+        print(T("  Client secret: {0}   (показується один раз)", secret))
+    for k in ("discovery", "authorization", "token", "userinfo", "jwks"):
+        print(f"  {k:<15}{e.get(k, '')}")
+    print(T("  Scopes: {0}. PKCE (S256) обов'язковий.", " ".join(OIDC_SCOPES)))
+
+
+def cmd_oidc_client_set(a):
+    with Lock():
+        st = load()
+        oidc_ready(st)
+        c = get_oidc_client(st, a.id)
+        msgs, secret = [], None
+        if a.title is not None:
+            c["name"] = clean_note(a.title) or a.id
+            msgs.append(T("назва"))
+        if a.redirect:
+            c["redirects"] = parse_redirects(",".join(a.redirect))
+            msgs.append(T("адреси повернення"))
+        if a.cloudflare:
+            r = cloudflare_redirect(a.cloudflare)
+            c["redirects"] = [x for x in c["redirects"] if not x.endswith(".cloudflareaccess.com/cdn-cgi/access/callback")] + [r]
+            c["cloudflare"] = True
+            msgs.append("Cloudflare")
+        if a.allow is not None:
+            c["allow"] = parse_allow(st, a.allow)
+            msgs.append(T("хто може входити: {0}", ", ".join(c["allow"]) or T("усі")))
+        if a.auth_method:
+            if c.get("public"):
+                die(T("Публічний клієнт не має секрету"))
+            c["auth_method"] = a.auth_method
+            msgs.append(a.auth_method)
+        if a.new_secret:
+            if c.get("public"):
+                die(T("Публічний клієнт не має секрету"))
+            secret = oidc_secret()
+            c["hash"] = hash_password(secret)
+            msgs.append(T("новий секрет"))
+        if not msgs:
+            die(T("Нічого не змінено. Див. wgctl sso oidc client set -h"))
+        oidc_apply(st)
+        save(st)
+    log(T("EVENT:security Змінено клієнта OIDC {0}: {1}", a.id, "; ".join(msgs)))
+    print(f"{a.id}: " + "; ".join(msgs))
+    if secret:
+        print(T("Новий client secret (показується один раз): {0}", secret))
+
+
+def cmd_oidc_client_rm(a):
+    with Lock():
+        st = load()
+        get_oidc_client(st, a.id)
+        del oidc_state(st)["clients"][a.id]
+        oidc_apply(st)
+        save(st)
+    log(T("EVENT:security Видалено клієнта OIDC {0}", a.id))
+    print(T("Клієнта OIDC {0} видалено", a.id))
+
+
+def cmd_oidc_client_list(a):
+    st = load()
+    out = [oidc_client_view(st, c) for c in sorted(oidc_clients(st))]
+    if a.json:
+        print(json.dumps(out, ensure_ascii=False))
+        return
+    if not out:
+        print(T("Клієнтів OIDC немає. Додати: wgctl sso oidc client add ІМ'Я --redirect https://..."))
+        return
+    rows = [(T("КЛІЄНТ"), T("НАЗВА"), T("ТИП"), T("ХТО"), T("АДРЕСИ ПОВЕРНЕННЯ"))]
+    for c in out:
+        rows.append((c["id"], c["name"], T("публічний") if c["public"] else c["auth_method"],
+                     ", ".join(c["allow"]) or T("усі"), " ".join(c["redirects"])))
+    table(rows)
 
 
 def cmd_site_rm(a):
@@ -5148,7 +5564,7 @@ def panel_allowed(a):
         return True
     if a.cmd == "sso":                       # users and the home page; the portal address stays SSH-only
         return getattr(a, "backend", None) is None and (
-            a.sso_cmd in (None, "portal") or getattr(a, "ucmd", None) in PANEL_SSO_USER)
+            a.sso_cmd in (None, "portal", "oidc") or getattr(a, "ucmd", None) in PANEL_SSO_USER)
     sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "notify": "ncmd", "backup": "bcmd"}.get(a.cmd)
     return bool(sub) and getattr(a, sub, None) in PANEL_SUBCMDS.get(a.cmd, ())
 
@@ -5290,6 +5706,36 @@ def main():
     q = us.add_parser("reset-2fa", help=T("скинути TOTP і ключі доступу: користувач додасть їх знову"))
     q.add_argument("name")
     q.set_defaults(uf=cmd_sso_user_reset)
+    q = ssp.add_parser("oidc", help=T("вхід через Authelia (OpenID Connect) для застосунків поза VPN: Cloudflare Access, власні проєкти"))
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(uf=cmd_sso_oidc)
+    osp = q.add_subparsers(dest="ocmd")
+    for st_ in ("on", "off"):
+        q = osp.add_parser(st_, help=T("увімкнути (ключі підпису створюються самі)") if st_ == "on" else T("вимкнути, клієнти зберігаються"))
+        q.set_defaults(uf=cmd_sso_oidc_state, state=st_)
+    oc = osp.add_parser("client", help=T("застосунки, що входять через Authelia")).add_subparsers(dest="occmd", required=True)
+    q = oc.add_parser("list", help=T("список"))
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(uf=cmd_oidc_client_list)
+    for verb in ("add", "set"):
+        q = oc.add_parser(verb, help=T("додати; секрет покажеться один раз") if verb == "add" else T("змінити"))
+        q.add_argument("id")
+        q.add_argument("--name", dest="title", help=T("назва для показу"))
+        q.add_argument("--redirect", action="append", metavar="URL",
+                       help=T("адреса повернення застосунку (https://...); кілька через кому або кількома прапорцями"))
+        q.add_argument("--cloudflare", metavar=T("КОМАНДА"),
+                       help=T("Cloudflare Access: назва команди Zero Trust (КОМАНДА.cloudflareaccess.com)"))
+        q.add_argument("--allow", metavar=T("ХТО"), help=T("кому можна: user1,group:назва; none — усім користувачам SSO"))
+        q.add_argument("--auth-method", choices=OIDC_AUTH_METHODS, help=T("як застосунок передає секрет, типово client_secret_basic"))
+        if verb == "add":
+            q.add_argument("--public", action="store_true", help=T("публічний клієнт без секрету (SPA, мобільний застосунок), лише PKCE"))
+            q.set_defaults(uf=cmd_oidc_client_add)
+        else:
+            q.add_argument("--new-secret", action="store_true", help=T("видати новий секрет (старий перестане діяти)"))
+            q.set_defaults(uf=cmd_oidc_client_set)
+    q = oc.add_parser("rm", help=T("видалити"))
+    q.add_argument("id")
+    q.set_defaults(uf=cmd_oidc_client_rm)
 
     p = sp.add_parser("panel", help=T("увімкнути/вимкнути вебпанель у Caddy"))
     p.add_argument("state", choices=("on", "off"))
