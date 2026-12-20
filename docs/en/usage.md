@@ -103,6 +103,18 @@ sudo wgctl cloudflare --aop off
 
 The Cloudflare token needs one more permission for this: **Zone → SSL and Certificates → Edit**. If a public site stops answering through Cloudflare after `--aop on`, wgctl puts Caddy back the way it was.
 
+## Access page in the panel
+
+**Access** in the panel menu shows who may reach what on one page, in three tabs:
+
+- **Keys and locations**: a matrix of keys and locations against sites and TCP services. Click a cell to give or take a right. Grey cells with a lock are given automatically (a public site is open to everyone, every admin key reaches an SSH service with "SSH for admins"); hover for the reason. A key with "all sites" shows grey cells too: a click closes just that site (an exception), a second click opens it again. The switch "Show automatic rights" hides the automatic cells; the search filters keys, or sites when no key matches.
+- **Users and roles**: SSO users, SSO groups and "everyone who signed in" against SSO sites. Each cell takes a role from the roles the site accepts, or "as in the profile", and the site's own groups (tick a group to give it). A user without a grant of their own sees where they still get in through a group or "everyone who signed in". The last column lists the VPN sites the user's keys reach.
+- **Check access**: a user, a device (a key or "from the internet") and a site give "opens / will not open" step by step: the network, the SSO role, and whether the user owns the key.
+
+Changes add up (the changed cells are marked) and **Apply in one batch** sends them to `wgctl access apply`: everything is checked first, then Caddy reloads once; one wrong value and nothing changes. Giving the admin role on a site, opening a site to everyone who signed in, or letting a site accept another standard role needs a code from the app, like making a site public. Without JavaScript the matrices are ordinary forms with an **Apply** button.
+
+The key page and the user page show their rights read-only with a link "Access of this key / user"; the site page has the SSO settings (accepted roles, own groups, what everyone who signed in gets) and a "Who has access" summary.
+
 ## Monitoring and security signals
 
 `wgctl-monitor.timer` runs `wgctl monitor` every minute. It records connections and traffic, checks sites and services, and raises events:

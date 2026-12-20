@@ -141,18 +141,21 @@ class Client:
     def __init__(self, panel: Panel, ip="10.77.0.10"):
         self.p, self.cookie, self.ip = panel, "", ip
 
-    def req(self, method, path, data=None, origin=True, headers=None):
+    def req(self, method, path, data=None, origin=True, headers=None, raw=None):
+        """data: a form (urlencoded); raw: a body as is (set Content-Type in headers)."""
         c = http.client.HTTPConnection("127.0.0.1", self.p.port, timeout=60)
         h = {"X-Forwarded-For": self.ip}
         if self.cookie:
             h["Cookie"] = self.cookie
-        h.update(headers or {})
         body = None
         if data is not None:
             body = urllib.parse.urlencode(data, doseq=True)
             h["Content-Type"] = "application/x-www-form-urlencoded"
-            if origin:
-                h["Origin"] = self.p.origin
+        elif raw is not None:
+            body = raw.encode()
+        if body is not None and origin:
+            h["Origin"] = self.p.origin
+        h.update(headers or {})
         c.request(method, path, body, h)
         r = c.getresponse()
         text = r.read().decode("utf-8", "replace")

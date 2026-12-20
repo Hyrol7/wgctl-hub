@@ -49,3 +49,58 @@ q.addEventListener('keydown',function(ev){if(ev.key==='ArrowDown'){ev.preventDef
 else if(ev.key==='ArrowUp'){ev.preventDefault();if(cur>0){cur--;mark()}}
 else if(ev.key==='Enter'&&shown[cur]){ev.preventDefault();location.href=shown[cur].u;}});
 dlg.addEventListener('click',function(ev){if(ev.target===dlg)dlg.close()});})();
+/* 2.0: the Access page. Cells, roles and groups collect changes; "Apply" sends one JSON batch to /access/apply,
+   which runs `wgctl access apply`. Without JS the same matrices are plain forms. */
+(function(){var d=document,pend=d.getElementById('acc-pending');if(!pend)return;
+var $$=function(s,r){return [].slice.call((r||d).querySelectorAll(s))},txt=pend.querySelector('.pending-t'),code=pend.querySelector('input.code');
+var tabs=$$('#acc-tabs [role=tab]'),tb=d.getElementById('acc-tb'),qi=d.getElementById('acc-q'),au=d.getElementById('acc-auto');
+var url=function(tab){var u=new URL(location.href);u.searchParams.set('tab',tab);var q=qi?qi.value.trim():'';
+if(q&&tab!=='check')u.searchParams.set('q',q);else u.searchParams.delete('q');return u.pathname+u.search};
+tabs.forEach(function(a){a.addEventListener('click',function(ev){ev.preventDefault();var p=a.getAttribute('data-p');
+tabs.forEach(function(x){x.setAttribute('aria-selected',x===a?'true':'false');var el=d.getElementById(x.getAttribute('data-p'));if(el)el.hidden=x!==a;});
+if(tb)tb.hidden=p==='p-check';history.replaceState(null,'',url(p.slice(2)));});});
+/* search and "show automatic rights" work live, like the server does without JS */
+var filt=function(){var q=qi?qi.value.trim().toLowerCase():'';$$('table.matrix').forEach(function(t){
+var rows=$$('tbody tr',t),hit=rows.filter(function(r){return !q||r.getAttribute('data-q').indexOf(q)>=0});
+var cols=null;if(q&&!hit.length){cols=$$('thead th[data-n]',t).filter(function(h){return h.getAttribute('data-n').indexOf(q)>=0}).map(function(h){return h.cellIndex});
+if(cols.length)hit=rows;}
+rows.forEach(function(r){r.hidden=hit.indexOf(r)<0});
+var named=[].slice.call(t.tHead.rows[0].cells).map(function(c){return c.hasAttribute('data-n')});
+$$('tr',t).forEach(function(r){[].slice.call(r.cells).forEach(function(c,i){if(named[i])c.hidden=!!(cols&&cols.length&&cols.indexOf(i)<0);});});
+var none=t.closest('form').querySelector('.acc-none');if(none)none.hidden=hit.length>0;});};
+if(tb)tb.addEventListener('submit',function(ev){ev.preventDefault();filt();});
+if(qi)qi.addEventListener('input',function(){filt();history.replaceState(null,'',url((tabs.filter(function(a){return a.getAttribute('aria-selected')==='true'})[0]||{getAttribute:function(){return 'p-keys'}}).getAttribute('data-p').slice(2)));});
+if(au)au.addEventListener('change',function(){$$('table.matrix').forEach(function(t){t.classList.toggle('noauto',!au.checked)});});
+/* changes: what differs from data-was */
+var keyCells=function(){return $$('#m-keys input[name=on]').filter(function(i){return i.checked!==(i.getAttribute('data-was')==='1')})};
+var userCells=function(){return $$('#m-users td.u').filter(function(td){var s=td.querySelector('select');
+if(s.value===s.getAttribute('data-was')){return s.value&&s.value!=='profile'&&$$('input[type=checkbox]',td).some(function(c){return c.checked!==(c.getAttribute('data-was')==='1')});}
+return true;})};
+var draw=function(){$$('#m-keys label.cell').forEach(function(l){var i=l.querySelector('input');l.classList.toggle('changed',i.checked!==(i.getAttribute('data-was')==='1'));l.classList.toggle('on',i.checked)});
+var uc=userCells();$$('#m-users td.u').forEach(function(td){td.setAttribute('data-role',td.querySelector('select').value);td.classList.toggle('changed',uc.indexOf(td)>=0)});
+var n=keyCells().length+uc.length,m=n%10,h=n%100;pend.hidden=!n;
+if(n)txt.textContent=pend.getAttribute(m===1&&h!==11?'data-one':m>=2&&m<=4&&(h<12||h>14)?'data-few':'data-many').replace('{0}',n);
+if(!n){code.hidden=true;code.value='';}};
+d.addEventListener('change',function(ev){if(ev.target.closest('#m-keys,#m-users'))draw();});
+var batch=function(){var b={},put=function(part,name,k,v){var p=b[part]=b[part]||{},o=p[name]=p[name]||{};(o[k]=o[k]||[]).push(v)};
+keyCells().forEach(function(i){var x=i.value.split('|'),on=i.checked;
+if(x[2]==='t')put('services',x[3],on?'add':'rm',x[1]);else put(x[0]==='key'?'keys':'locations',x[1],on?'grant':'deny',x[3]);});
+userCells().forEach(function(td){var s=td.querySelector('select'),x=s.name.slice(2).split('|'),who=x[0],site=x[1],r=s.value;
+var sp=b.sites=b.sites||{},o=sp[site]=sp[site]||{};
+if(!r){if(s.getAttribute('data-was'))(o.revoke=o.revoke||[]).push(who);return;}
+var g={role:r};if(r!=='profile')g.groups=$$('input[type=checkbox]',td).filter(function(c){return c.checked}).map(function(c){return c.value});
+(o.grant=o.grant||{})[who]=g;});
+return b;};
+pend.querySelector('[data-undo]').addEventListener('click',function(){$$('#m-keys input[name=on]').forEach(function(i){i.checked=i.getAttribute('data-was')==='1'});
+$$('#m-users select').forEach(function(s){s.value=s.getAttribute('data-was')});$$('#m-users .chips input').forEach(function(c){c.checked=c.getAttribute('data-was')==='1'});draw();});
+var ap=pend.querySelector('[data-apply]');ap.addEventListener('click',function(){if(ap.disabled)return;ap.disabled=true;ap.classList.add('busy');
+fetch('/access/apply',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({csrf:pend.getAttribute('data-csrf'),batch:batch(),code:code.value.trim()})})
+.then(function(r){return r.json()}).then(function(j){if(j.ok){pend.hidden=true;location.reload();return;}
+txt.textContent=j.error;if(j.need_code){code.hidden=false;code.focus();}ap.disabled=false;ap.classList.remove('busy');})
+.catch(function(){txt.textContent=pend.getAttribute('data-fail');ap.disabled=false;ap.classList.remove('busy');});});
+code.addEventListener('keydown',function(ev){if(ev.key==='Enter'){ev.preventDefault();ap.click();}});
+addEventListener('beforeunload',function(ev){if(!pend.hidden&&!ap.disabled){ev.preventDefault();ev.returnValue='';}});
+/* "check access": a new answer on every choice */
+$$('form[data-auto]').forEach(function(f){f.addEventListener('change',function(){f.requestSubmit?f.requestSubmit():f.submit();});});
+draw();})();
