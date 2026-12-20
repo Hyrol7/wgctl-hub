@@ -1586,7 +1586,7 @@ class H(http.server.BaseHTTPRequestHandler):
         tail = (f'<p class="more"><a class="btn" data-variant="outline" href="{href(cat=cat, n=str(n + 50))}">{T("Показати ще")}</a></p>'
                 if more and n < 300 else "")
         kn = T("ім'я ключа")
-        flt = (f'<form method="get" action="/" class="logf">' + (f'<input type="hidden" name="cat" value="{cat}">' if cat else "")
+        flt = ('<form method="get" action="/" class="logf">' + (f'<input type="hidden" name="cat" value="{cat}">' if cat else "")
                + f'<input class="input" type="search" name="client" placeholder="{kn}" value="{e(client)}" '
                f'aria-label="{kn}"><button class="btn" data-variant="outline">{T("Показати")}</button></form>')
         return self.card(T("Журнал"), sub, f'<div class="filters">{fl}</div>{flt}'
@@ -1740,13 +1740,12 @@ class H(http.server.BaseHTTPRequestHandler):
                 else:
                     self.act(s, ["set", name, "--admin", "on" if a == "admin_on" else "off"], T("Права адміна оновлено"))
             raise Redirect(f"/c/{name}")
-        prefetch(("show", name), ("site", "list"), ("log", "-n", "15", "--client", name),
+        prefetch(("show", name), ("log", "-n", "15", "--client", name),
                  ("history", f"tx:{name},rx:{name},on:{name}", "--range", self.rng()), ("visits", "--client", name))
         try:
             c = wgj("show", name)
         except RuntimeError as ex:
             return self.layout(s, name, self.hero(T("Ключ не знайдено"), e(str(ex)), small=True), "", "keys")
-        sites = wgj("site", "list")
         log = wgj("log", "-n", "15", "--client", name)
         cls, text = self.client_state(c)
         live = c["status"] != "revoked"
