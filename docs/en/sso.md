@@ -85,7 +85,29 @@ sudo wgctl sso user list
 
 Passwords go on stdin only, never in the command line. wgctl writes `users.yml` itself (PBKDF2-SHA512, which Authelia reads); Authelia picks the file up without a restart, so sessions survive.
 
-**Who may enter a site.** `sudo wgctl site set nas --sso-allow "anna,group:team"`: after sign-in Caddy lets only these users and groups through to the service, everyone else sees a "No access" page. `--sso-allow none` lets everyone who signed in through again. Authelia then needs two rules for the whole domain: admins sign in with a password and a second factor, everyone else with a password:
+**Who may enter a site, and as what.** One user can have different roles on different sites. Each site lists the standard roles it accepts and its own groups, then grants them:
+
+```sh
+sudo wgctl site set nas --sso-roles admin,user --sso-groups sound-editors,uploaders
+sudo wgctl site grant nas anna --role admin --groups sound-editors
+sudo wgctl site grant nas group:team --role user      # everyone in the SSO group team
+sudo wgctl site grant nas '*' --role profile          # everyone who signed in, with their own role and groups
+sudo wgctl site revoke nas '*'
+```
+
+After sign-in Caddy lets through only users with a grant on that site; everyone else sees a "No access" page. For a grant with a role, Caddy rewrites `Remote-Groups` for the backend to that role and the site's groups (`admin,sound-editors`), so the service sees the role for this site, not the global one. `--role profile` keeps the groups the portal gave (the user's global role and groups), and only for the roles the site accepts. When several grants fit, the user's own one wins, then an SSO group, then `*`. Identity headers sent by the visitor are still removed before the check. A site that gets `--sso on` starts with `*` (everyone who signed in, as before); `wgctl site list --json` shows `sso_roles`, `sso_groups` and `sso_grants`. The 1.x form `--sso-allow "anna,group:team"` still works and gives `profile` grants (`none` = `*`).
+
+**Several changes at once.** `wgctl access apply` takes a JSON batch on stdin (key and location sites, TCP services, site roles, groups and grants, key owners), checks all of it first and applies it with one Caddy reload: all or nothing, `--dry-run` only checks. The panel uses it for the Access page.
+
+```sh
+echo '{"sites": {"nas": {"grant": {"bob": {"role": "user", "groups": ["uploaders"]}}, "revoke": ["carl"]}},
+       "keys": {"laptop": {"grant": ["nas"], "owners_add": ["bob"]}},
+       "services": {"rdp": {"add": ["laptop"]}}}' | sudo wgctl access apply
+```
+
+**Upgrading from 1.x.** The first run of 1.9 turns every site's allow list into grants, so nobody gains or loses access: a listed user (or, with an empty list, every user wgctl manages) gets their current role and extra groups on that site, a listed group gets a `profile` grant, and with a users file kept by hand an empty list becomes `*`. The state from before is kept in `/etc/wgctl/backup/state.json.before-v4`.
+
+Authelia then needs two rules for the whole domain: admins sign in with a password and a second factor, everyone else with a password:
 
 ```yaml
 access_control:
@@ -98,7 +120,7 @@ access_control:
       policy: one_factor
 ```
 
-**A user's keys.** `sudo wgctl set LAPTOP --owner anna`: VPN sites of that key appear on anna's home page.
+**A user's keys.** A key can have several owners and a user several keys: `sudo wgctl set LAPTOP --owners anna,bob`, `--owner-add bob`, `--owner-rm bob` (`--owner anna` replaces them all, as in 1.x). VPN sites of that key appear on every owner's home page.
 
 **Home page.** `sudo wgctl sso portal on` makes the domain itself (`https://example.com`) public through Cloudflare. After signing in through SSO everyone sees their sites: public ones, SSO sites they may enter and VPN sites of their keys. To have Authelia send users there after sign-in, set `default_redirection_url: 'https://example.com'` under `session.cookies` in `configuration.yml`. The sign-in page must be public too: `sudo wgctl site set auth --public on`. Keep technical sites (APIs, data intake) off it with `sudo wgctl site set NAME --home off` or the checkbox in the site settings; sites reached through the VPN get green cards there.
 

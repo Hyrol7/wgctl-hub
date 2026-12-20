@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -5946,7 +5946,7 @@ def cmd_access_apply(a):
         die(T("access apply: пакет більший за {0} КБ", ACCESS_MAX // 1024))
     try:
         req = json.loads(raw or "{}")
-    except ValueError as ex:
+    except (ValueError, RecursionError) as ex:
         die(T("access apply: не JSON ({0})", ex))
     with Lock():
         st = load()
