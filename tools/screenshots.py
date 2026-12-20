@@ -12,8 +12,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
 from conftest import Client, Hub, Panel, _init  # noqa: E402
 
-PAGES = {"overview": "/", "locations": "/locations", "location": "/l/home", "sites": "/sites",
-         "key": "/c/anna-phone", "new": "/new", "log": "/log", "server": "/server", "settings": "/settings"}
+PAGES = {"overview": "/", "locations": "/locations", "location": "/l/home", "keys": "/keys", "key": "/c/anna-phone",
+         "new": "/keys/new", "sites": "/sites", "services": "/services", "users": "/users", "access": "/access",
+         "settings": "/settings"}
 
 
 def demo(hub, empty=False):
@@ -25,7 +26,7 @@ def demo(hub, empty=False):
                       ("ha", "http://192.168.1.12:8123"), ("wiki", "http://10.20.0.5:3000")):
         hub.run("site", "add", name, url)
     hub.run("add", "anna-phone", "--sites", "nas,photos", "--admin")
-    hub.run("add", "work-laptop", "--sites", "*")
+    hub.run("add", "work-laptop", "--sites", "nas,photos,ha,wiki")
     hub.run("add", "guest", "--hours", "4", "--sites", "photos")
     import time
     with open(hub.root / "dump", "a") as f:
@@ -76,6 +77,8 @@ def main():
                 ctx = b.new_context(viewport=vp, device_scale_factor=a.scale, color_scheme="dark" if a.dark else "light",
                                     extra_http_headers={"X-Forwarded-For": c.ip})
                 ctx.add_cookies([{"name": name, "value": value, "url": panel.origin}])
+                if a.dark:                                     # the panel is light unless dark is chosen in it
+                    ctx.add_init_script("try{localStorage.setItem('vpnadmin-theme','dark')}catch(e){}")
                 pg = ctx.new_page()
                 for p in a.pages or PAGES:
                     pg.goto(panel.origin + PAGES.get(p, p))
