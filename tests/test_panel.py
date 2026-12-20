@@ -1,4 +1,5 @@
 """vpnadmin web panel: authentication, CSRF, sensitive actions, page rendering."""
+import json
 import re
 import socket
 import time
@@ -121,8 +122,8 @@ def test_negative_content_length(panel):
 
 def test_pages_render_in_english(panel):
     c, _ = logged_in(panel)
-    for p in ("/", "/?f=online", "/?f=server", "/sites", "/s/nas", "/c/phone", "/new", "/log", "/log?cat=security",
-              "/server", "/settings", "/locations", "/l/home", "/users", "/apps"):
+    for p in ("/", "/?cat=security", "/keys", "/keys?f=online", "/keys?f=server", "/keys/new", "/sites", "/s/nas",
+              "/services", "/c/phone", "/c/phone/access", "/settings", "/locations", "/l/home", "/users", "/access"):
         st, _, t, _ = c.req("GET", p)
         assert st == 200 and "<footer>" in t and "Traceback" not in t, p
         visible = re.sub(r"<[^>]+>", " ", t).replace("Українська", "")   # language names stay native
@@ -220,13 +221,13 @@ def test_site_page_can_close_site_for_all_sites_key(panel):
 
 def test_roles_in_panel(panel):
     c, tok = logged_in(panel)
-    st, loc, _, _ = c.req("POST", "/new", {"csrf": tok, "name": "pi_4b", "kind": "perm", "role": "server", "autorevoke": "1"})
+    st, loc, _, _ = c.req("POST", "/keys/new", {"csrf": tok, "name": "pi_4b", "kind": "perm", "role": "server", "autorevoke": "1"})
     assert loc == "/c/pi_4b"
     cl = panel.hub.state()["clients"]["pi_4b"]
     assert (cl["role"], cl["ip"], cl["admin"]) == ("server", "10.77.0.20", False)
     _, _, t, _ = c.req("GET", "/c/pi_4b")
     assert "Role and name" in t and "10.77.0.20" in t
-    _, _, t, _ = c.req("GET", "/?f=server")
+    _, _, t, _ = c.req("GET", "/keys?f=server")
     keys = t.split('<div class="keys">', 1)[1]
     assert 'href="/c/pi_4b"' in keys and 'href="/c/phone"' not in keys
     _, _, t, _ = c.req("GET", "/")
@@ -248,7 +249,7 @@ def test_underscore_key_on_site_and_log_pages(panel):
     c, tok = logged_in(panel)
     c.req("POST", "/s/nas", {"csrf": tok, "act": "access", "cand": "phone,macbook_m2", "who": ["phone", "macbook_m2"]})
     assert "nas" in panel.hub.state()["clients"]["macbook_m2"]["sites"]
-    st, _, t, _ = c.req("GET", "/log?client=macbook_m2")
+    st, _, t, _ = c.req("GET", "/?client=macbook_m2")
     assert st == 200 and "Traceback" not in t
 
 
@@ -326,7 +327,7 @@ def test_users_section(panel):
     """SSO users in the panel: add with a password (sent on stdin), groups, keys, site access, 2FA reset needs a code."""
     c, tok = logged_in(panel)
     st, _, t, _ = c.req("GET", "/users")
-    assert st == 200 and "Users" in t and 'value="add"' in t      # no users file yet: the panel manages them
+    assert st == 200 and "SSO users" in t and 'value="add"' in t      # no users file yet: the panel manages them
     c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "display": "Anna K", "groups": "team, ops",
                              "role": "admin", "password": "correct horse battery"})
     yml = panel.hub.read("/etc/authelia/users.yml")
@@ -365,13 +366,13 @@ def test_apps_oidc(panel):
     c, tok = logged_in(panel)
     panel.hub.run("site", "add", "auth", "http://127.0.0.1:9091")
     c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "role": "admin", "password": "correct horse battery"})
-    st, _, t, _ = c.req("GET", "/apps")
-    assert st == 200 and 'value="oidc_on"' in t
+    st, _, t, _ = c.req("GET", "/settings")
+    assert st == 200 and 'value="oidc_on"' in t and 'action="/apps"' in t
     c.req("POST", "/apps", {"csrf": tok, "act": "oidc_on", "code": "000000"})
     assert not panel.hub.state()["sso"].get("oidc", {}).get("enabled")
     c.req("POST", "/apps", {"csrf": tok, "act": "oidc_on", "code": panel.code()})
     assert panel.hub.state()["sso"]["oidc"]["enabled"]
-    st, _, t, _ = c.req("GET", "/apps")
+    st, _, t, _ = c.req("GET", "/settings")
     assert "https://auth.example.org/jwks.json" in t and 'name="kind"' in t
     c.req("POST", "/apps", {"csrf": tok, "act": "add", "id": "cf", "kind": "cloudflare", "team": "myteam"})
     st, _, t, _ = c.req("GET", "/apps/cf")
@@ -390,7 +391,79 @@ def test_apps_oidc(panel):
     assert panel.hub.state()["sso"]["oidc"]["clients"]["grafana"]["hash"] == old
     c.req("POST", "/apps/grafana", {"csrf": tok, "act": "secret", "code": panel.code()})
     assert panel.hub.state()["sso"]["oidc"]["clients"]["grafana"]["hash"] != old
-    st, _, t, _ = c.req("GET", "/apps")
+    st, _, t, _ = c.req("GET", "/settings")
     assert "Grafana" in t and "Cloudflare Access" in t
     c.req("POST", "/apps/grafana", {"csrf": tok, "act": "delete", "code": panel.code()})
     assert "grafana" not in panel.hub.state()["sso"]["oidc"]["clients"]
+
+
+def test_old_addresses_redirect(panel):
+    """1.x addresses keep working: the log is on the overview, server and OIDC apps are in the settings."""
+    c, tok = logged_in(panel)
+    for old, new in (("/log", "/#log"), ("/log?client=phone&cat=security", "/?client=phone&cat=security#log"),
+                     ("/server", "/settings#vps"), ("/apps", "/settings#sso"), ("/new", "/keys/new"),
+                     ("/?f=server", "/keys?f=server"), ("/c/phone/conf", "/c/phone")):
+        st, loc, _, _ = c.req("GET", old)
+        assert (st, loc) == (303, new), old
+    # forms of 1.x still post to the old addresses
+    st, loc, _, _ = c.req("POST", "/new", {"csrf": tok, "name": "old-form", "kind": "perm", "autorevoke": "1"})
+    assert loc == "/c/old-form" and "old-form" in panel.hub.state()["clients"]
+
+
+def test_overview_is_read_only(panel):
+    """The overview shows state, server, sites, users and the log, and has no form that changes anything."""
+    c, _ = logged_in(panel)
+    st, _, t, _ = c.req("GET", "/")
+    main = t.split('<main class="main">', 1)[1].split("</main>", 1)[0]
+    assert st == 200 and 'id="log"' in main and "Network map" in main and "<table" in main
+    assert not re.search(r'<form[^>]*method="post"', main, re.I), "no POST forms on the overview"
+    assert 'action="/logout"' in t, "only the sidebar has the sign-out form"
+    st, _, t, _ = c.req("GET", "/?cat=security&n=999")
+    assert st == 200 and 'class="on" href="/?cat=security#log"' in t
+
+
+def test_navigation_and_new_pages(panel):
+    c, _ = logged_in(panel)
+    st, _, t, _ = c.req("GET", "/keys")
+    nav = t.split('<ul class="nav">', 1)[1].split("</ul>", 1)[0]
+    for href in ("/", "/locations", "/keys", "/sites", "/services", "/users", "/access", "/settings"):
+        assert f'href="{href}"' in nav, href
+    assert 'href="/keys" class=on aria-current=page' in nav
+    assert 'href="/c/phone"' in t and 'href="/keys/new"' in t
+    st, _, t, _ = c.req("GET", "/c/phone")
+    assert 'href="/c/phone/access"' in t and 'name="act" value="sites"' not in t, "site rights moved off the key page"
+    st, _, t, _ = c.req("GET", "/c/phone/access")
+    assert st == 200 and 'action="/c/phone"' in t and 'value="sites"' in t
+    st, _, t, _ = c.req("GET", "/sites")
+    assert 'id="add-tcp"' not in t and 'id="add"' in t
+    st, _, t, _ = c.req("GET", "/services")
+    assert st == 200 and 'id="add-tcp"' in t and 'action="/t/new"' in t
+    st, _, t, _ = c.req("GET", "/access")
+    assert st == 200 and 'href="/settings#sso"' in t
+    st, _, t, _ = c.req("GET", "/settings")
+    for anchor in ("panel", "vps", "sso", "notify", "keys", "lang"):
+        assert f'id="{anchor}"' in t, anchor
+    assert "<h2>Backups</h2>" in t, "server actions moved to settings"
+
+
+def test_search_index_needs_session(panel):
+    st, loc, _, _ = Client(panel).req("GET", "/api/search")
+    assert (st, loc) == (303, "/login")
+    c, _ = logged_in(panel)
+    st, _, t, r = c.req("GET", "/api/search")
+    assert st == 200 and r.getheader("Content-Type").startswith("application/json")
+    items = json.loads(t)
+    assert {"t": "phone", "u": "/c/phone", "k": "key", "d": ""}.items() <= next(x for x in items if x["u"] == "/c/phone").items()
+    assert any(x["u"] == "/s/nas" for x in items) and any(x["u"] == "/settings#vps" for x in items)
+
+
+def test_static_assets(panel):
+    c = Client(panel)
+    for path, ctype in (("/static/basecoat.css", "text/css"), ("/static/icons.svg", "image/svg+xml"),
+                        ("/static/theme.js", "application/javascript")):
+        st, _, t, r = c.req("GET", path)
+        assert st == 200 and r.getheader("Content-Type").startswith(ctype), path
+    st, _, t, r = c.req("GET", "/login")
+    csp = r.getheader("Content-Security-Policy")
+    assert "default-src 'self'" in csp and "unsafe-inline" not in csp
+    assert "<script>" not in t and " style=" not in t
