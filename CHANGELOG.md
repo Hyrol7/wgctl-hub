@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.8.0
+
+- Panel: a new look on [Basecoat](https://basecoat.dev) (shadcn/ui components for plain HTML, MIT) with a light sidebar, light theme by default and a dark one behind a switch at the bottom of the sidebar (kept in the browser). Basecoat CSS 1.4.9 and an SVG sprite of the [Tabler Icons](https://tabler.io/icons) used (MIT) ship in `share/static`, no Node and no build step; `tools/icons.py` rebuilds the sprite. The CSP stays `default-src 'self'` without inline scripts or styles.
+- Panel navigation: Overview, Locations, WG keys, Sites, Services, SSO users, Access, Settings.
+  - Overview is read only: state cards, the network map, sites with their state, SSO users, the server (load, services, backups, updates) and the log with category filters and "show more".
+  - WG keys (`/keys`, `/keys/new`): the key cards and filters moved here from the overview. The key page no longer edits site rights; "Change access" opens them on `/c/KEY/access` until the Access page arrives.
+  - Sites and Services are separate pages; TCP services live on `/services`.
+  - Access (`/access`) is a placeholder for now and points to the places where access is changed today.
+  - Settings groups Panel (password, backup codes, sessions), VPS (backups, updates, services and load from the former Server page), SSO (home page and the OIDC applications from Users → Applications), Notifications, Keys and Language.
+- Old addresses redirect: `/log` → `/#log`, `/server` → `/settings#vps`, `/apps` → `/settings#sso`, `/new` → `/keys/new`, `/?f=…` → `/keys?f=…`. `/apps/ID` stays.
+- Quick search (⌘K / Ctrl+K, or the Search button): pages, keys, sites, services, locations and users from a new `GET /api/search` (needs a panel session).
+- Messages after an action are toasts; without JavaScript they stay at the top of the page. A mobile menu works without JavaScript as well.
+
 ## 1.7.0
 
 - OIDC: Authelia as the sign-in for sites and applications outside the VPN (Cloudflare Access, Grafana, own projects). `wgctl sso oidc on|off` creates the signing keys and loads wgctl's `/etc/authelia/oidc.yml` through a systemd drop-in; `wgctl sso oidc client add|set|rm|list` manages clients: redirect URIs, `--cloudflare TEAM` for Cloudflare Access, `--public` for apps without a server, `--allow` users and groups, a new secret. Secrets are shown once and stored as PBKDF2 digests. Each client gets its own policy: admins with a second factor, everyone else with a password, others refused when an allow list is set. Every change is validated with `authelia validate-config` and rolled back if Authelia refuses it; Authelia restarts (all SSO users sign in again).
