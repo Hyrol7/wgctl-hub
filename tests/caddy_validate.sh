@@ -36,7 +36,16 @@ grep -q 'forward_auth 127.0.0.1:9091' "$R/etc/caddy/wgctl.caddy"
 # SSO users and allow lists (checked by Caddy after sign-in), and the personal portal page on the domain itself
 w sso user add anna --groups team >/dev/null
 w site set nas --sso-allow "anna,group:team" >/dev/null
-grep -q '@sso_ok_nas expression' "$R/etc/caddy/wgctl.caddy"
+grep -q '@sso_ok_nas vars wgctl_ok yes' "$R/etc/caddy/wgctl.caddy"
+# per-site roles and groups: Caddy rewrites Remote-Groups after forward_auth (users, groups, "as in the profile")
+w sso user add bob --role viewer >/dev/null
+w site set nas --sso-roles admin,user --sso-groups editors >/dev/null
+w site grant nas anna --role admin --groups editors >/dev/null
+w site grant nas group:ops --role profile >/dev/null
+WGCTL_CF_FAKE=1 w site grant hook '*' --role user >/dev/null
+grep -q 'request_header @sso_u_nas_2 Remote-Groups "admin,editors"' "$R/etc/caddy/wgctl.caddy"
+printf '{"sites": {"pve": {"grant": {"bob": {"role": "viewer"}}}}, "keys": {"phone": {"owners": ["anna", "bob"]}}}' | w access apply >/dev/null
+w site set pve --sso on >/dev/null
 WGCTL_CF_FAKE=1 w sso portal on >/dev/null
 grep -q '^example.org {' "$R/etc/caddy/wgctl.caddy"
 grep -q "trust_pool file $R/etc/caddy/wgctl-aop-ca.pem" "$R/etc/caddy/wgctl.caddy"

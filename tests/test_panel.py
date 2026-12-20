@@ -341,16 +341,16 @@ def test_users_section(panel):
     st, _, t, _ = c.req("GET", "/users/anna")
     cand = re.search(r'name="act" value="keys"><input type="hidden" name="cand" value="([^"]*)"', t).group(1)
     c.req("POST", "/users/anna", {"csrf": tok, "act": "keys", "cand": cand, "key": ["phone"]})
-    assert panel.hub.state()["clients"]["phone"]["owner"] == "anna"
+    assert panel.hub.state()["clients"]["phone"]["owners"] == ["anna"]
     st, _, t, _ = c.req("GET", "/users/anna")
     assert "nas · everyone who signed in" in t
     # restrict nas to bob on the site page, then give anna access from her page
     c.req("POST", "/s/nas", {"csrf": tok, "act": "sso_allow", "allow": ["bob"]})
-    assert panel.hub.state()["sites"]["nas"]["sso_allow"] == ["bob"]
+    assert sorted(panel.hub.state()["sites"]["nas"]["sso_grants"]) == ["bob"]
     c.req("POST", "/users/anna", {"csrf": tok, "act": "sites", "cand": "nas", "site": ["nas"]})
-    assert panel.hub.state()["sites"]["nas"]["sso_allow"] == ["anna", "bob"]
+    assert sorted(panel.hub.state()["sites"]["nas"]["sso_grants"]) == ["anna", "bob"]
     c.req("POST", "/s/nas", {"csrf": tok, "act": "sso_allow", "allow": ["group:team", "x y"]})
-    assert panel.hub.state()["sites"]["nas"]["sso_allow"] == ["group:team"]
+    assert sorted(panel.hub.state()["sites"]["nas"]["sso_grants"]) == ["group:team"]
     # new password: generated and shown once
     c.req("POST", "/users/bob", {"csrf": tok, "act": "password"})
     st, _, t, _ = c.req("GET", "/users/bob")
