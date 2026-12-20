@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.0
+
+- Per-site SSO roles and groups: one user can have different roles on different sites. A site lists the standard roles it accepts (`wgctl site set NAME --sso-roles admin,user`, all three by default) and its own groups (`--sso-groups sound-editors,uploaders`); `wgctl site grant NAME USER|group:NAME|'*' --role admin|user|viewer|profile [--groups g1,g2]` and `wgctl site revoke NAME WHO` give and take them. Caddy lets through only users with a grant and, right after `forward_auth`, rewrites `Remote-Groups` for the backend to the role and groups of that site; `profile` keeps the portal's groups, for the roles the site accepts. Identity headers from the visitor are still dropped first. `site list --json` shows `sso_roles`, `sso_groups`, `sso_grants` (and `sso_allow` derived from them for older readers); `--sso-allow` keeps working and gives `profile` grants.
+- Key owners: a key can have several owners and a user several keys. `wgctl set KEY --owners a,b|none`, `--owner-add`, `--owner-rm`; `--owner X` stays and replaces them all. `show`/`list --json` give `owners` and, for compatibility, `owner` (the first one). The home page counts every owner.
+- `wgctl access apply [--dry-run]`: a JSON batch on stdin with sites of keys and locations, TCP service access, site roles, groups and grants, and key owners. The whole batch is validated first (strict shape, names and values), then applied with one Caddy/nftables rewrite; if Caddy refuses, the previous configs come back and nothing is saved. Returns a JSON summary. The panel may call it, and `site grant|revoke`.
+- Upgrade: the first run converts the state to format 4. Per-site allow lists become grants so that everybody keeps exactly the access and `Remote-Groups` they had: listed users (or every managed user, for an empty list) get their current role and extra groups on the site, listed groups get `profile` grants, and an empty list with a hand-kept users file becomes `*`. A site that gets `--sso on` starts with `*` (everyone who signed in, as before). The state from before is kept in `/etc/wgctl/backup/state.json.before-v4`.
+- Panel: key owners are added and removed one by one (several owners per key), the SSO block of a site reads the new grants.
+
 ## 1.8.0
 
 - Panel: a new look on [Basecoat](https://basecoat.dev) (shadcn/ui components for plain HTML, MIT) with a light sidebar, light theme by default and a dark one behind a switch at the bottom of the sidebar (kept in the browser). Basecoat CSS 1.4.9 and an SVG sprite of the [Tabler Icons](https://tabler.io/icons) used (MIT) ship in `share/static`, no Node and no build step; `tools/icons.py` rebuilds the sprite. The CSP stays `default-src 'self'` without inline scripts or styles.

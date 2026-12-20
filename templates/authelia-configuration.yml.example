@@ -34,7 +34,7 @@ access_control:
   rules:
     # wgctl roles (sudo wgctl sso user ... --role): admins sign in with a password and a second factor
     # (TOTP or a passkey), users and viewers with a password. Who may enter which site is checked by Caddy
-    # (wgctl site set NAME --sso-allow ...), so these two rules cover the whole domain.
+    # (wgctl site grant NAME USER --role ROLE), so these two rules cover the whole domain.
     - domain: ['example.com', '*.example.com']
       subject: 'group:admin'
       policy: two_factor

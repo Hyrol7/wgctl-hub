@@ -9,6 +9,7 @@ Caddy:     /etc/caddy/wgctl.caddy (fully generated, do not edit by hand)
 Stubs:     /var/lib/wgctl/stub/*.html
 """
 import argparse
+import copy
 import datetime as dt
 import fcntl
 import fnmatch
@@ -30,7 +31,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -425,9 +426,12 @@ def new_client(ip, pubkey, psk, **kw):
          "countries": [], "trusted_orgs": [], "notes": "", "phone": "",
          "revoked_at": 0, "expires": None, "autorevoke": True, "admin": False, "sites": [],
          "conf": False, "guest_until": 0, "guest_hours": 0, "guest_warned": False,
-         "rotated": 0, "rotate_warned": False}
+         "rotated": 0, "rotate_warned": False, "owners": []}
     c.update(kw)
     return c
+
+
+STATE_VERSION = 4          # 4: key owners as a list, SSO access as per-site grants (sso_grants)
 
 
 def load():
@@ -435,6 +439,10 @@ def load():
         die(T("Хаб ще не налаштовано. Виконайте: sudo wgctl init"))
     with open(STATE) as f:
         st = json.load(f)
+    for c in st["clients"].values():          # 1.x: one owner -> a list of owners (the first one is the main owner)
+        if "owner" in c:
+            o = c.pop("owner")
+            c["owners"] = ([o] if o else []) + [x for x in c.get("owners") or [] if x != o]
     for c in st["clients"].values():          # new fields in old records
         for k, v in new_client("", "", "").items():
             c.setdefault(k, v)
@@ -451,6 +459,8 @@ def load():
         if c.get("role") not in ROLES:
             c["role"] = "admin" if c.get("admin") else "server" if hosted_on(st, n) else "client"
         c["admin"] = c["role"] == "admin"
+    if st.get("version", 0) < STATE_VERSION:
+        migrate_access(st)
     return st
 
 
@@ -486,7 +496,31 @@ def check_all_sites(role, sites):
 
 
 def save(st):
+    if st.pop("_migrated", None) and os.path.exists(STATE):
+        # the first save after an upgrade of the state format: keep the state from before, once
+        os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
+        pre = f"{BACKUP_DIR}/state.json.before-v{STATE_VERSION}"
+        if not os.path.exists(pre):
+            shutil.copy2(STATE, pre)
     write_file(STATE, json.dumps(st, ensure_ascii=False, indent=2) + "\n")
+
+
+def migrate_saved():
+    """Run by every root wgctl call: an old state format is converted and saved once, with a copy from before."""
+    if not os.path.exists(STATE) or not os.access(STATE, os.W_OK):
+        return
+    with open(STATE) as f:
+        try:
+            if json.load(f).get("version", 0) >= STATE_VERSION:
+                return
+        except ValueError:
+            return
+    with Lock():
+        st = load()
+        if st.get("_migrated"):
+            save(st)
+            log(T("EVENT:info Дані доступів перенесено у формат {0} (копія: {1})", STATE_VERSION,
+                  f"{BACKUP_DIR}/state.json.before-v{STATE_VERSION}"))
 
 
 def octet(ip):
@@ -681,20 +715,40 @@ def sso_backend(st):
 
 def site_sso(st, s):
     """forward_auth settings of a site with SSO, or None."""
-    return {"backend": sso_backend(st), "allow": s.get("sso_allow") or []} if s.get("sso") else None
+    return {"backend": sso_backend(st), "site": s} if s.get("sso") else None
 
 
-def sso_allow_expr(allow):
-    """CEL expression for Caddy: the signed-in user is in the list, or one of their groups is.
-    Names are [a-z0-9_-] only (checked on input), so they are safe inside the regular expressions."""
-    users = [x for x in allow if not x.startswith("group:")]
-    groups = [x[6:] for x in allow if x.startswith("group:")]
-    parts = []
-    if users:
-        parts.append("{http.request.header.Remote-User}.matches('^(" + "|".join(users) + ")$')")
-    if groups:
-        parts.append("{http.request.header.Remote-Groups}.matches('(^|,) *(" + "|".join(groups) + ") *(,|$)')")
-    return " || ".join(parts)
+def groups_expr(names):
+    """CEL: one of these names is among the groups the portal gave (kept in a variable before any rewrite)."""
+    return "{http.vars.wgctl_ag}.matches('(^|,) *(" + "|".join(names) + ") *(,|$)')"
+
+
+def sso_grant_lines(s, m, t):
+    """Who may enter an SSO site and what the backend sees in Remote-Groups, after forward_auth.
+    The portal's groups are kept in a variable first. Then the grants run in order, a later one overriding an earlier
+    one: "*" (everyone signed in), then groups, then single users. A grant with a role rewrites Remote-Groups to that
+    role and the site's own groups; a grant "as in the profile" leaves the portal's groups as they are, but only for
+    the roles this site accepts. Names are [a-z0-9_-] only (checked on input), so they are safe in the expressions."""
+    grants = site_grants(s)
+    roles = site_roles(s)
+    role_cond = "" if len(roles) == len(SSO_ROLES) else " && " + groups_expr(roles)
+    L = [f"{t}vars wgctl_ag {{http.request.header.Remote-Groups}}"]
+    order = (["*"] if "*" in grants else []) + sorted(w for w in grants if w.startswith("group:")) + \
+        sorted(w for w in grants if w != "*" and not w.startswith("group:"))
+    for i, who in enumerate(order):
+        g = grants[who]
+        if who == "*":
+            name, cond = f"sso_a_{m}", "true"
+        elif who.startswith("group:"):
+            name, cond = f"sso_g_{m}_{i}", groups_expr([who[6:]])
+        else:
+            name, cond = f"sso_u_{m}_{i}", "{http.request.header.Remote-User} == '" + who + "'"
+        if g.get("role") is None and role_cond:
+            cond = (cond + role_cond) if cond != "true" else role_cond[4:]
+        L += [f"{t}@{name} expression `{cond}`", f"{t}vars @{name} wgctl_ok yes"]
+        if g.get("role"):
+            L.append(f'{t}request_header @{name} Remote-Groups "{",".join([g["role"]] + g.get("groups", []))}"')
+    return L + [f"{t}@sso_ok_{m} vars wgctl_ok yes"]
 
 
 def site_proxy_lines(site, indent, m, strip_cf=False, sso=None):
@@ -718,16 +772,13 @@ def proxy_lines(site, indent, strip_cf=False, sso=None, m="x"):
     if sso:
         # SSO: every request is first checked by the portal (forward_auth); without a session the visitor is sent
         # to its login page. In a route the order is as written: identity headers that the visitor sent are removed
-        # first, so only the portal can set them for the backend. With an allow list only those users and groups
-        # reach the backend, the rest get the hub's 403 page.
+        # first, so only the portal can set them for the backend. Only users with a grant on this site reach the
+        # backend, with Remote-Groups for this site; the rest get the hub's 403 page.
         t = "\t" * indent
-        L = [f"{t}route {{"] + sso_auth_lines(sso["backend"], t + "\t")
-        if not sso.get("allow"):
-            return L + proxy_lines(site, indent + 1, strip_cf) + [f"{t}}}"]
+        L = [f"{t}route {{"] + sso_auth_lines(sso["backend"], t + "\t") + sso_grant_lines(sso["site"], m, t + "\t")
         px = proxy_lines(site, indent + 1, strip_cf)
         px[0] = px[0].replace("reverse_proxy ", f"reverse_proxy @sso_ok_{m} ", 1)
-        return (L + [f"{t}\t@sso_ok_{m} expression `{sso_allow_expr(sso['allow'])}`"] + px
-                + stub_lines("ssodeny", 403, indent + 1) + [f"{t}}}"])
+        return L + px + stub_lines("ssodeny", 403, indent + 1) + [f"{t}}}"]
     t = "\t" * indent
     b = site["backend"]
     sub = [f"{t}\theader_up -{h}" for h in CF_HEADERS] if strip_cf else []
@@ -928,7 +979,8 @@ def client_view(name, c, peers, rdays=ROTATE_DEFAULT):
         "suspect": c.get("suspect", ""), "suspect_at": c.get("suspect_at", 0),
         "endpoints": c.get("endpoints", [])[-50:], "revoked_at": c.get("revoked_at", 0),
         "geo": (c.get("endpoints") or [{}])[-1], "countries": c.get("countries", []),
-        "notes": c.get("notes", ""), "phone": c.get("phone", ""), "owner": c.get("owner", ""),
+        "notes": c.get("notes", ""), "phone": c.get("phone", ""),
+        "owners": key_owners(c), "owner": (key_owners(c) or [""])[0],
         "services": [],
         "guest": guest, "guest_until": c.get("guest_until", 0), "guest_hours": c.get("guest_hours", 0),
         "guest_left": max(0, c.get("guest_until", 0) - now()) if guest else None,
@@ -1441,17 +1493,15 @@ def cmd_set(a):
             if ph != (c.get("phone") or ""):
                 c["phone"] = ph
                 msgs.append(T("телефон: {0}", ph or '-'))
-        if a.owner is not None:
+        if a.owner is not None or a.owners is not None or a.owner_add or a.owner_rm:
             given = True
-            own = "" if a.owner in ("", "none") else a.owner
-            if own and own not in sso_users(st):
-                die(T("Користувача SSO {0} немає", own))
-            if own != c.get("owner", ""):
-                if own:
-                    c["owner"] = own
-                else:
-                    c.pop("owner", None)
-                msgs.append(T("власник: {0}", own or "-"))
+            if a.owner is not None and a.owners is not None:
+                die(T("Або --owner, або --owners"))
+            repl = a.owners if a.owners is not None else a.owner      # --owner X is the 1.x form of --owners X
+            if set_owners(st, c, None if repl is None else parse_owner_list(repl),
+                          [x for v in a.owner_add or [] for x in parse_owner_list(v)],
+                          [x for v in a.owner_rm or [] for x in parse_owner_list(v)]):
+                msgs.append(T("власники: {0}", ", ".join(c["owners"]) or "-"))
         if a.notes is not None:
             given = True
             nt = a.notes.replace("\r\n", "\n")[:4000]
@@ -1477,25 +1527,30 @@ def cmd_set(a):
         print(T("Адреса {0} поза діапазоном ролі {1} ({2}{3}-{4}). Перенести: wgctl move {5}", c["ip"], ROLE_UA[c["role"]], NET, lo, hi, a.name))
 
 
+def grant_sites(st, who, p, sites, revoke=False):
+    """Open (or close) sites for a key or a location; with "all sites" this edits the per-site exceptions."""
+    for s in sites:
+        get_site(st, s)
+    cur = p.get("sites") or []
+    ext = [s for s in sites if st["sites"][s].get("external")]
+    if cur == "*" and ext and not revoke:
+        die(T("Зовнішній сайт {0} не входить в «усі сайти»: дайте {1} явний список сайтів разом із {0}", ext[0], who))
+    if cur == "*":
+        exc = set(p.get("except") or [])
+        p["except"] = sorted(exc | set(sites)) if revoke else sorted(exc - set(sites))
+        if not p["except"]:
+            p.pop("except")
+    elif revoke:
+        p["sites"] = [s for s in cur if s not in sites]
+    else:
+        p["sites"] = sorted(set(cur) | set(sites))
+
+
 def cmd_grant(a, revoke=False):
     with Lock():
         st = load()
         p = principal(st, a.who)
-        for s in a.sites:
-            get_site(st, s)
-        cur = p.get("sites") or []
-        ext = [s for s in a.sites if st["sites"][s].get("external")]
-        if cur == "*" and ext and not revoke:
-            die(T("Зовнішній сайт {0} не входить в «усі сайти»: дайте {1} явний список сайтів разом із {0}", ext[0], a.who))
-        if cur == "*":                       # all sites: grant/deny edit the per-site exceptions
-            exc = set(p.get("except") or [])
-            p["except"] = sorted(exc | set(a.sites)) if revoke else sorted(exc - set(a.sites))
-            if not p["except"]:
-                p.pop("except")
-        elif revoke:
-            p["sites"] = [s for s in cur if s not in a.sites]
-        else:
-            p["sites"] = sorted(set(cur) | set(a.sites))
+        grant_sites(st, a.who, p, a.sites, revoke)
         save(st)
         apply(st, wg=False)
     what = T("Забрано доступ") if revoke else T("Надано доступ")
@@ -1853,32 +1908,65 @@ def cmd_site_set(a):
             s["paths"] = parse_path_list(a.paths, "--paths")
             if not s["paths"]:
                 s.pop("paths")
+        if a.sso_roles is not None:
+            s["sso_roles"] = parse_site_roles(a.sso_roles)
+        if a.sso_groups is not None:
+            s["sso_groups"] = parse_site_groups(a.sso_groups)
         if a.sso_allow is not None:
-            s["sso_allow"] = parse_allow(st, a.sso_allow)
-            if not s["sso_allow"]:
-                s.pop("sso_allow")
+            allow_to_grants(s, parse_allow(st, a.sso_allow))
         if a.sso is not None:
             if onoff(a.sso):
                 if s.get("external"):
                     die(T("Сайт {0} веде на зовнішній сервіс: SSO для нього не вмикається", a.name))
                 if s["backend"].split("://", 1)[-1] == sso_backend(st):
                     die(T("Сайт {0} і є порталом SSO: закрити його самим собою не можна", a.name))
+                if not s.get("sso") and "sso_grants" not in s:
+                    s["sso_grants"] = {"*": {"role": None, "groups": []}}     # as before: everyone who signed in
                 s["sso"] = True
             else:
                 s.pop("sso", None)
+        check_site_access(a.name, s)
         msg = set_public(st, a.name, onoff(a.public)) if a.public is not None else None
         save(st)
         apply(st, wg=False)
-    if a.sso is not None or a.sso_allow is not None:
+    if a.sso is not None or a.sso_allow is not None or a.sso_roles is not None or a.sso_groups is not None:
         s = st["sites"][a.name]
         log(T("EVENT:security SSO для сайту {0}: {1}", a.name, ("on" if s.get("sso") else "off") +
-              (" (" + ", ".join(s.get("sso_allow") or []) + ")" if s.get("sso_allow") else "")))
+              " (" + ", ".join(sorted(site_grants(s))) + ")"))
     if msg:
         on = bool(st["sites"][a.name].get("public"))
         notify(msg, "security", level="critical" if on else "warning", icon="🌍" if on else "🔒", link=f"/s/{a.name}")
     else:
         log(T("EVENT:info Змінено сайт {0}", a.name))
     print(msg or T("Сайт {0} оновлено", a.name))
+
+
+def cmd_site_grant(a, revoke=False):
+    """wgctl site grant NAME WHO --role R [--groups g1,g2] / wgctl site revoke NAME WHO."""
+    with Lock():
+        st = load()
+        s = get_site(st, a.name)
+        who = check_who(st, a.who) if not revoke else a.who
+        grants = s.setdefault("sso_grants", {})
+        if revoke:
+            if who not in grants:
+                die(T("У {0} немає призначення на сайті {1}", who, a.name))
+            del grants[who]
+        else:
+            grants[who] = make_grant(st, s, who, a.role, parse_site_groups(a.groups) if a.groups else [])
+            check_site_access(a.name, s)
+        save(st)
+        apply(st, wg=False)
+    if revoke:
+        log(T("EVENT:security SSO-доступ до {0} забрано: {1}", a.name, who))
+        print(T("{0}: призначення {1} прибрано", a.name, who))
+        return
+    g = grants[who]
+    desc = (g["role"] + (" + " + ", ".join(g["groups"]) if g["groups"] else "")) if g["role"] else T("як у профілі")
+    log(T("EVENT:security SSO-доступ до {0}: {1} — {2}", a.name, who, desc))
+    print(T("{0}: {1} — {2}", a.name, who, desc))
+    if not s.get("sso"):
+        print(T("Увага: SSO для сайту {0} вимкнено, призначення діятиме після wgctl site set {0} --sso on", a.name))
 
 
 def norm_sso_backend(b):
@@ -2175,11 +2263,10 @@ def cmd_sso_user_rm(a):
         get_user(st, a.name)
         del st["sso"]["users"][a.name]
         for s in st["sites"].values():
-            if a.name in (s.get("sso_allow") or []):
-                s["sso_allow"].remove(a.name)
+            site_grants(s).pop(a.name, None)
         for c in st["clients"].values():
-            if c.get("owner") == a.name:
-                c.pop("owner")
+            if a.name in key_owners(c):
+                c["owners"].remove(a.name)
         oc = [c for c in oidc_clients(st).values() if a.name in (c.get("allow") or [])]
         for c in oc:
             c["allow"].remove(a.name)
@@ -2231,7 +2318,7 @@ def user_view(st, n):
     return {"name": n, "display": u.get("display") or n, "email": u.get("email", ""), "groups": u.get("groups", []),
             "role": user_role(u),
             "disabled": bool(u.get("disabled")), "created": u.get("created", 0),
-            "keys": sorted(k for k, c in st["clients"].items() if c.get("owner") == n and c["status"] != "revoked"),
+            "keys": sorted(k for k, c in st["clients"].items() if n in key_owners(c) and c["status"] != "revoked"),
             "sites": [x["name"] for x in portal_sites(st, n)]}
 
 
@@ -2253,30 +2340,197 @@ def cmd_sso_user_list(a):
     table(rows)
 
 
+# ---- access model: per-site roles, groups and grants; key owners ----------------------------------------
+# A site with SSO lists the standard roles it accepts (sso_roles, all three by default) and its own groups
+# (sso_groups). sso_grants says who may enter and as what: {"anna": {"role": "admin", "groups": ["editors"]},
+# "group:team": {"role": None, "groups": []}, "*": {...}}. A user, an SSO group (group:NAME) or "*" (everyone who
+# signed in). Role None means "as in the user's profile": the portal's groups reach the backend unchanged.
+PROFILE = "profile"
+WHO_MAX = 500                      # names in one list of a batch
+
+
+def site_roles(s):
+    have = s.get("sso_roles")
+    return [r for r in SSO_ROLES if have is None or r in have]
+
+
+def site_groups(s):
+    return list(s.get("sso_groups") or [])
+
+
+def site_grants(s):
+    return s.get("sso_grants") or {}
+
+
+def key_owners(c):
+    return list(c.get("owners") or [])
+
+
+def check_who(st, who):
+    """A grant goes to a user, to an SSO group (group:NAME) or to "*" (everyone who signed in)."""
+    if not isinstance(who, str):
+        die(T("Кому: користувач, group:назва або *"))
+    if who == "*":
+        return who
+    if who.startswith("group:"):
+        check_user_name(who[6:], T("Група"))
+        return who
+    check_user_name(who)
+    if (st.get("sso") or {}).get("managed") and who not in sso_users(st):
+        die(T("Користувача {0} немає", who))
+    return who
+
+
+def parse_site_roles(v):
+    """--sso-roles: the standard roles a site accepts; none of them is not allowed (nobody could enter)."""
+    vals = v if isinstance(v, list) else [x for x in re.split(r"[,\s]+", str(v or "").strip()) if x]
+    if not vals or any(not isinstance(r, str) or r not in SSO_ROLES for r in vals):
+        die(T("Ролі сайту: одна чи кілька з {0}", ", ".join(SSO_ROLES)))
+    return [r for r in SSO_ROLES if r in vals]
+
+
+def parse_site_groups(v):
+    """--sso-groups: the site's own groups ([a-z0-9_-]); none clears them. A role name is not a group."""
+    if isinstance(v, list):
+        vals = v
+    else:
+        vals = [] if v in (None, "", "none") else [x for x in re.split(r"[,\s]+", str(v).strip()) if x]
+    if len(vals) > 64:
+        die(T("Груп сайту: не більше {0}", 64))
+    out = []
+    for g in vals:
+        if not isinstance(g, str):
+            die(T("Група: малі латинські літери, цифри, _ і -, до 32 символів"))
+        check_user_name(g, T("Група"))
+        if g in SSO_ROLES:
+            die(T("{0} — це роль, а не група сайту: стандартні ролі задаються через --sso-roles", g))
+        out.append(g)
+    return sorted(set(out))
+
+
+def make_grant(st, s, who, role, groups):
+    """A grant checked against the site: its role among the site's roles, its groups among the site's groups."""
+    if role in (None, PROFILE):
+        if groups:
+            die(T("Групи сайту задаються лише разом із роллю (admin, user, viewer), не «{0}»", PROFILE))
+        return {"role": None, "groups": []}
+    if role not in SSO_ROLES:
+        die(T("Роль: {0} або {1}", ", ".join(SSO_ROLES), PROFILE))
+    gs = parse_site_groups(groups or [])
+    return {"role": role, "groups": gs}
+
+
+def check_site_access(name, s):
+    """Every grant still fits the site: a role the site accepts, groups the site has."""
+    roles, groups = site_roles(s), set(site_groups(s))
+    for who, g in sorted(site_grants(s).items()):
+        if g.get("role") is not None and g["role"] not in roles:
+            die(T("Сайт {0} не приймає роль {1}, а її має {2}. Спершу змініть призначення", name, g["role"], who))
+        extra = [x for x in g.get("groups", []) if x not in groups]
+        if extra:
+            die(T("У сайту {0} немає групи {1}, а її має {2}. Спершу змініть призначення", name, extra[0], who))
+
+
+def grant_view(who, g):
+    return {"who": who, "role": g.get("role"), "groups": g.get("groups", [])}
+
+
+def sso_allow_compat(s):
+    """The 1.x allow list, derived from the grants, for older readers: [] when everyone who signed in may enter."""
+    g = site_grants(s)
+    return [] if "*" in g else sorted(g)
+
+
 def parse_allow(st, v):
-    """--sso-allow: users and group:NAME through commas; none = every signed-in user."""
+    """--sso-allow (1.x, kept for compatibility): users and group:NAME through commas; none = every signed-in user."""
     if v in (None, "", "none", "*"):
         return []
     out = []
     for x in [x.strip() for x in v.split(",") if x.strip()]:
-        if x.startswith("group:"):
-            check_user_name(x[6:], T("Група"))
-        else:
-            check_user_name(x)
-            if (st.get("sso") or {}).get("managed") and x not in sso_users(st):
-                die(T("Користувача {0} немає", x))
-        out.append(x)
+        out.append(check_who(st, x))
     return sorted(set(out))
 
 
+def allow_to_grants(s, allow):
+    """1.x allow list -> grants. Grants that stay keep their role and groups; new ones are "as in the profile",
+    which is exactly what 1.x did."""
+    old = site_grants(s)
+    keys = allow or ["*"]
+    s["sso_grants"] = {w: old.get(w) or {"role": None, "groups": []} for w in keys}
+
+
+def grant_for(st, s, user):
+    """The grant that applies to a user on a site, the same one Caddy picks: the user's own, else the last matching
+    group (in name order), else "*". None: no access."""
+    grants = site_grants(s)
+    u = sso_users(st).get(user)
+    if user in grants:
+        return grants[user]
+    hit = None
+    if u is not None:
+        mine = set(user_groups(u))
+        for w in sorted(x for x in grants if x.startswith("group:")):
+            if w[6:] in mine:
+                hit = grants[w]
+    hit = hit or grants.get("*")
+    if hit is not None and hit.get("role") is None and u is not None and user_role(u) not in site_roles(s):
+        return None                     # "as in the profile", but the site does not accept this role
+    return hit
+
+
 def sso_allowed(st, s, user):
-    if not s.get("sso"):
-        return False
-    allow = s.get("sso_allow") or []
-    if not allow:
-        return True
-    u = sso_users(st).get(user) or {}
-    return user in allow or any(f"group:{g}" in allow for g in user_groups(u))
+    return bool(s.get("sso")) and grant_for(st, s, user) is not None
+
+
+def migrate_access(st):
+    """State 3 -> 4 (wgctl 1.x -> 1.8): the per-site allow list becomes grants, so that nothing changes for anyone.
+    A user on the list (or everyone, with an empty list, when wgctl manages the users) gets their current role and
+    extra groups on that site, and those groups become the site's own; a group on the list, and "everyone who signed
+    in" when the users file is kept by hand, become grants "as in the profile". Run once; save() keeps a copy of
+    the state from before."""
+    users, managed_ = sso_users(st), bool((st.get("sso") or {}).get("managed"))
+    for s in st["sites"].values():
+        allow = s.pop("sso_allow", None) or []
+        if not s.get("sso") and not allow:
+            continue
+        grants, groups = {}, set()
+        if not allow:
+            allow = sorted(users) if managed_ else ["*"]
+        for who in allow:
+            u = users.get(who) if managed_ and not who.startswith("group:") and who != "*" else None
+            if u is None:
+                grants[who] = {"role": None, "groups": []}
+            else:
+                extra = [g for g in u.get("groups", []) if g not in SSO_ROLES]
+                grants[who] = {"role": user_role(u), "groups": extra}
+                groups |= set(extra)
+        s["sso_grants"] = grants
+        if groups:
+            s["sso_groups"] = sorted(groups)
+    st["version"] = STATE_VERSION
+    st["_migrated"] = True
+
+
+def set_owners(st, c, owners=None, add=(), rm=()):
+    """Owners of a key (SSO users, the first is the main one): replace the list, add, remove. True if changed."""
+    cur = key_owners(c)
+    new = list(cur) if owners is None else []
+    for x in list(owners or []) + list(add):
+        if not isinstance(x, str) or not USER_RE.match(x) or x not in sso_users(st):
+            die(T("Користувача SSO {0} немає", x))
+        if x not in new:
+            new.append(x)
+    new = [x for x in new if x not in set(rm)]
+    if len(new) > 32:
+        die(T("Власників ключа: не більше {0}", 32))
+    c["owners"] = new
+    return new != cur
+
+
+def parse_owner_list(v):
+    if v in (None, "", "none"):
+        return []
+    return [x for x in re.split(r"[,\s]+", v.strip().lower()) if x]
 
 
 def portal_on(st):
@@ -2287,7 +2541,7 @@ def portal_sites(st, user):
     """Sites on the user's page: public ones (for everyone), SSO sites they may enter,
     and VPN sites that one of their keys can open."""
     portal_site = [n for n, s in st["sites"].items() if s["backend"].split("://", 1)[-1] == sso_backend(st)]
-    keys = [c for c in st["clients"].values() if c.get("owner") == user and c["status"] == "active"]
+    keys = [c for c in st["clients"].values() if user in key_owners(c) and c["status"] == "active"]
     out = []
     for n in sorted(st["sites"]):
         s = st["sites"][n]
@@ -2830,6 +3084,8 @@ def cmd_site_list(a):
         who += [n for n, l in st["locations"].items() if has_site(l, name, st["sites"])]
         kind, where = site_host(st, s)
         out.append({"name": name, "host": f"{name}.{DOMAIN}", **s, "access": sorted(who),
+                    "sso_roles": site_roles(s), "sso_groups": site_groups(s), "sso_grants": site_grants(s),
+                    "sso_allow": sso_allow_compat(s),
                     "on_kind": kind, "on": where,
                     "on_title": (st["locations"].get(where) or {}).get("title") or where if kind == "location" else ""})
     if a.json:
@@ -5313,7 +5569,7 @@ def cmd_init(a):
         print(T("Створено {0} з новим ключем сервера", WG_CONF))
     if not os.path.exists(STATE):
         os.makedirs(CONF_DIR, mode=0o700, exist_ok=True)
-        save({"version": 3, "clients": {}, "locations": {}, "sites": {}, "services": {},
+        save({"version": STATE_VERSION, "clients": {}, "locations": {}, "sites": {}, "services": {},
               "panel": {"enabled": False, "port": 8090}})
     if not os.path.exists(CADDYFILE) or a.force or "import" not in open(CADDYFILE).read():
         if os.path.exists(CADDYFILE):
@@ -5546,6 +5802,173 @@ def cmd_location(a):
             print(T("Локацію {0} оновлено", name))
 
 
+# ---- access apply: one batch of access changes from the panel ---------------------------------------------
+# JSON on stdin, every part optional:
+#   {"sites":     {"nas": {"sso_roles": ["admin", "user"], "sso_groups": ["editors"],
+#                          "grant": {"anna": {"role": "admin", "groups": ["editors"]}, "group:team": {"role": "profile"}},
+#                          "revoke": ["bob"]}},
+#    "keys":      {"phone": {"sites": ["nas"] | "*", "grant": ["pve"], "deny": ["nas"],
+#                            "owners": ["anna"], "owners_add": ["bob"], "owners_rm": ["carl"]}},
+#    "locations": {"home": {"sites": [...], "grant": [...], "deny": [...]}},
+#    "services":  {"rdp": {"allow": ["phone"], "add": ["laptop"], "rm": ["old"]}}}
+# The whole batch is checked against a copy of the state first: one wrong name or value and nothing changes.
+# Then Caddy, nftables and the portal pages are written once; if Caddy refuses, the old configs come back.
+ACCESS_MAX = 256 * 1024
+ACCESS_PARTS = {"sites": {"sso_roles", "sso_groups", "grant", "revoke"},
+                "keys": {"sites", "grant", "deny", "owners", "owners_add", "owners_rm"},
+                "locations": {"sites", "grant", "deny"},
+                "services": {"allow", "add", "rm"}}
+
+
+def batch_obj(v, what, fields=None):
+    if not isinstance(v, dict):
+        die(T("access apply: {0} має бути об'єктом JSON", what))
+    if fields is not None:
+        bad = sorted(set(v) - fields)
+        if bad:
+            die(T("access apply: невідоме поле {0} у {1}", bad[0], what))
+    if len(v) > WHO_MAX:
+        die(T("access apply: забагато записів у {0}", what))
+    return v
+
+
+def batch_names(v, what, rx=None):
+    if not isinstance(v, list) or len(v) > WHO_MAX or any(not isinstance(x, str) for x in v):
+        die(T("access apply: {0} має бути списком назв", what))
+    if rx is not None:
+        for x in v:
+            if not rx.match(x):
+                die(T("access apply: неправильна назва {0} у {1}", x, what))
+    return list(dict.fromkeys(v))
+
+
+def batch_sites(st, v, what):
+    if v == "*":
+        return "*"
+    names = batch_names(v, what, NAME_RE)
+    for n in names:
+        get_site(st, n)
+    return names
+
+
+def access_apply(st, req):
+    """Apply a batch to st (in memory). Dies on the first problem. Returns the list of changes (text)."""
+    batch_obj(req, "JSON", set(ACCESS_PARTS))
+    done = []
+    for name, ch in sorted(batch_obj(req.get("sites", {}), "sites").items()):
+        if not isinstance(name, str) or not NAME_RE.match(name):
+            die(T("access apply: неправильна назва сайту {0}", name))
+        s = get_site(st, name)
+        batch_obj(ch, f"sites.{name}", ACCESS_PARTS["sites"])
+        if "sso_roles" in ch:
+            s["sso_roles"] = parse_site_roles(batch_names(ch["sso_roles"], f"sites.{name}.sso_roles"))
+            done.append(T("{0}: ролі {1}", name, ", ".join(s["sso_roles"])))
+        if "sso_groups" in ch:
+            s["sso_groups"] = parse_site_groups(batch_names(ch["sso_groups"], f"sites.{name}.sso_groups"))
+            done.append(T("{0}: групи {1}", name, ", ".join(s["sso_groups"]) or "-"))
+        grants = s.setdefault("sso_grants", {})
+        for who in batch_names(ch.get("revoke", []), f"sites.{name}.revoke"):
+            if who not in grants:
+                die(T("У {0} немає призначення на сайті {1}", who, name))
+            del grants[who]
+            done.append(T("{0}: прибрано {1}", name, who))
+        for who, g in batch_obj(ch.get("grant", {}), f"sites.{name}.grant").items():
+            check_who(st, who)
+            batch_obj(g, f"sites.{name}.grant.{who}", {"role", "groups"})
+            role = g.get("role")
+            if not isinstance(role, str):
+                die(T("access apply: у sites.{0}.grant.{1} потрібна роль: {2} або {3}", name, who, ", ".join(SSO_ROLES), PROFILE))
+            grants[who] = make_grant(st, s, who, role, batch_names(g.get("groups", []), f"sites.{name}.grant.{who}.groups"))
+            done.append(T("{0}: {1} — {2}", name, who, grants[who]["role"] or PROFILE))
+    for name, ch in sorted(batch_obj(req.get("keys", {}), "keys").items()):
+        if not isinstance(name, str) or not KEY_RE.match(name):
+            die(T("access apply: неправильна назва ключа {0}", name))
+        c = get_client(st, name)
+        if c["status"] == "revoked":
+            die(T("{0} відкликано", name))
+        batch_obj(ch, f"keys.{name}", ACCESS_PARTS["keys"])
+        if "sites" in ch:
+            new = batch_sites(st, ch["sites"], f"keys.{name}.sites")
+            check_all_sites(c["role"], new)
+            if not (new == "*" and c.get("sites") == "*"):
+                c.pop("except", None)
+            c["sites"] = new
+        for k, rv in (("grant", False), ("deny", True)):
+            if k in ch:
+                grant_sites(st, name, c, batch_names(ch[k], f"keys.{name}.{k}", NAME_RE), rv)
+        if {"sites", "grant", "deny"} & set(ch):
+            done.append(T("{0}: сайти {1}", name, sites_str(c["sites"], c.get("except"))))
+        if {"owners", "owners_add", "owners_rm"} & set(ch):
+            owners = batch_names(ch["owners"], f"keys.{name}.owners", USER_RE) if "owners" in ch else None
+            if set_owners(st, c, owners, batch_names(ch.get("owners_add", []), f"keys.{name}.owners_add", USER_RE),
+                          batch_names(ch.get("owners_rm", []), f"keys.{name}.owners_rm", USER_RE)):
+                done.append(T("{0}: власники {1}", name, ", ".join(c["owners"]) or "-"))
+    for name, ch in sorted(batch_obj(req.get("locations", {}), "locations").items()):
+        if not isinstance(name, str) or name not in st["locations"]:
+            die(T("Локації {0} немає", name))
+        lo = st["locations"][name]
+        batch_obj(ch, f"locations.{name}", ACCESS_PARTS["locations"])
+        if "sites" in ch:
+            new = batch_sites(st, ch["sites"], f"locations.{name}.sites")
+            if not (new == "*" and lo.get("sites") == "*"):
+                lo.pop("except", None)
+            lo["sites"] = new
+        for k, rv in (("grant", False), ("deny", True)):
+            if k in ch:
+                grant_sites(st, name, lo, batch_names(ch[k], f"locations.{name}.{k}", NAME_RE), rv)
+        if ch:
+            done.append(T("{0}: сайти {1}", name, sites_str(lo["sites"], lo.get("except"))))
+    for name, ch in sorted(batch_obj(req.get("services", {}), "services").items()):
+        sv = st.get("services", {}).get(name) if isinstance(name, str) else None
+        if sv is None:
+            die(T("Сервісу {0} немає", name))
+        batch_obj(ch, f"services.{name}", ACCESS_PARTS["services"])
+        allow = set(sv.get("allow", []))
+        if "allow" in ch:
+            allow = set(batch_names(ch["allow"], f"services.{name}.allow", KEY_RE))
+        allow |= set(batch_names(ch.get("add", []), f"services.{name}.add", KEY_RE))
+        allow -= set(batch_names(ch.get("rm", []), f"services.{name}.rm", KEY_RE))
+        for who in allow - set(sv.get("allow", [])):
+            c = st["clients"].get(who)
+            if not c or c["status"] == "revoked":
+                die(T("Ключа {0} немає", who))
+        if ch:
+            sv["allow"] = sorted(allow)
+            done.append(T("{0}: доступ мають {1}", name, ", ".join(sv["allow"]) or T("ніхто")))
+    for name in req.get("sites", {}):
+        check_site_access(name, st["sites"][name])
+    return done
+
+
+def cmd_access_apply(a):
+    raw = sys.stdin.read(ACCESS_MAX + 1)
+    if len(raw) > ACCESS_MAX:
+        die(T("access apply: пакет більший за {0} КБ", ACCESS_MAX // 1024))
+    try:
+        req = json.loads(raw or "{}")
+    except (ValueError, RecursionError) as ex:
+        die(T("access apply: не JSON ({0})", ex))
+    with Lock():
+        st = load()
+        old = copy.deepcopy(st)
+        old.pop("_migrated", None)
+        done = access_apply(st, req)
+        changed = {k: v for k, v in st.items() if k != "_migrated"} != old
+        if changed and not a.dry_run:
+            try:
+                apply(st, wg=False)
+            except SystemExit:
+                try:
+                    apply(old, wg=False)      # put the previous configs back; the state was not touched
+                except SystemExit:
+                    pass
+                raise
+            save(st)
+    if changed and not a.dry_run:
+        log(T("EVENT:security Доступи змінено пакетом: ") + "; ".join(done))
+    print(json.dumps({"ok": True, "dry_run": bool(a.dry_run), "changed": changed, "changes": done}, ensure_ascii=False))
+
+
 # ---- CLI -------------------------------------------------------------------
 # The panel runs as user vpnadmin and calls wgctl through sudo. If the panel were compromised, sudo would give
 # an attacker any wgctl command as root, so only what the panel really uses is allowed.
@@ -5554,8 +5977,9 @@ def cmd_location(a):
 PANEL_USER = "vpnadmin"
 PANEL_CMDS = {"status", "list", "show", "move", "rename", "log", "conf", "qr", "server", "config", "history", "visits",
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
-PANEL_SUBCMDS = {"location": {"add", "set", "rm", "list", "conf", "reissue"}, "site": {"add", "set", "rm", "list"}, "tcp": {"add", "set", "rm", "allow", "deny", "list"},
-             "notify": {"show", "set", "test", "groups", "create-group"}, "backup": {"run", "status"}}
+PANEL_SUBCMDS = {"location": {"add", "set", "rm", "list", "conf", "reissue"}, "site": {"add", "set", "rm", "list", "grant", "revoke"}, "tcp": {"add", "set", "rm", "allow", "deny", "list"},
+             "notify": {"show", "set", "test", "groups", "create-group"}, "backup": {"run", "status"},
+             "access": {"apply"}}
 PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
 
 
@@ -5565,7 +5989,7 @@ def panel_allowed(a):
     if a.cmd == "sso":                       # users and the home page; the portal address stays SSH-only
         return getattr(a, "backend", None) is None and (
             a.sso_cmd in (None, "portal", "oidc") or getattr(a, "ucmd", None) in PANEL_SSO_USER)
-    sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "notify": "ncmd", "backup": "bcmd"}.get(a.cmd)
+    sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "notify": "ncmd", "backup": "bcmd", "access": "acmd"}.get(a.cmd)
     return bool(sub) and getattr(a, sub, None) in PANEL_SUBCMDS.get(a.cmd, ())
 
 
@@ -5664,7 +6088,10 @@ def main():
     p.add_argument("--phone", help=T("+380XXXXXXXXX або none"))
     p.add_argument("--notes", help=T("довгі нотатки"))
     p.add_argument("--ssh", help=T("on/off або порт: SSH на цей сервер для всіх ключів з роллю адмін (TCP-сервіс)"))
-    p.add_argument("--owner", help=T("користувач SSO, якому належить ключ (для його головної сторінки), або none"))
+    p.add_argument("--owners", help=T("користувачі SSO, яким належить ключ (для їхніх головних сторінок), через кому, або none"))
+    p.add_argument("--owner-add", action="append", metavar=T("КОРИСТУВАЧ"), help=T("додати власника ключа"))
+    p.add_argument("--owner-rm", action="append", metavar=T("КОРИСТУВАЧ"), help=T("прибрати власника ключа"))
+    p.add_argument("--owner", help=T("те саме, що --owners (один власник замість усіх), або none"))
     p.set_defaults(f=cmd_set)
 
     p = sp.add_parser("sso", help=T("портал SSO (Authelia) для сайтів з --sso on"))
@@ -5775,16 +6202,35 @@ def main():
                    help=T("пропускати на бекенд лише ці шляхи (/api/*,/hook/*), решта отримує 404 на хабі; none — усі"))
     p.add_argument("--sso", help=T("on/off: пускати на сайт лише після входу через портал SSO (wgctl sso)"))
     p.add_argument("--sso-allow", metavar=T("ХТО"),
-                   help=T("кому з користувачів SSO можна на сайт: user1,group:назва; none — усім, хто увійшов"))
+                   help=T("(як у 1.x) кому з користувачів SSO можна на сайт: user1,group:назва; none — усім, хто увійшов. "
+                          "Краще: wgctl site grant"))
+    p.add_argument("--sso-roles", metavar=T("РОЛІ"), help=T("стандартні ролі, які приймає сайт: admin,user,viewer (типово всі)"))
+    p.add_argument("--sso-groups", metavar=T("ГРУПИ"), help=T("власні групи сайту через кому ([a-z0-9_-]), none — без груп"))
     p.add_argument("--home", help=T("on/off: показувати сайт на головній сторінці домену (off — для технічних сайтів: API, прийом даних)"))
     p.add_argument("--note")
     p.set_defaults(f=cmd_site_set)
+    p = site.add_parser("grant", help=T("дати користувачу чи групі SSO роль і групи на сайті"))
+    p.add_argument("name")
+    p.add_argument("who", help=T("користувач, group:назва (група SSO) або * (усі, хто увійшов)"))
+    p.add_argument("--role", required=True, choices=list(SSO_ROLES) + [PROFILE],
+                   help=T("роль на цьому сайті; profile — як у профілі користувача (його глобальна роль і групи)"))
+    p.add_argument("--groups", help=T("групи сайту через кому (лише разом із роллю)"))
+    p.set_defaults(f=cmd_site_grant)
+    p = site.add_parser("revoke", help=T("забрати призначення на сайті"))
+    p.add_argument("name")
+    p.add_argument("who")
+    p.set_defaults(f=lambda a: cmd_site_grant(a, revoke=True))
     p = site.add_parser("rm", help=T("видалити сайт"))
     p.add_argument("name")
     p.set_defaults(f=cmd_site_rm)
     p = site.add_parser("list", help=T("список сайтів"))
     p.add_argument("--json", action="store_true")
     p.set_defaults(f=cmd_site_list)
+
+    ac = sp.add_parser("access", help=T("доступи пакетом")).add_subparsers(dest="acmd", required=True)
+    p = ac.add_parser("apply", help=T("застосувати пакет змін доступів (JSON зі stdin): усе або нічого"))
+    p.add_argument("--dry-run", action="store_true", help=T("лише перевірити пакет"))
+    p.set_defaults(f=cmd_access_apply)
 
     nt = sp.add_parser("notify", help=T("сповіщення Signal")).add_subparsers(dest="ncmd")
     p = nt.add_parser("show", help=T("стан і налаштування"))
@@ -5968,6 +6414,8 @@ def main():
         die(T("Ця команда недоступна з вебпанелі: запустіть її з терміналу через SSH"))
     if not CFG and a.cmd != "init":
         die(T("Немає {0}. Спершу: sudo wgctl init", CONFIG_FILE))
+    if a.cmd != "init":
+        migrate_saved()
     for attr in ("name", "who"):
         if isinstance(getattr(a, attr, None), str):
             setattr(a, attr, getattr(a, attr).lower())
