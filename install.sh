@@ -88,8 +88,21 @@ report_tz() {
   systemctl daemon-reload
 }
 
+# passkeys in the panel (1.10) check signatures with python3-cryptography; without it the panel keeps TOTP only
+need_crypto() {
+  python3 -c 'import cryptography' 2>/dev/null && return 0
+  say "python3-cryptography for passkeys (Touch ID, YubiKey) in the panel"
+  if DEBIAN_FRONTEND=noninteractive apt-get install -y python3-cryptography >/dev/null 2>&1 ||
+     { apt-get update >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y python3-cryptography >/dev/null 2>&1; }; then
+    echo "Installed."
+  else
+    warn "could not install python3-cryptography: the panel works with password + TOTP only. Later: sudo apt install python3-cryptography && sudo systemctl restart vpnadmin"
+  fi
+}
+
 if [ "$MODE" = upgrade ]; then
   [ -f /etc/wgctl/config.toml ] || die "/etc/wgctl/config.toml not found; run without --upgrade first"
+  need_crypto
   install_files
   wgctl render
   systemctl restart vpnadmin 2>/dev/null || true
@@ -98,10 +111,10 @@ if [ "$MODE" = upgrade ]; then
 fi
 
 # ---- 1. packages -----------------------------------------------------------
-say "1/6 Packages: wireguard-tools nftables qrencode python3-maxminddb age curl, Caddy with the Cloudflare DNS plugin"
+say "1/6 Packages: wireguard-tools nftables qrencode python3-maxminddb python3-cryptography age curl, Caddy with the Cloudflare DNS plugin"
 if ask "Install them with apt?"; then
   apt-get update
-  DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools nftables qrencode python3-maxminddb age curl \
+  DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools nftables qrencode python3-maxminddb python3-cryptography age curl \
       debian-keyring debian-archive-keyring apt-transport-https gnupg
   if ! command -v caddy >/dev/null; then
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg

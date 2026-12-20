@@ -5,6 +5,7 @@
   vpnadmin passwd        change the password (over SSH, without the old password)
   vpnadmin reset-totp    new TOTP secret and new backup codes (if the phone is lost)
   vpnadmin backup-codes  new backup codes
+  vpnadmin reset-keys    remove all passkeys and trusted devices (if a key is lost), ends all sessions
   vpnadmin serve         run the panel on 127.0.0.1:8090 (systemd service)
 
 All VPN logic lives in wgctl; the panel calls it through sudo.
@@ -31,7 +32,15 @@ import urllib.parse
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = "1.8.0"
+try:                                     # passkeys need signature checks; without it the panel works with TOTP only
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes as _hashes
+    from cryptography.hazmat.primitives.asymmetric import ec as _ec, ed25519 as _ed25519, padding as _padding, rsa as _rsa
+    HAVE_CRYPTO = True
+except ImportError:
+    HAVE_CRYPTO = False
+
+VERSION = "1.10.0"
 
 
 def _load_config():
@@ -92,7 +101,31 @@ BIND = os.environ.get("VPNADMIN_BIND", "127.0.0.1")
 PORT = int(os.environ.get("VPNADMIN_PORT", "8090"))
 ORIGIN = os.environ.get("VPNADMIN_ORIGIN", f"https://{cfg('panel', 'subdomain', 'vpnadmin')}.{DOMAIN}")
 COOKIE = os.environ.get("VPNADMIN_COOKIE", "__Host-vpnadmin")
-IDLE_SEC, MAX_SEC = 30 * 60, 12 * 3600
+RP_ID = urllib.parse.urlsplit(ORIGIN).hostname or "localhost"      # WebAuthn: passkeys belong to the panel's domain
+IDLE_CHOICES = (30, 60, 120, 240, 480, 720, 1440)                  # minutes without activity
+MAX_CHOICES = (1, 3, 7, 14, 30)                                     # days from sign-in
+
+
+def session_limits(conf=None):
+    """(idle seconds, max seconds) from [panel] in config.toml; unknown values fall back to 4 h and 7 days."""
+    conf = CFG if conf is None else conf
+    p = conf.get("panel", {})
+    try:
+        idle = int(p.get("session_idle_min", 240))
+    except (TypeError, ValueError):
+        idle = 240
+    try:
+        mx = int(p.get("session_max_days", 7))
+    except (TypeError, ValueError):
+        mx = 7
+    idle = idle if idle in IDLE_CHOICES else 240
+    mx = mx if mx in MAX_CHOICES else 7
+    return idle * 60, max(mx * 86400, idle * 60)
+
+
+IDLE_SEC, MAX_SEC = session_limits()
+TRUST_DAYS = 30                          # "remember this device"
+DEV_COOKIE = COOKIE + "-dev"
 INACTIVE_DAYS = int(cfg("policy", "inactive_days", 60))      # as in wgctl
 FAIL_LIMIT, FAIL_WINDOW = 5, 15 * 60
 FRESH_SEC = 5 * 60                       # after a TOTP code, critical actions need no repeat for this long
@@ -191,6 +224,257 @@ def backup_check(auth, code):
     return False
 
 
+# ---- WebAuthn (passkeys: Touch ID, iCloud Keychain, YubiKey) ------------------
+# Only what the panel needs: a minimal CBOR decoder, COSE public keys (ES256, EdDSA, RS256),
+# "none" attestation for registration and assertion checks with challenge, origin, RP ID, UV and the counter.
+COSE_ES256, COSE_EDDSA, COSE_RS256 = -7, -8, -257
+COSE_ALGS = (COSE_EDDSA, COSE_ES256, COSE_RS256)
+
+
+class WebAuthnError(ValueError):
+    pass
+
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def unb64u(s):
+    s = str(s or "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]*", s) or len(s) > 8192:
+        raise WebAuthnError("bad base64url")
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def cbor_decode(data, pos=0, depth=0):
+    """One CBOR item from data[pos:] -> (value, next position). Definite lengths only, as WebAuthn uses."""
+    if depth > 16:
+        raise WebAuthnError("CBOR too deep")
+    if pos >= len(data):
+        raise WebAuthnError("CBOR truncated")
+    ib = data[pos]
+    major, info = ib >> 5, ib & 0x1F
+    pos += 1
+    if info < 24:
+        arg = info
+    elif info in (24, 25, 26, 27):
+        n = 1 << (info - 24)
+        if pos + n > len(data):
+            raise WebAuthnError("CBOR truncated")
+        arg = int.from_bytes(data[pos:pos + n], "big")
+        pos += n
+    else:
+        raise WebAuthnError("CBOR: indefinite or reserved length")
+    if major == 0:
+        return arg, pos
+    if major == 1:
+        return -1 - arg, pos
+    if major in (2, 3):
+        if pos + arg > len(data):
+            raise WebAuthnError("CBOR truncated")
+        raw = bytes(data[pos:pos + arg])
+        if major == 3:
+            try:
+                raw = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                raise WebAuthnError("CBOR: bad text") from None
+        return raw, pos + arg
+    if major == 4:
+        if arg > 1024:
+            raise WebAuthnError("CBOR: array too long")
+        out = []
+        for _ in range(arg):
+            v, pos = cbor_decode(data, pos, depth + 1)
+            out.append(v)
+        return out, pos
+    if major == 5:
+        if arg > 1024:
+            raise WebAuthnError("CBOR: map too long")
+        out = {}
+        for _ in range(arg):
+            k, pos = cbor_decode(data, pos, depth + 1)
+            if isinstance(k, (list, dict)):
+                raise WebAuthnError("CBOR: bad map key")
+            v, pos = cbor_decode(data, pos, depth + 1)
+            out[k] = v
+        return out, pos
+    if major == 6:                                     # a tag: the value itself is enough here
+        return cbor_decode(data, pos, depth + 1)
+    if info == 20:
+        return False, pos
+    if info == 21:
+        return True, pos
+    if info in (22, 23):
+        return None, pos
+    raise WebAuthnError("CBOR: floats are not used in WebAuthn")
+
+
+def cbor_loads(data):
+    v, pos = cbor_decode(data)
+    if pos != len(data):
+        raise WebAuthnError("CBOR: trailing bytes")
+    return v
+
+
+def cose_alg(cose):
+    """Checks a COSE public key (dict) and returns its algorithm."""
+    alg, kty = cose.get(3), cose.get(1)
+    if alg == COSE_ES256 and kty == 2 and cose.get(-1) == 1 and \
+            isinstance(cose.get(-2), bytes) and len(cose[-2]) == 32 and isinstance(cose.get(-3), bytes) and len(cose[-3]) == 32:
+        return alg
+    if alg == COSE_EDDSA and kty == 1 and cose.get(-1) == 6 and isinstance(cose.get(-2), bytes) and len(cose[-2]) == 32:
+        return alg
+    if alg == COSE_RS256 and kty == 3 and isinstance(cose.get(-1), bytes) and len(cose[-1]) >= 256 and isinstance(cose.get(-2), bytes):
+        return alg
+    raise WebAuthnError("unsupported key type")
+
+
+def cose_verify(cose, sig, data):
+    """Signature check with the credential's public key; False when it does not match."""
+    if not HAVE_CRYPTO:
+        raise WebAuthnError("python3-cryptography is not installed")
+    alg = cose_alg(cose)
+    try:
+        if alg == COSE_ES256:
+            pub = _ec.EllipticCurvePublicNumbers(int.from_bytes(cose[-2], "big"), int.from_bytes(cose[-3], "big"),
+                                                 _ec.SECP256R1()).public_key()
+            pub.verify(sig, data, _ec.ECDSA(_hashes.SHA256()))
+        elif alg == COSE_EDDSA:
+            _ed25519.Ed25519PublicKey.from_public_bytes(cose[-2]).verify(sig, data)
+        else:
+            pub = _rsa.RSAPublicNumbers(int.from_bytes(cose[-2], "big"), int.from_bytes(cose[-1], "big")).public_key()
+            pub.verify(sig, data, _padding.PKCS1v15(), _hashes.SHA256())
+        return True
+    except (InvalidSignature, ValueError):
+        return False
+
+
+def parse_auth_data(ad, attested=False):
+    """authenticatorData -> dict(rp_hash, flags, count[, cred_id, cose, cose_raw])."""
+    if len(ad) < 37:
+        raise WebAuthnError("authenticator data too short")
+    out = {"rp_hash": ad[:32], "flags": ad[32], "count": int.from_bytes(ad[33:37], "big")}
+    if attested:
+        if not out["flags"] & 0x40 or len(ad) < 55:
+            raise WebAuthnError("no credential in authenticator data")
+        n = int.from_bytes(ad[53:55], "big")
+        if n < 16 or n > 1023 or len(ad) < 55 + n:
+            raise WebAuthnError("bad credential id")
+        out["cred_id"] = ad[55:55 + n]
+        cose, end = cbor_decode(ad, 55 + n)
+        if not isinstance(cose, dict):
+            raise WebAuthnError("bad public key")
+        out["cose"], out["cose_raw"] = cose, ad[55 + n:end]
+    return out
+
+
+def check_client_data(cdj, kind, challenge):
+    try:
+        cd = json.loads(cdj.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise WebAuthnError("bad client data") from None
+    if not isinstance(cd, dict) or cd.get("type") != kind:
+        raise WebAuthnError("wrong ceremony type")
+    if not same(cd.get("challenge", ""), b64u(challenge)):
+        raise WebAuthnError("challenge does not match")
+    if cd.get("origin") != ORIGIN:
+        raise WebAuthnError("origin does not match")
+    if cd.get("crossOrigin") is True:
+        raise WebAuthnError("cross-origin request")
+
+
+def check_flags(ad):
+    if not hmac.compare_digest(ad["rp_hash"], hashlib.sha256(RP_ID.encode()).digest()):
+        raise WebAuthnError("RP ID does not match")
+    if not ad["flags"] & 0x01:
+        raise WebAuthnError("user not present")
+    if not ad["flags"] & 0x04:
+        raise WebAuthnError("user not verified (PIN or biometrics required)")
+
+
+def wa_register(challenge, cdj, att_obj):
+    """navigator.credentials.create() result -> a new credential record (no attestation statement is trusted)."""
+    check_client_data(cdj, "webauthn.create", challenge)
+    att = cbor_loads(att_obj)
+    if not isinstance(att, dict) or not isinstance(att.get("authData"), bytes):
+        raise WebAuthnError("bad attestation object")
+    ad = parse_auth_data(att["authData"], attested=True)
+    check_flags(ad)
+    alg = cose_alg(ad["cose"])
+    return {"id": b64u(ad["cred_id"]), "pk": b64u(ad["cose_raw"]), "alg": alg, "count": ad["count"]}
+
+
+def wa_assert(cred, challenge, cdj, auth_data, sig):
+    """navigator.credentials.get() result against a stored credential. Returns the new signature counter."""
+    check_client_data(cdj, "webauthn.get", challenge)
+    ad = parse_auth_data(auth_data)
+    check_flags(ad)
+    if not cose_verify(cbor_loads(unb64u(cred["pk"])), sig, auth_data + hashlib.sha256(cdj).digest()):
+        raise WebAuthnError("bad signature")
+    old = int(cred.get("count", 0))
+    if (ad["count"] or old) and ad["count"] <= old:          # synced passkeys keep 0; a key going back was cloned
+        raise WebAuthnError("signature counter went back")
+    return ad["count"]
+
+
+def find_cred(auth, cid):
+    return next((c for c in auth.get("webauthn", []) if same(c["id"], cid)), None)
+
+
+def user_handle(auth):
+    """A stable random user id for passkeys (created once)."""
+    if not auth.get("user_handle"):
+        auth["user_handle"] = b64u(secrets.token_bytes(16))
+    return auth["user_handle"]
+
+
+def wa_ready(auth):
+    """Passkeys can be used: the library is installed and at least one key is registered."""
+    return HAVE_CRYPTO and bool(auth.get("webauthn"))
+
+
+# ---- trusted devices: an HMAC-signed cookie, bound to the WG admin address and to the auth epoch ----
+def dev_key(auth):
+    if not auth.get("device_key"):
+        auth["device_key"] = secrets.token_hex(32)
+    return bytes.fromhex(auth["device_key"])
+
+
+def dev_sign(auth, payload):
+    raw = b64u(json.dumps(payload, separators=(",", ":")).encode())
+    return raw + "." + b64u(hmac.new(dev_key(auth), raw.encode(), hashlib.sha256).digest())
+
+
+def dev_cookie(auth, ip, ua, now=None):
+    """Remembers this device: a record in auth.json (to list and forget it) and the signed cookie value."""
+    now = int(now or time.time())
+    auth["trusted"] = [d for d in auth.get("trusted", []) if d.get("until", 0) > now][-19:]
+    did = secrets.token_urlsafe(9)
+    auth["trusted"].append({"id": did, "ip": ip, "ua": ua[:120], "added": now, "until": now + TRUST_DAYS * 86400, "used": now})
+    return dev_sign(auth, {"d": did, "ip": ip, "e": auth.get("epoch", 1), "x": now + TRUST_DAYS * 86400})
+
+
+def dev_check(auth, value, ip, now=None):
+    """The trusted-device record for a cookie value, or None (forged, expired, another IP, older epoch, forgotten)."""
+    now = now or time.time()
+    if not value or "." not in value or not auth.get("device_key"):
+        return None
+    raw, sig = value.rsplit(".", 1)
+    good = b64u(hmac.new(dev_key(auth), raw.encode(), hashlib.sha256).digest())
+    if not same(sig, good):
+        return None
+    try:
+        p = json.loads(unb64u(raw))
+    except (WebAuthnError, ValueError):
+        return None
+    if not isinstance(p, dict) or p.get("x", 0) < now or p.get("ip") != ip or p.get("e") != auth.get("epoch", 1):
+        return None
+    d = next((d for d in auth.get("trusted", []) if d.get("id") == p.get("d")), None)
+    if not d or d.get("until", 0) < now or d.get("ip") != ip:
+        return None
+    return d
+
+
 _auth_lock = threading.Lock()
 
 
@@ -282,6 +566,17 @@ def cli_reset_totp():
     save_auth(auth)
     print_codes(codes)
     print(T("TOTP скинуто, старі резервні коди більше не діють."))
+
+
+def cli_reset_keys():
+    auth = load_auth()
+    n, d = len(auth.get("webauthn", [])), len(auth.get("trusted", []))
+    auth["webauthn"], auth["trusted"] = [], []
+    auth["epoch"] = auth.get("epoch", 1) + 1
+    save_auth(auth)
+    event(T("Через SSH видалено всі ключі входу ({0}) і довірені пристрої ({1})", n, d), "critical", "🔑")
+    print(T("Видалено ключів входу: {0}, довірених пристроїв: {1}. Усі сесії завершено.", n, d))
+    print(T("Вхід: пароль і код із застосунку. Новий ключ додайте в Налаштуваннях → Панель."))
 
 
 def cli_backup_codes():
@@ -514,7 +809,11 @@ FAILS = {}
 _lock = threading.Lock()
 
 
-def new_session(ip, ua, epoch):
+LOGIN_CH = {}                            # passkey sign-in challenges: id -> (bytes, time, ip)
+CH_SEC = 90
+
+
+def new_session(ip, ua, epoch, how=""):
     tok = secrets.token_urlsafe(32)
     t = time.time()
     with _lock:
@@ -524,7 +823,7 @@ def new_session(ip, ua, epoch):
             SESSIONS.pop(min(SESSIONS, key=lambda k: SESSIONS[k]["seen"]), None)
         # fresh=0: critical actions need a code even right after login
         SESSIONS[tok] = {"tok": tok, "csrf": secrets.token_urlsafe(24), "created": t, "seen": t, "ip": ip,
-                         "ua": ua[:120], "fresh": 0, "code_fails": 0, "made": {}, "flash": [], "epoch": epoch}
+                         "ua": ua[:120], "fresh": 0, "code_fails": 0, "made": {}, "flash": [], "epoch": epoch, "how": how}
     return tok
 
 
@@ -599,11 +898,13 @@ class H(http.server.BaseHTTPRequestHandler):
         return tok, s
 
     def send(self, code, body, ctype="text/html; charset=utf-8", headers=None):
+        """headers: a dict, or a list of pairs when a name repeats (two Set-Cookie)."""
         data = body.encode() if isinstance(body, str) else body
+        headers = list(headers.items()) if isinstance(headers, dict) else list(headers or [])
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        if "Cache-Control" not in (headers or {}):
+        if "Cache-Control" not in {k for k, _ in headers}:
             self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
@@ -615,7 +916,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
-        for k, v in (headers or {}).items():
+        for k, v in headers:
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
@@ -624,7 +925,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(303)
         self.send_header("Location", to)
         self.send_header("Content-Length", "0")
-        for k, v in (headers or {}).items():
+        for k, v in (headers.items() if isinstance(headers, dict) else headers or []):
             self.send_header(k, v)
         self.end_headers()
 
@@ -661,7 +962,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.send(200, FONT_BIN[mf.group(1)], "font/woff2",
                                  {"Cache-Control": "public, max-age=2592000, immutable"})
             if path == "/login":
+                self.qs_login = qs
                 return self.login(method)
+            if path in ("/login/wa/options", "/login/wa") and method == "POST":
+                return self.login_wa(path)
             self.qs = qs
             tok, s = self.session()
             if not s:
@@ -684,6 +988,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 if qs.get("f"):                                   # 1.x: key filters lived on the overview
                     raise Redirect("/keys?f=" + urllib.parse.quote(qs["f"][0]))
                 body = self.page_overview(s, qs.get("cat", [""])[0], qs.get("client", [""])[0], qs.get("n", [""])[0])
+            elif path in ("/wa/options", "/wa/register", "/wa/confirm") and method == "POST":
+                return self.wa_api(s, path, f)
             elif path == "/api/search" and method == "GET":
                 return self.send(200, json.dumps(self.search_index(), ensure_ascii=False),
                                  "application/json; charset=utf-8")
@@ -868,36 +1174,140 @@ class H(http.server.BaseHTTPRequestHandler):
 
     @staticmethod
     def code_field(fid="code", required=False, label=T("Код із застосунку")):
-        return (f'<div><label class="f" for="{fid}">{label}</label><input class="code" type="text" id="{fid}" name="code" '
-                f'inputmode="numeric" autocomplete="one-time-code" placeholder="123456"{" required" if required else ""}></div>')
+        """TOTP field for critical actions; with a passkey registered, a touch of the key works instead (app.js)."""
+        touch = ""
+        try:
+            if wa_ready(load_auth()):
+                touch = (f'<button type="button" class="btn wa-touch" data-variant="outline" data-wa-confirm hidden '
+                         f'title="{T("Підтвердити дотиком ключа (Touch ID, YubiKey)")}">{icon("fingerprint")}{T("Ключем")}</button>')
+        except (OSError, ValueError):
+            pass
+        return (f'<div><label class="f" for="{fid}">{label}</label><div class="code-row"><input class="code" type="text" id="{fid}" name="code" '
+                f'inputmode="numeric" autocomplete="one-time-code" placeholder="123456"{" required" if required else ""}>{touch}</div></div>')
 
     # -- login
+    def cookie_val(self, name):
+        m = re.search(rf"(?:^|;\s*){re.escape(name)}=([\w.-]+)", self.headers.get("Cookie", ""))
+        return m.group(1) if m else ""
+
+    def send_json(self, obj, code=200, headers=None):
+        self.send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", headers)
+
+    def signed_in(self, auth, ip, how, dev_val=None, flash=None):
+        """A new session after a full sign-in -> Set-Cookie headers (session, and the trusted device if asked)."""
+        tok = new_session(ip, self.headers.get("User-Agent", ""), auth.get("epoch", 1), how)
+        if flash:
+            self.flash(SESSIONS[tok], *flash)
+        hdr = [("Set-Cookie", f"{COOKIE}={tok}; Path=/; Secure; HttpOnly; SameSite=Strict")]
+        if dev_val:
+            hdr.append(("Set-Cookie", f"{DEV_COOKIE}={dev_val}; Path=/; Max-Age={TRUST_DAYS * 86400}; Secure; HttpOnly; SameSite=Strict"))
+        return hdr
+
+    def login_failed(self, n, ip):
+        # only the first failure and the lockout go to Signal, no spam during brute force
+        if n == 1:
+            event(T("Невдала спроба входу в панель з {0}", ip), "warning", "🔐")
+        elif n == FAIL_LIMIT:
+            event(T("Вхід із {0} заблоковано на 15 хв: {1} невдалих спроб", ip, n), "critical", "⛔")
+
+    def login_wa(self, path):
+        """Passkey sign-in: /login/wa/options gives a challenge, /login/wa checks the assertion."""
+        ip = self.ip()
+        if not self.same_origin():
+            return self.send_json({"error": T("Запит відхилено")}, 403)
+        f = self.form()
+        if locked(ip):
+            return self.send_json({"error": T("Забагато невдалих спроб. Спробуйте через 15 хвилин.")}, 429)
+        try:
+            auth = load_auth()
+        except OSError:
+            return self.send_json({"error": T("Обліковий запис не створено: vpnadmin setup")}, 503)
+        if not wa_ready(auth):
+            return self.send_json({"error": T("Ключі входу не налаштовані")}, 400)
+        t = time.time()
+        if path == "/login/wa/options":
+            cid, ch = secrets.token_urlsafe(16), secrets.token_bytes(32)
+            with _lock:
+                for k in [k for k, v in LOGIN_CH.items() if t - v[1] > CH_SEC]:
+                    LOGIN_CH.pop(k, None)
+                while len(LOGIN_CH) >= 64:
+                    LOGIN_CH.pop(min(LOGIN_CH, key=lambda k: LOGIN_CH[k][1]), None)
+                LOGIN_CH[cid] = (ch, t, ip)
+            return self.send_json({"cid": cid, "challenge": b64u(ch), "rpId": RP_ID, "timeout": CH_SEC * 1000,
+                                   "userVerification": "required"})
+        with _lock:
+            ent = LOGIN_CH.pop(str(f.get("cid", "")), None)
+        if not ent or t - ent[1] > CH_SEC or ent[2] != ip:
+            return self.send_json({"error": T("Час вийшов, спробуйте ще раз")}, 400)
+        dev_val, name = None, ""
+        with _auth_lock:
+            auth = load_auth()
+            cred = find_cred(auth, f.get("id", ""))
+            try:
+                if not cred:
+                    raise WebAuthnError("unknown credential")
+                uh = str(f.get("uh", ""))
+                if uh and not same(uh, auth.get("user_handle", "")):
+                    raise WebAuthnError("user handle does not match")
+                cred["count"] = wa_assert(cred, ent[0], unb64u(f.get("cdj")), unb64u(f.get("ad")), unb64u(f.get("sig")))
+                ok = True
+            except WebAuthnError as ex:
+                sys.stderr.write(f"passkey sign-in from {ip} refused: {ex}\n")
+                ok = False
+            if ok:
+                cred["used"] = int(t)
+                name = cred.get("name", "")
+                dev = dev_check(auth, self.cookie_val(DEV_COOKIE), ip)
+                if dev:
+                    dev["used"] = int(t)
+                elif f.get("remember"):
+                    dev_val = dev_cookie(auth, ip, self.headers.get("User-Agent", ""))
+                save_auth(auth)
+            else:
+                n = failed(ip)
+        if not ok:
+            self.login_failed(n, ip)
+            return self.send_json({"error": T("Ключ не підійшов. Спробуйте ще раз або увійдіть паролем і кодом.")}, 401)
+        event(T("Вхід у панель з {0}: ключ «{1}»", ip, name), "warning", "🔓")
+        return self.send_json({"ok": True, "to": "/"}, 200, self.signed_in(auth, ip, "passkey", dev_val))
+
     def login(self, method):
         ip = self.ip()
         err = ""
+        try:
+            auth = load_auth()
+        except OSError:
+            return self.send(503, T("Обліковий запис не створено: vpnadmin setup"), "text/plain; charset=utf-8")
+        dev = dev_check(auth, self.cookie_val(DEV_COOKIE), ip)
         if method == "POST":
             f = self.form()
             if not self.same_origin():
                 return self.send(403, T("Запит відхилено"), "text/plain; charset=utf-8")
+            how, dev_val, used_backup = "", None, False
             # the lockout check is inside the lock: parallel requests cannot bypass the limit
             with _auth_lock:
                 if locked(ip):
                     err = T("Забагато невдалих спроб. Спробуйте через 15 хвилин.")
                     ok = None
                 else:
-                    try:
-                        auth = load_auth()
-                    except OSError:
-                        return self.send(503, T("Обліковий запис не створено: vpnadmin setup"), "text/plain; charset=utf-8")
-                    # scrypt always runs: response time does not reveal whether the login was right
-                    pw_ok = check_pw(auth["pw"], str(f.get("password", ""))[:1024])
-                    ok = pw_ok
+                    auth = load_auth()
+                    dev = dev_check(auth, self.cookie_val(DEV_COOKIE), ip)
+                    pw = str(f.get("password", ""))[:1024]
                     code = str(f.get("code", ""))
-                    used_backup = False
-                    if ok and not totp_check(auth, code):
-                        used_backup = backup_check(auth, code)
-                        ok = used_backup
+                    if dev and not pw:
+                        # a trusted device: the code from the app is enough (backup codes still need the password)
+                        ok, how = totp_check(auth, code), "device"
+                    else:
+                        # scrypt always runs: response time does not reveal whether the login was right
+                        ok, how = check_pw(auth["pw"], pw), "totp"
+                        if ok and not totp_check(auth, code):
+                            used_backup = backup_check(auth, code)
+                            ok, how = used_backup, "backup"
                     if ok:
+                        if dev:
+                            dev["used"] = int(time.time())
+                        elif f.get("remember"):
+                            dev_val = dev_cookie(auth, ip, self.headers.get("User-Agent", ""))
                         save_auth(auth)
                     else:
                         n = failed(ip)
@@ -905,26 +1315,39 @@ class H(http.server.BaseHTTPRequestHandler):
                 pass                                   # locked out, nothing is computed
             elif ok:
                 left = sum(1 for r in auth["backup"] if not r["used"])
-                tok = new_session(ip, self.headers.get("User-Agent", ""), auth.get("epoch", 1))
-                s = SESSIONS[tok]
-                if used_backup:
-                    self.flash(s, "warn", T("Вхід за резервним кодом. Лишилось кодів: {0}. Якщо телефон втрачено, скиньте TOTP: vpnadmin reset-totp (через SSH).", left))
-                event(T("Вхід у панель з {0}", ip) + (T(" (резервний код)") if used_backup else ""),
-                      "critical" if used_backup else "warning", "🔓")
-                return self.redirect("/", {"Set-Cookie": f"{COOKIE}={tok}; Path=/; Secure; HttpOnly; SameSite=Strict"})
+                fl = ("warn", T("Вхід за резервним кодом. Лишилось кодів: {0}. Якщо телефон втрачено, скиньте TOTP: vpnadmin reset-totp (через SSH).", left)) if used_backup else None
+                word = {"device": T("довірений пристрій і код"), "totp": T("пароль і код"), "backup": T("пароль і резервний код")}[how]
+                event(T("Вхід у панель з {0}: {1}", ip, word), "critical" if used_backup else "warning", "🔓")
+                return self.redirect("/", self.signed_in(auth, ip, how, dev_val, fl))
             else:
-                # only the first failure and the lockout go to Signal, no spam during brute force
-                if n == 1:
-                    event(T("Невдала спроба входу в панель з {0}", ip), "warning", "🔐")
-                elif n == FAIL_LIMIT:
-                    event(T("Вхід із {0} заблоковано на 15 хв: {1} невдалих спроб", ip, n), "critical", "⛔")
-                err = T("Невірний пароль або код.")
-        body = T("<div class=\"login\"><span class=\"logo\">{0}</span><div class=\"panel\">\n<h2>Вхід у панель</h2>{1}\n<form method=\"post\" action=\"/login\" autocomplete=\"on\">\n<input type=\"text\" name=\"user\" value=\"{2}\" autocomplete=\"username\" hidden>\n<label class=\"f\" for=\"p\">Пароль</label><input type=\"password\" id=\"p\" name=\"password\" autocomplete=\"current-password\" required autofocus>\n<label class=\"f\" for=\"c\">Код із застосунку або резервний код</label>\n<input type=\"text\" id=\"c\" name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"123456\" required>\n<div class=\"row\"><button class=\"btn\">Увійти</button></div></form>\n<p class=\"small muted\">Телефону з кодами немає під рукою? Введіть резервний код (xxxx-xxxx) або скиньте TOTP через SSH: vpnadmin reset-totp.</p></div></div>", e(BRAND), f'<div class="note bad">{e(err)}</div>' if err else '', "admin")
-        page = self.head(T("Вхід")) + f'<body class="bare">{body}</body></html>'
+                self.login_failed(n, ip)
+                err = T("Невірний код.") if dev and not f.get("password") else T("Невірний пароль або код.")
+        quick = bool(dev) and not self.qs_login.get("pw")
+        wa = ""
+        if wa_ready(auth):
+            wa = T("<div class=\"wa-login\" data-wa-login hidden><button type=\"button\" class=\"btn wa-btn\" data-wa-login-btn>{0}Увійти з ключем</button>\n<p class=\"small muted\">Touch ID, passkey з iCloud Keychain або YubiKey.</p><p class=\"note bad wa-err\" hidden></p><div class=\"or\"><span>або</span></div></div>", icon("fingerprint"))
+        if quick:
+            pwf = T("<p class=\"note ok\">Цей пристрій довірений: вистачає коду з застосунку.</p>")
+            codef = T("<label class=\"f\" for=\"c\">Код із застосунку</label>\n<input type=\"text\" id=\"c\" name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"123456\" required autofocus>")
+            rem = ""
+            foot = T("<p class=\"small muted\">Немає телефона під рукою? <a href=\"/login?pw=1\">Увійти з паролем і резервним кодом</a>.</p>")
+        else:
+            pwf = T("<label class=\"f\" for=\"p\">Пароль</label><input type=\"password\" id=\"p\" name=\"password\" autocomplete=\"current-password\" required autofocus>")
+            codef = T("<label class=\"f\" for=\"c\">Код із застосунку або резервний код</label>\n<input type=\"text\" id=\"c\" name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"123456\" required>")
+            rem = "" if dev else T("<label class=\"check\"><input type=\"checkbox\" name=\"remember\" value=\"1\" data-wa-remember>Запам'ятати цей пристрій на {0} днів</label>", TRUST_DAYS)
+            foot = T("<p class=\"small muted\">Телефону з кодами немає під рукою? Введіть резервний код (xxxx-xxxx) або скиньте TOTP через SSH: vpnadmin reset-totp. Загубили ключ: vpnadmin reset-keys.</p>")
+        body = (f'<div class="login"><span class="logo">{e(BRAND)}</span><div class="panel"><h2>{T("Вхід у панель")}</h2>'
+                + (f'<div class="note bad">{e(err)}</div>' if err else "") + wa
+                + '<form method="post" action="/login" autocomplete="on">'
+                + '<input type="text" name="user" value="admin" autocomplete="username webauthn" hidden>'
+                + pwf + codef + rem + f'<div class="row"><button class="btn">{T("Увійти")}</button></div></form>' + foot + "</div></div>")
+        page = (self.head(T("Вхід")) + f'<body class="bare">{body}'
+                f'<script src="/static/app.js?v={ASSET_V["/static/app.js"]}"></script></body></html>')
         self.send(200 if not err else 401, page)
 
     def need_code(self, s, f):
-        """Re-confirmation with a TOTP code for critical actions. 5 wrong codes end the session."""
+        """Re-confirmation for critical actions: a TOTP code, or a touch of a passkey a moment ago (fresh).
+        5 wrong codes end the session."""
         if not str(f.get("code", "")).strip():
             return time.time() - s.get("fresh", 0) < FRESH_SEC     # an empty field does not count as an attempt
         with _auth_lock:
@@ -935,12 +1358,91 @@ class H(http.server.BaseHTTPRequestHandler):
         if ok:
             s["fresh"], s["code_fails"] = time.time(), 0
             return True
+        self.code_failed(s)
+        return False
+
+    def code_failed(self, s):
         s["code_fails"] = s.get("code_fails", 0) + 1
         if s["code_fails"] >= CODE_FAILS:
             SESSIONS.pop(s.get("tok"), None)
             event(T("Сесію з {0} завершено: {1} невірних кодів підтвердження", s['ip'], CODE_FAILS), "critical", "⛔")
             raise Redirect("/login")
-        return False
+
+    def wa_api(self, s, path, f):
+        """Passkeys inside a session: registration and confirming a critical action with a touch."""
+        t = time.time()
+        if path == "/wa/options":
+            kind = f.get("kind")
+            auth = load_auth()
+            if not HAVE_CRYPTO:
+                return self.send_json({"error": T("Немає python3-cryptography: sudo apt install python3-cryptography")}, 400)
+            ch = secrets.token_bytes(32)
+            if kind == "reg":
+                if not self.need_code(s, f):
+                    return self.send_json({"error": T("Потрібен правильний код із застосунку або дотик ключа")}, 403)
+                with _auth_lock:
+                    auth = load_auth()
+                    uh = user_handle(auth)
+                    save_auth(auth)
+                s["wa"] = {"ch": b64u(ch), "t": t, "k": "reg"}
+                return self.send_json({
+                    "challenge": b64u(ch), "rp": {"id": RP_ID, "name": BRAND},
+                    "user": {"id": uh, "name": auth.get("user", "admin"), "displayName": f"{auth.get('user', 'admin')} · {BRAND}"},
+                    "pubKeyCredParams": [{"type": "public-key", "alg": a} for a in COSE_ALGS],
+                    "timeout": 120000, "attestation": "none",
+                    "authenticatorSelection": {"residentKey": "required", "requireResidentKey": True, "userVerification": "required"},
+                    "excludeCredentials": [{"type": "public-key", "id": c["id"]} for c in auth.get("webauthn", [])]})
+            if kind == "confirm":
+                if not wa_ready(auth):
+                    return self.send_json({"error": T("Ключі входу не налаштовані")}, 400)
+                s["wa"] = {"ch": b64u(ch), "t": t, "k": "confirm"}
+                return self.send_json({"challenge": b64u(ch), "rpId": RP_ID, "timeout": CH_SEC * 1000, "userVerification": "required",
+                                       "allowCredentials": [{"type": "public-key", "id": c["id"]} for c in auth.get("webauthn", [])]})
+            raise ValueError("kind")
+        st = s.pop("wa", None)
+        want = "reg" if path == "/wa/register" else "confirm"
+        if not st or st.get("k") != want or t - st.get("t", 0) > (120 if want == "reg" else CH_SEC):
+            return self.send_json({"error": T("Час вийшов, спробуйте ще раз")}, 400)
+        ch = unb64u(st["ch"])
+        if want == "reg":
+            try:
+                rec = wa_register(ch, unb64u(f.get("cdj")), unb64u(f.get("ao")))
+            except WebAuthnError as ex:
+                sys.stderr.write(f"passkey registration refused: {ex}\n")
+                return self.send_json({"error": T("Ключ не вдалося додати: {0}", str(ex))}, 400)
+            with _auth_lock:
+                auth = load_auth()
+                if find_cred(auth, rec["id"]):
+                    return self.send_json({"error": T("Цей ключ уже додано")}, 400)
+                creds = auth.setdefault("webauthn", [])
+                name = re.sub(r"\s+", " ", str(f.get("name", ""))).strip()[:40] or T("Ключ {0}", len(creds) + 1)
+                rec.update(name=name, added=int(t), used=0)
+                creds.append(rec)
+                save_auth(auth)
+            event(T("Додано ключ входу в панель «{0}» з {1}", name, s["ip"]), "critical", "🔑")
+            self.flash(s, "ok", T("Ключ «{0}» додано. Тепер можна входити дотиком.", name))
+            return self.send_json({"ok": True})
+        with _auth_lock:
+            auth = load_auth()
+            cred = find_cred(auth, f.get("id", ""))
+            try:
+                if not cred:
+                    raise WebAuthnError("unknown credential")
+                cred["count"] = wa_assert(cred, ch, unb64u(f.get("cdj")), unb64u(f.get("ad")), unb64u(f.get("sig")))
+                cred["used"] = int(t)
+                save_auth(auth)
+                ok = True
+            except WebAuthnError as ex:
+                sys.stderr.write(f"passkey confirmation refused: {ex}\n")
+                ok = False
+        if not ok:
+            try:
+                self.code_failed(s)
+            except Redirect:
+                return self.send_json({"error": T("Сесію завершено"), "to": "/login"}, 401)
+            return self.send_json({"error": T("Ключ не підійшов")}, 401)
+        s["fresh"], s["code_fails"] = t, 0
+        return self.send_json({"ok": True})
 
     # -- shared blocks
     @staticmethod
@@ -2756,10 +3258,100 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.code_field("pc") + f'<button class="btn" name="act" value="portal_on">{T("Увімкнути")}</button>'
         return T("<section><h2>Головна сторінка</h2><div class=\"panel\"><p>{0}</p><form method=\"post\" class=\"row\">{1}{2}</form></div></section>", ptxt, self.csrf(s), pbtn)
 
+    HOW = {"passkey": T(" ключем"), "totp": T(" паролем і кодом"), "backup": T(" резервним кодом"), "device": T(" кодом на довіреному пристрої")}
+
+    def login_blocks(self, s, auth):
+        """Settings → Panel: sign-in keys, trusted devices, session length."""
+        cs = self.csrf(s)
+        creds = auth.get("webauthn", [])
+        if not HAVE_CRYPTO:
+            keys = T("<div class=\"note warn\">Для входу з passkey і YubiKey потрібен пакет python3-cryptography: <code>sudo apt install python3-cryptography && sudo systemctl restart vpnadmin</code>. Доти вхід паролем і кодом із застосунку.</div>")
+        else:
+            rows = "".join(
+                f'<div class="ln"><span class="when">{icon("fingerprint")}{e(c.get("name", ""))}</span>'
+                f'<span class="muted">{T("додано {0}, використано {1}", fmt_ts(c.get("added")), ago(c.get("used")))}</span>'
+                f'<details class="rm"><summary class="btn" data-variant="outline" data-size="sm">{T("Видалити")}</summary>'
+                f'<form method="post" data-confirm="{e(T("Видалити ключ «{0}»? Увійти ним більше не вийде.", c.get("name", "")))}">{cs}'
+                f'<input type="hidden" name="act" value="wa_rm"><input type="hidden" name="id" value="{e(c["id"])}">'
+                f'{self.code_field(f"rm{i}", True)}<div class="row"><button class="{btn_cls("btn danger")}">{T("Видалити ключ")}</button></div>'
+                f'</form></details></div>' for i, c in enumerate(creds)) or f'<p class="muted">{T("Ключів ще немає: вхід паролем і кодом із застосунку.")}</p>'
+            keys = (f'<div class="lines">{rows}</div>'
+                    + T("<form method=\"post\" class=\"wa-reg\" data-wa-reg>{0}<input type=\"hidden\" name=\"act\" value=\"wa_add\">\n<div class=\"g2\"><div><label class=\"f\" for=\"wan\">Назва ключа</label><input type=\"text\" id=\"wan\" name=\"name\" maxlength=\"40\" placeholder=\"MacBook Touch ID, YubiKey 5C\" autocomplete=\"off\"></div>\n{1}</div>\n<p class=\"note bad wa-err\" hidden></p><div class=\"row\"><button class=\"btn\">Додати ключ</button></div></form>\n<p class=\"small muted\">Passkey (Touch ID, iCloud Keychain) або YubiKey з PIN. Ключ працює лише на {2}. Загубили ключ: видаліть його тут або через SSH виконайте vpnadmin reset-keys.</p>", cs, self.code_field("cd3"), e(RP_ID)))
+        keys = f'<section><h2>{T("Ключі входу")}</h2><div class="panel">{keys}</div></section>'
+        now = time.time()
+        mine = dev_check(auth, self.cookie_val(DEV_COOKIE), self.ip())
+        devs = "".join(
+            f'<div class="ln"><span class="when">{e(d["ip"])}{T(" (цей пристрій)") if mine and mine["id"] == d["id"] else ""}</span>'
+            f'<span class="muted">{T("додано {0}, діє до {1}, вхід {2}", fmt_ts(d.get("added")), fmt_ts(d.get("until")), ago(d.get("used")))}'
+            f'<br><small>{e(d.get("ua", "")[:60])}</small></span>'
+            f'<form method="post">{cs}<input type="hidden" name="act" value="dev_forget"><input type="hidden" name="id" value="{e(d["id"])}">'
+            f'<button class="{btn_cls("b")}" data-size="sm">{T("Забути")}</button></form></div>'
+            for d in auth.get("trusted", []) if d.get("until", 0) > now) or f'<p class="muted">{T("Довірених пристроїв немає.")}</p>'
+        devs = T("<section><h2>Довірені пристрої</h2><div class=\"panel\"><p class=\"muted small\">Після повного входу з галочкою «Запам'ятати» пристрій {0} днів входить дотиком ключа або кодом із застосунку, без пароля. Довіра прив'язана до адреси WG цього пристрою.</p>\n<div class=\"lines\">{1}</div>\n<form method=\"post\" class=\"row\" data-confirm=\"Завершити всі сесії, включно з цією, і забути всі пристрої?\">{2}<input type=\"hidden\" name=\"act\" value=\"logout_everywhere\"><button class=\"btn\" data-variant=\"outline\">Вийти скрізь</button></form></div></section>", TRUST_DAYS, devs, cs)
+        idle_opts = "".join(f'<option value="{m}"{" selected" if m * 60 == IDLE_SEC else ""}>{T("{0} хв", m) if m < 60 else T("{0} год", m // 60)}</option>' for m in IDLE_CHOICES)
+        max_opts = "".join(f'<option value="{d}"{" selected" if d * 86400 == MAX_SEC else ""}>{T("{0} дн", d)}</option>' for d in MAX_CHOICES)
+        sess = T("<section><h2>Тривалість сесії</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"session_len\">\n<div class=\"g2\"><div><label class=\"f\" for=\"si\">Вихід після бездіяльності</label><select id=\"si\" name=\"idle\">{1}</select></div>\n<div><label class=\"f\" for=\"sm\">Найдовше від входу</label><select id=\"sm\" name=\"max\">{2}</select></div>\n{3}</div>\n<p class=\"hint\">Довші сесії потребують коду або дотику ключа. Значення зберігаються в config.toml ([panel]).</p>\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form></div></section>", cs, idle_opts, max_opts, self.code_field("cd4"))
+        return keys + devs + sess
+
+    def login_post(self, s, tok, a, f):
+        """Actions of login_blocks(). Returns False for an unknown action."""
+        global IDLE_SEC, MAX_SEC
+        if a == "wa_add":                                  # app.js normally handles this form
+            self.flash(s, "bad", T("Браузер не підтримує passkey або вимкнено JavaScript"))
+        elif a == "wa_rm":
+            if not self.need_code(s, f):
+                self.flash(s, "bad", T("Потрібен правильний код із застосунку або дотик ключа"))
+                return True
+            with _auth_lock:
+                auth = load_auth()
+                cred = find_cred(auth, f.get("id", ""))
+                if cred:
+                    auth["webauthn"] = [c for c in auth["webauthn"] if c is not cred]
+                    save_auth(auth)
+            if cred:
+                event(T("Видалено ключ входу в панель «{0}»", cred.get("name", "")), "critical", "🔑")
+                self.flash(s, "ok", T("Ключ «{0}» видалено", cred.get("name", "")))
+        elif a == "dev_forget":
+            with _auth_lock:
+                auth = load_auth()
+                n = len(auth.get("trusted", []))
+                auth["trusted"] = [d for d in auth.get("trusted", []) if d.get("id") != f.get("id")]
+                save_auth(auth)
+            if len(auth["trusted"]) < n:
+                event(T("Забуто довірений пристрій панелі"), "warning", "🔑")
+                self.flash(s, "ok", T("Пристрій забуто: наступний вхід з нього повний"))
+        elif a == "logout_everywhere":
+            with _auth_lock:
+                auth = load_auth()
+                auth["trusted"] = []
+                auth["epoch"] = auth.get("epoch", 1) + 1
+                save_auth(auth)
+            with _lock:
+                SESSIONS.clear()
+            event(T("Вихід скрізь: усі сесії завершено, довірені пристрої забуто"), "critical", "🔑")
+            raise Redirect("/login")
+        elif a == "session_len":
+            try:
+                idle, mx = int(f.get("idle", "")), int(f.get("max", ""))
+            except ValueError:
+                idle = mx = 0
+            if idle not in IDLE_CHOICES or mx not in MAX_CHOICES:
+                self.flash(s, "bad", T("Невідоме значення тривалості"))
+            elif (idle * 60 > IDLE_SEC or mx * 86400 > MAX_SEC) and not self.need_code(s, f):
+                self.flash(s, "bad", T("Щоб подовжити сесії, потрібен код із застосунку або дотик ключа"))
+            elif self.act(s, ["config", "--panel-idle", idle, "--panel-max", mx], T("Тривалість сесії збережено")):
+                IDLE_SEC, MAX_SEC = session_limits({"panel": {"session_idle_min": idle, "session_max_days": mx}})
+                event(T("Тривалість сесії панелі: бездіяльність {0} хв, максимум {1} дн", idle, mx), "warning", "🔑")
+        else:
+            return False
+        return True
+
     def page_settings(self, s, tok, method, f):
         codes = None
         if method == "POST":
             a = f.get("act")
+            if self.login_post(s, tok, a, f):
+                raise Redirect("/settings#panel")
             if a in ("portal_on", "portal_off"):
                 if a == "portal_on" and not self.need_code(s, f):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
@@ -2837,12 +3429,12 @@ class H(http.server.BaseHTTPRequestHandler):
         left = sum(1 for r in auth["backup"] if not r["used"])
         cs = self.csrf(s)
         hero = self.hero(T("Налаштування"), T("Обліковий запис {0}, пароль змінено {1}, резервних кодів {2} з 10.", e(auth['user']), fmt_ts(auth.get('pw_changed')), left), small=True, crumb=T("Налаштування"))
-        sess = "".join(T("<div class=\"ln\"><span class=\"when\">{0}{1}</span><span class=\"muted\">вхід {2}, активність {3}</span><span class=\"muted small\">{4}</span></div>", e(v["ip"]), T(" (ця сесія)") if t == tok else "", fmt_ts(int(v["created"])), ago(int(v["seen"])), e(v["ua"][:40])) for t, v in self.sessions_snapshot())
+        sess = "".join(T("<div class=\"ln\"><span class=\"when\">{0}{1}</span><span class=\"muted\">вхід {2}{5}, активність {3}</span><span class=\"muted small\">{4}</span></div>", e(v["ip"]), T(" (ця сесія)") if t == tok else "", fmt_ts(int(v["created"])), ago(int(v["seen"])), e(v["ua"][:40]), self.HOW.get(v.get("how", ""), "")) for t, v in self.sessions_snapshot())
         codes_html = ""
         if codes:
             codes_html = (T("<div class=\"note warn\"><b>Нові резервні коди.</b> Збережіть їх зараз, більше вони не покажуться. Старі коди більше не діють.<div class=\"codes\">") + "".join(f"<div>{c}</div>" for c in codes) + "</div></div>")
         low = T("<div class=\"note warn\">Резервних кодів лишилось мало. Перевидайте їх.</div>") if left <= 3 else ""
-        panel = T("{0}{1}{2}\n<section><h2>Пароль</h2><div class=\"panel\"><form method=\"post\">{3}<input type=\"hidden\" name=\"act\" value=\"passwd\">\n<div class=\"g2\"><div><label class=\"f\" for=\"o\">Поточний пароль</label><input type=\"password\" id=\"o\" name=\"old\" autocomplete=\"current-password\" required></div>\n{4}\n<div><label class=\"f\" for=\"n1\">Новий пароль, мінімум 12 символів</label><input type=\"password\" id=\"n1\" name=\"new\" autocomplete=\"new-password\" minlength=\"12\" required></div>\n<div><label class=\"f\" for=\"n2\">Ще раз</label><input type=\"password\" id=\"n2\" name=\"new2\" autocomplete=\"new-password\" minlength=\"12\" required></div></div>\n<div class=\"row\"><button class=\"btn\">Змінити пароль</button></div></form></div></section>\n{5}\n<section><h2>Резервні коди</h2><div class=\"panel\"><p class=\"muted small\">Кожен код діє один раз замість коду з телефона.</p>\n<form method=\"post\" class=\"row\" data-confirm=\"Старі резервні коди перестануть діяти. Продовжити?\">{6}<input type=\"hidden\" name=\"act\" value=\"backup\">\n{7}<button class=\"btn\" data-variant=\"outline\">Перевидати коди</button></form>\n<p class=\"small muted\">Втратили телефон: увійдіть резервним кодом, відновіть коди із секрету TOTP з менеджера паролів або через SSH виконайте vpnadmin reset-totp.</p></div></section>\n<section><h2>Сесії</h2><div class=\"lines\">{8}</div>\n<div class=\"row\"><form method=\"post\">{9}<input type=\"hidden\" name=\"act\" value=\"logout_all\"><button class=\"btn\" data-variant=\"outline\">Завершити інші сесії</button></form>\n<form method=\"post\" action=\"/logout\">{10}<button class=\"btn\" data-variant=\"outline\">Вийти з панелі</button></form></div></section>", codes_html, low, "", cs, self.code_field('cd1', True), "", cs, self.code_field('cd2', True), sess, cs, cs)
+        panel = T("{0}{1}{2}\n<section><h2>Пароль</h2><div class=\"panel\"><form method=\"post\">{3}<input type=\"hidden\" name=\"act\" value=\"passwd\">\n<div class=\"g2\"><div><label class=\"f\" for=\"o\">Поточний пароль</label><input type=\"password\" id=\"o\" name=\"old\" autocomplete=\"current-password\" required></div>\n{4}\n<div><label class=\"f\" for=\"n1\">Новий пароль, мінімум 12 символів</label><input type=\"password\" id=\"n1\" name=\"new\" autocomplete=\"new-password\" minlength=\"12\" required></div>\n<div><label class=\"f\" for=\"n2\">Ще раз</label><input type=\"password\" id=\"n2\" name=\"new2\" autocomplete=\"new-password\" minlength=\"12\" required></div></div>\n<div class=\"row\"><button class=\"btn\">Змінити пароль</button></div></form></div></section>\n{5}\n<section><h2>Резервні коди</h2><div class=\"panel\"><p class=\"muted small\">Кожен код діє один раз замість коду з телефона.</p>\n<form method=\"post\" class=\"row\" data-confirm=\"Старі резервні коди перестануть діяти. Продовжити?\">{6}<input type=\"hidden\" name=\"act\" value=\"backup\">\n{7}<button class=\"btn\" data-variant=\"outline\">Перевидати коди</button></form>\n<p class=\"small muted\">Втратили телефон: увійдіть резервним кодом, відновіть коди із секрету TOTP з менеджера паролів або через SSH виконайте vpnadmin reset-totp.</p></div></section>\n<section><h2>Сесії</h2><div class=\"lines\">{8}</div>\n<div class=\"row\"><form method=\"post\">{9}<input type=\"hidden\" name=\"act\" value=\"logout_all\"><button class=\"btn\" data-variant=\"outline\">Завершити інші сесії</button></form>\n<form method=\"post\" action=\"/logout\">{10}<button class=\"btn\" data-variant=\"outline\">Вийти з панелі</button></form></div></section>", codes_html, low, self.login_blocks(s, auth), cs, self.code_field('cd1', True), "", cs, self.code_field('cd2', True), sess, cs, cs)
         lang, rotate = self.keys_block(s)
         try:
             apps = "\n".join(self.apps_parts(s))
@@ -2915,6 +3507,8 @@ def main():
         cli_reset_totp()
     elif cmd == "backup-codes":
         cli_backup_codes()
+    elif cmd == "reset-keys":
+        cli_reset_keys()
     else:
         print(__doc__)
         sys.exit(1)

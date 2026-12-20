@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.10.0
+
+- Panel sign-in with **passkeys** (Touch ID, iCloud Keychain) and **YubiKeys** (FIDO2) through WebAuthn: "Sign in with a key" on the login page, no password, no username (discoverable credentials, `userVerification: required`, RP ID = the panel's domain). Several keys with a name, date added and last use; adding and removing a key needs a code or a touch of another key. Signatures ES256, EdDSA and RS256 are checked with `python3-cryptography`; CBOR is decoded by a small built-in decoder; the challenge, origin, RP ID, UV flag and signature counter are verified.
+- Critical actions can be confirmed with a key touch ("With a key" next to every code field); the TOTP code stays as an alternative.
+- Trusted devices: "Remember this device for 30 days" after a full sign-in. A signed HMAC cookie bound to the WG address of the admin key and to the account epoch; on such a device a key touch or a TOTP code is enough. Settings → Panel lists the devices with "Forget" and "Sign out everywhere".
+- Session length is a setting now: idle timeout 30 min–24 h (default 4 h instead of 30 min) and maximum 1–30 days (default 7 days instead of 12 h), stored in `config.toml` (`[panel] session_idle_min`, `session_max_days`; `wgctl config --panel-idle MIN --panel-max DAYS`). Longer values need a code or a touch.
+- `vpnadmin reset-keys` over SSH removes all passkeys and trusted devices and ends all sessions; `passwd` and `reset-totp` stay. Password + TOTP and backup codes keep working as the fallback.
+- The log records how each sign-in happened (key, password and code, backup code, trusted device) and when keys are added or removed.
+- `install.sh` installs `python3-cryptography` from apt (`--upgrade` and `wgctl-update` add it too). Without it the panel works as before with password + TOTP and says how to enable passkeys.
+
 ## 1.8.0
 
 - Panel: a new look on [Basecoat](https://basecoat.dev) (shadcn/ui components for plain HTML, MIT) with a light sidebar, light theme by default and a dark one behind a switch at the bottom of the sidebar (kept in the browser). Basecoat CSS 1.4.9 and an SVG sprite of the [Tabler Icons](https://tabler.io/icons) used (MIT) ship in `share/static`, no Node and no build step; `tools/icons.py` rebuilds the sprite. The CSP stays `default-src 'self'` without inline scripts or styles.
