@@ -31,7 +31,7 @@ import urllib.parse
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 
 
 def _load_config():
@@ -2072,7 +2072,7 @@ class H(http.server.BaseHTTPRequestHandler):
             users = wgj("sso", "user", "list")
         except (RuntimeError, ValueError):
             users = []
-        have = set(site.get("sso_allow") or [])
+        have = {w for w in site.get("sso_grants") or {} if w != "*"}
         opts = [(f"group:{g}", T("роль {0}", SSO_ROLE_SHORT[g]) if g in SSO_ROLE_SHORT else T("група {0}", g))
                 for g in sso.get("groups", [])] + \
             [(u["name"], f'{u["display"]} ({u["name"]})') for u in users]
@@ -2174,9 +2174,9 @@ class H(http.server.BaseHTTPRequestHandler):
                     if not KEY_RE.match(k):
                         continue
                     if k in want and k not in u["keys"]:
-                        self.act(s, ["set", k, opt("owner", name)], T("Ключ {0} належить {1}", k, name))
+                        self.act(s, ["set", k, opt("owner-add", name)], T("Ключ {0} належить {1}", k, name))
                     elif k not in want and k in u["keys"]:
-                        self.act(s, ["set", k, "--owner", "none"], T("Ключ {0} відв'язано", k))
+                        self.act(s, ["set", k, opt("owner-rm", name)], T("Ключ {0} відв'язано", k))
             elif a == "sites":
                 want = f.get("site", [])
                 want = {want} if isinstance(want, str) else set(want)
@@ -2201,7 +2201,7 @@ class H(http.server.BaseHTTPRequestHandler):
         facts = [(len(u["sites"]), T("сайтів на головній")), (len(u["keys"]), T("ключів")), (T("ні") if u["disabled"] else T("так"), T("може входити"))]
         hero = self.hero(u["display"], lead, "", facts, chip=T("Вимкнений") if u["disabled"] else T("Активний"))
         ktogs = "".join(f'<label class="tog"><input type="checkbox" name="key" value="{e(c["name"])}"{" checked" if c["name"] in u["keys"] else ""}>'
-                        f'<span>{e(c["name"])}' + (T(" · зараз {0}", e(c["owner"])) if c.get("owner") and c["owner"] != name else "") +
+                        f'<span>{e(c["name"])}' + (T(" · зараз {0}", e(", ".join(o for o in c.get("owners", []) if o != name))) if [o for o in c.get("owners", []) if o != name] else "") +
                         '</span></label>' for c in clients)
         stogs, scand = [], []
         for x in [x for x in sites if x.get("sso")]:

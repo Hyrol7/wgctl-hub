@@ -393,7 +393,9 @@ def test_site_sso(hub_en):
     hub_en.run("site", "set", "nas", "--sso", "on")
     v = vpn("nas")
     assert "\t\t\troute {\n\t\t\t\trequest_header -Remote-User\n" in v
-    assert v.index("request_header -Remote-Email") < v.index("forward_auth 127.0.0.1:9091 {") < v.index("reverse_proxy http://127.0.0.1:8800")
+    assert v.index("request_header -Remote-Email") < v.index("forward_auth 127.0.0.1:9091 {") < v.index("reverse_proxy @sso_ok_nas http://127.0.0.1:8800")
+    # a site that gets SSO keeps the 1.x default: everyone who signed in, with their own groups
+    assert "@sso_a_nas expression `true`" in v and "Remote-Groups \"" not in v
     assert "uri /api/authz/forward-auth" in v and "copy_headers Remote-User Remote-Groups Remote-Email Remote-Name" in v
     assert "forward_auth" not in vpn("other") and "forward_auth" not in vpn("auth")
     assert "[SSO]" in hub_en.run("site", "list").stdout
@@ -412,7 +414,7 @@ def test_site_sso(hub_en):
     subprocess.run([sys.executable, "-I", str(WGCTL), "site", "set", "nas", "--public", "on", "--paths", "/app/*"],
                    env=env, check=True, capture_output=True)
     pub = hub_en.read("/etc/caddy/wgctl.caddy").split("nas.example.org {", 1)[1].split("\n}", 1)[0]
-    assert pub.index("handle @paths_nas {") < pub.index("forward_auth 127.0.0.1:9092") < pub.index("reverse_proxy http://127.0.0.1:8800")
+    assert pub.index("handle @paths_nas {") < pub.index("forward_auth 127.0.0.1:9092") < pub.index("reverse_proxy @sso_ok_nas http://127.0.0.1:8800")
     hub_en.run("site", "set", "nas", "--sso", "off")
     assert "forward_auth" not in hub_en.read("/etc/caddy/wgctl.caddy")
 
@@ -465,8 +467,9 @@ def test_sso_users_allow_and_portal(hub_en):
     hub_en.run("add", "laptop", "--sites", "*", "--admin")
     caddy = hub_en.read("/etc/caddy/wgctl.caddy")
     d = caddy.split("handle @site_diego {", 1)[1].split("\n\t}", 1)[0]
-    assert ("@sso_ok_diego expression `{http.request.header.Remote-User}.matches('^(oleksandr)$') || "
-            "{http.request.header.Remote-Groups}.matches('(^|,) *(diego) *(,|$)')`") in d
+    assert "@sso_u_diego_1 expression `{http.request.header.Remote-User} == 'oleksandr'`" in d
+    assert "@sso_g_diego_0 expression `{http.vars.wgctl_ag}.matches('(^|,) *(diego) *(,|$)')`" in d
+    assert "@sso_ok_diego vars wgctl_ok yes" in d and "@sso_a_diego" not in d
     assert "reverse_proxy @sso_ok_diego http://127.0.0.1:8800" in d and "ssodeny.html" in d
     assert "matches('(^|,) *(admin) *(,|$)')" in caddy.split("handle @site_bot {", 1)[1].split("\n\t}", 1)[0]
     assert hub_en.run("site", "set", "bot", "--sso-allow", "nobody", ok=False).returncode != 0
@@ -475,6 +478,7 @@ def test_sso_users_allow_and_portal(hub_en):
     # key owner and the personal page
     hub_en.run("add", "mg5-pc", "--sites", "diego")
     hub_en.run("set", "mg5-pc", "--owner", "mg5")
+    assert json.loads(hub_en.run("show", "mg5-pc", "--json").stdout)["owners"] == ["mg5"]
     assert hub_en.run("set", "mg5-pc", "--owner", "nobody", ok=False).returncode != 0
     hub_en.run("cloudflare", "--zone", "0123456789abcdef0123456789abcdef")
     env = dict(hub_en.env, WGCTL_CF_FAKE="1")
