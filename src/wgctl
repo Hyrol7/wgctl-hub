@@ -2546,59 +2546,103 @@ def portal_on(st):
 
 
 def portal_sites(st, user):
-    """Sites on the user's page: public ones (for everyone), SSO sites they may enter,
-    and VPN sites that one of their keys can open."""
+    """Sites on the user's page (2.0 access model): SSO sites where the user has a grant (their own, through a
+    group or "everyone who signed in"), public sites, and VPN sites that one of the keys they own opens (a key
+    may have several owners). Technical sites (home off), external backends and the SSO portal itself stay off."""
     portal_site = [n for n, s in st["sites"].items() if s["backend"].split("://", 1)[-1] == sso_backend(st)]
     keys = [c for c in st["clients"].values() if user in key_owners(c) and c["status"] == "active"]
+    u = sso_users(st).get(user) or {}
     out = []
     for n in sorted(st["sites"]):
         s = st["sites"][n]
         if n in portal_site or s.get("external") or s.get("home") is False:
             continue
-        if s.get("sso") and not sso_allowed(st, s, user):
-            continue
+        grant = grant_for(st, s, user) if s.get("sso") else None
+        if s.get("sso") and grant is None:
+            continue                       # behind SSO without a grant: the portal would refuse anyway
         vpn = any(has_site(c, n, st["sites"]) for c in keys)
-        if s.get("public") or (s.get("sso") and (vpn or not keys)) or vpn:
-            out.append({"name": n, "host": f"{n}.{DOMAIN}", "note": s.get("note", ""), "public": bool(s.get("public")),
-                        "sso": bool(s.get("sso")), "vpn": not s.get("public")})
+        if not (s.get("public") or grant is not None or vpn):
+            continue
+        role = (grant.get("role") or user_role(u)) if grant is not None else None
+        out.append({"name": n, "host": f"{n}.{DOMAIN}", "note": s.get("note", ""), "public": bool(s.get("public")),
+                    "sso": bool(s.get("sso")), "vpn": not s.get("public"),
+                    "role": role, "groups": list(grant.get("groups") or []) if grant is not None else []})
     return out
+
+
+PORTAL_CSS = """
+:root{--background:#fff;--foreground:#0a0a0a;--card:#fff;--muted:#f4f4f5;--muted-foreground:#71717a;--border:#e4e4e7;
+--primary:#18181b;--primary-foreground:#fafafa;--page:#f7f7f8;--ok:#16a34a;--ok-bg:#f0fdf4;--ok-line:#bbf7d0;--ring:#a1a1aa;--r:12px}
+@media (prefers-color-scheme:dark){:root{--background:#09090b;--foreground:#fafafa;--card:#18181b;--muted:#27272a;
+--muted-foreground:#a1a1aa;--border:#27272a;--primary:#fafafa;--primary-foreground:#18181b;--page:#09090b;--ok:#4ade80;
+--ok-bg:#052e16;--ok-line:#14532d;--ring:#52525b}html{color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--foreground);
+font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:inherit}:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.top{background:var(--background);border-bottom:1px solid var(--border)}
+.bar{max-width:1040px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;gap:12px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:650;letter-spacing:-.01em;margin-right:auto}
+.logo{width:30px;height:30px;border-radius:9px;background:var(--primary);color:var(--primary-foreground);display:grid;place-items:center}
+.logo svg{width:18px;height:18px}
+.who{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:500}
+.ava{width:32px;height:32px;border-radius:50%;background:var(--muted);color:var(--muted-foreground);display:grid;place-items:center;font-weight:600;font-size:13px}
+.btn{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border-radius:8px;border:1px solid var(--border);
+background:var(--background);color:var(--foreground);font-weight:500;font-size:14px;text-decoration:none;white-space:nowrap}
+.btn:hover{background:var(--muted)}
+main{max-width:1040px;margin:0 auto;padding:32px 20px 48px}
+h1{font-size:28px;line-height:1.15;margin:0 0 6px;font-weight:650;letter-spacing:-.015em}
+.lead{color:var(--muted-foreground);margin:0;max-width:70ch}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px;margin-top:24px}
+.card{display:flex;flex-direction:column;gap:6px;background:var(--card);border:1px solid var(--border);border-radius:var(--r);
+padding:16px 16px 14px;text-decoration:none;box-shadow:0 1px 2px rgba(0,0,0,.04);transition:border-color .15s,box-shadow .15s}
+.card:hover{border-color:var(--ring);box-shadow:0 4px 14px rgba(0,0,0,.06)}
+.card b{font-size:16px;font-weight:600;overflow-wrap:anywhere}
+.card .host{color:var(--muted-foreground);font-size:13px;overflow-wrap:anywhere}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.badge{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:500;
+border:1px solid var(--border);color:var(--muted-foreground)}
+.badge.vpn{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok)}
+.badge.vpn::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.badge.role{background:var(--muted);border-color:transparent;color:var(--foreground)}
+.empty{margin-top:24px;padding:28px;border:1px dashed var(--border);border-radius:var(--r);background:var(--background);color:var(--muted-foreground);text-align:center}
+.legend{margin-top:20px;font-size:13px;color:var(--muted-foreground)}
+@media (max-width:520px){.who span{display:none}h1{font-size:24px}main{padding-top:24px}}
+"""
+PORTAL_LOGO = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+               'stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>')
 
 
 def portal_html(st, user):
     import html as _h
+    e = _h.escape
     u = sso_users(st)[user]
+    name = u.get("display") or user
     cards = []
     for x in portal_sites(st, user):
-        tags = ([T("публічний")] if x["public"] else [T("через VPN")]) + (["SSO"] if x["sso"] else [])
-        cards.append(f'<a class="c{"" if x["public"] else " v"}" href="https://{x["host"]}"><b>{_h.escape(x["name"])}</b>'
-                     f'<span>{_h.escape(x["note"] or x["host"])}</span>'
-                     f'<i>{" · ".join(_h.escape(t) for t in tags)}</i></a>')
-    body = "".join(cards) or f'<p class="m">{T("Вам ще не відкрито жодного сайту.")}</p>'
+        tags = [f'<span class="badge">{e(T("публічний"))}</span>' if x["public"]
+                else f'<span class="badge vpn">{e(T("через VPN"))}</span>']
+        if x["sso"]:
+            tags.append(f'<span class="badge role">{e(x["role"] or "SSO")}</span>')
+            tags += [f'<span class="badge">{e(g)}</span>' for g in x["groups"]]
+        cards.append(f'<a class="card{"" if x["public"] else " v"}" href="https://{x["host"]}"><b>{e(x["name"])}</b>'
+                     f'<span class="host">{e(x["note"] or x["host"])}</span>'
+                     f'<span class="tags">{"".join(tags)}</span></a>')
+    body = (f'<div class="grid">{"".join(cards)}</div>'
+            f'<p class="legend">{e(T("Позначені «через VPN» відкриваються лише з підключеним ключем WireGuard. Роль показує, з якими правами вас пустить сайт."))}</p>'
+            if cards else f'<p class="empty">{e(T("Вам ще не відкрито жодного сайту."))}</p>')
     return f"""<!doctype html>
 <html lang="{LANG}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
-<title>{_h.escape(DOMAIN)} · {BRAND}</title>
-<style>
-:root{{--bg:#EEF0F7;--card:#fff;--fg:#1E1B4B;--muted:#636A8A;--accent:#3B2FC9;--line:#DCDFEC;--vbg:#E8F6F1;--vline:#A9DCC9;--vfg:#0B7A57}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#121329;--card:#1C1E3A;--fg:#ECEBFF;--muted:#A3A6C6;--accent:#7C74FF;--line:#2C2F55;--vbg:#14302A;--vline:#1F5A49;--vfg:#4FD1A5}}}}
-*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}}
-main{{max-width:960px;margin:0 auto;padding:32px 16px}}
-header{{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}}
-.k{{display:flex;align-items:center;gap:10px;font-weight:700}}.k::before{{content:"";width:14px;height:14px;border-radius:50%;background:var(--accent)}}
-h1{{font-size:26px;margin:0 0 4px;letter-spacing:-.02em}}.m{{color:var(--muted);margin:0}}
-a.o{{color:var(--muted);text-decoration:none;border:1px solid var(--line);border-radius:999px;padding:6px 14px}}
-.g{{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;margin-top:24px}}
-a.c{{display:flex;flex-direction:column;gap:4px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;color:inherit;text-decoration:none}}
-a.c:hover{{border-color:var(--accent)}}a.c b{{font-size:18px}}a.c span{{color:var(--muted);font-size:14px;overflow-wrap:anywhere}}
-a.c i{{font-style:normal;font-size:12px;color:var(--accent);margin-top:6px}}
-a.c.v{{background:var(--vbg);border-color:var(--vline)}}a.c.v:hover{{border-color:var(--vfg)}}a.c.v i{{color:var(--vfg)}}
-a.c.v i::before{{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--vfg);margin-right:6px;vertical-align:1px}}
-</style></head><body><main>
-<header><p class="k">{BRAND}</p><a class="o" href="https://auth.{DOMAIN}/logout">{T("Вийти")}</a></header>
-<h1>{_h.escape(T("Вітаємо, {0}", u.get("display") or user))}</h1>
-<p class="m">{T("Ваші сайти. Позначені «через VPN» відкриваються лише з підключеним ключем WireGuard.")}</p>
-<div class="g">{body}</div>
+<meta name="color-scheme" content="light dark">
+<title>{e(DOMAIN)} · {e(BRAND)}</title>
+<style>{PORTAL_CSS}</style></head><body>
+<header class="top"><div class="bar"><span class="brand"><span class="logo">{PORTAL_LOGO}</span>{e(BRAND)}</span>
+<span class="who"><span class="ava">{e(name[:1].upper())}</span><span>{e(name)}</span></span>
+<a class="btn" href="https://auth.{DOMAIN}/logout">{e(T("Вийти"))}</a></div></header>
+<main><h1>{e(T("Вітаємо, {0}", name))}</h1>
+<p class="lead">{e(T("Ваші сайти: усі, куди вам відкрито доступ."))}</p>
+{body}
 </main></body></html>
 """
 

@@ -494,7 +494,7 @@ def test_sso_users_allow_and_portal(hub_en):
     assert "auth.example.org\"" not in mg5.replace("auth.example.org/logout", "")
     ol = hub_en.read("/var/lib/wgctl/portal/u/oleksandr.html")
     assert "diego.example.org" in ol and "bot.example.org" in ol
-    assert 'class="c" href="https://blog.example.org"' in ol and 'class="c v" href="https://diego.example.org"' in ol
+    assert 'class="card" href="https://blog.example.org"' in ol and 'class="card v" href="https://diego.example.org"' in ol
     # technical sites (APIs) stay off the home page, the site itself keeps working
     hub_en.run("site", "set", "blog", "--home", "off")
     assert "blog.example.org" not in hub_en.read("/var/lib/wgctl/portal/u/oleksandr.html")
