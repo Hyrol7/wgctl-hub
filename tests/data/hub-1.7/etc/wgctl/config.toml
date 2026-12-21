@@ -1,0 +1,36 @@
+# wgctl / vpnadmin: hub settings. After changes: sudo wgctl render && sudo systemctl restart vpnadmin
+[general]
+language = "en"          # uk | en: CLI, notifications and the default panel language
+timezone = "Europe/Kyiv"
+
+[network]
+domain = "example.org"              # sites become name.example.org
+public_ip = "198.51.100.7"        # public address of the VPS
+endpoint_host = "198.51.100.7"  # what client configs connect to (IP or DNS name)
+listen_port = 51820
+subnet = "10.77.0.0/24"              # /24: .1 hub, locations from locations_from to locations_to, clients from clients_from to clients_to
+locations_from = 2
+locations_to = 9
+clients_from = 10
+clients_to = 250
+interface = "wg0"
+reserved_names = []              # names sites may not use (e.g. taken by other DNS records)
+
+# Key roles and their addresses (inside clients_from..clients_to). Defaults:
+# [roles]
+# admin = "10-19"                # your own devices: panel, SSH, all sites
+# server = "20-50"               # devices that host sites
+# client = "51-250"              # people and other computers, guests
+
+[panel]
+subdomain = "vpnadmin"           # panel: vpnadmin.example.org
+brand = "Test VPN"                # name in the panel header and in notifications
+
+[policy]
+inactive_days = 60               # auto-revoke after this many days without connections
+warn_days = 7
+guest_max_hours = 72
+rotate_days = 180                # remind to rotate a key (0 = off)
+
+[update]
+repo = "Hyrol7/wgctl-hub"        # where sudo wgctl-update gets releases from

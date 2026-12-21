@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>example.org · Test VPN</title>
+<style>
+:root{--bg:#EEF0F7;--card:#fff;--fg:#1E1B4B;--muted:#636A8A;--accent:#3B2FC9;--line:#DCDFEC;--vbg:#E8F6F1;--vline:#A9DCC9;--vfg:#0B7A57}
+@media (prefers-color-scheme:dark){:root{--bg:#121329;--card:#1C1E3A;--fg:#ECEBFF;--muted:#A3A6C6;--accent:#7C74FF;--line:#2C2F55;--vbg:#14302A;--vline:#1F5A49;--vfg:#4FD1A5}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:960px;margin:0 auto;padding:32px 16px}
+header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}
+.k{display:flex;align-items:center;gap:10px;font-weight:700}.k::before{content:"";width:14px;height:14px;border-radius:50%;background:var(--accent)}
+h1{font-size:26px;margin:0 0 4px;letter-spacing:-.02em}.m{color:var(--muted);margin:0}
+a.o{color:var(--muted);text-decoration:none;border:1px solid var(--line);border-radius:999px;padding:6px 14px}
+.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;margin-top:24px}
+a.c{display:flex;flex-direction:column;gap:4px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;color:inherit;text-decoration:none}
+a.c:hover{border-color:var(--accent)}a.c b{font-size:18px}a.c span{color:var(--muted);font-size:14px;overflow-wrap:anywhere}
+a.c i{font-style:normal;font-size:12px;color:var(--accent);margin-top:6px}
+a.c.v{background:var(--vbg);border-color:var(--vline)}a.c.v:hover{border-color:var(--vfg)}a.c.v i{color:var(--vfg)}
+a.c.v i::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--vfg);margin-right:6px;vertical-align:1px}
+</style></head><body><main>
+<header><p class="k">Test VPN</p><a class="o" href="https://auth.example.org/logout">Sign out</a></header>
+<h1>Welcome, anna</h1>
+<p class="m">Your sites. Those marked “via VPN” open only with a connected WireGuard key.</p>
+<div class="g"><a class="c" href="https://blog.example.org"><b>blog</b><span>blog.example.org</span><i>public · SSO</i></a><a class="c v" href="https://nas.example.org"><b>nas</b><span>nas.example.org</span><i>via VPN</i></a><a class="c v" href="https://photos.example.org"><b>photos</b><span>photos.example.org</span><i>via VPN · SSO</i></a><a class="c v" href="https://wiki.example.org"><b>wiki</b><span>wiki.example.org</span><i>via VPN · SSO</i></a></div>
+</main></body></html>
