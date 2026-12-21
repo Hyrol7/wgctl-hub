@@ -138,3 +138,74 @@ jobs:
           test ! -e /etc/systemd/system/wgctl-agent.socket
           sudo ./uninstall.sh --purge --yes
           test ! -e /etc/wgctl
+
+  upgrade:
+    # A hub installed with v1.7.0 (SSO users, per-site allow lists, a key owner, the panel's sudo rule) upgraded
+    # in place with this version's install.sh --upgrade: the state moves to the per-site access model with the same
+    # rights, the panel goes through wgctl-agent, the sudo rule is gone and the passkey library is there.
+    # tests/test_upgrade_17.py checks the same rights in detail without a VM.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: v1.7.0
+          path: old
+      - name: Install 1.7.0 (packages yes, firewall no, panel account no)
+        run: printf 'y\nn\nn\n' | sudo old/install.sh --domain=ci.example.org
+      - name: Set it up as on a 1.7 hub
+        run: |
+          set -x
+          sudo wgctl location add home --title Home --networks 192.168.1.0/24
+          sudo wgctl site add nas http://192.168.1.10:5000
+          sudo wgctl site add wiki http://127.0.0.1:8800
+          sudo wgctl site add bot http://127.0.0.1:8801
+          for u in olena taras; do echo 'correct horse battery' | sudo wgctl sso user add "$u" --password-stdin; done
+          sudo wgctl sso user set olena --role admin
+          sudo wgctl site set wiki --sso on
+          sudo wgctl site set bot --sso on --sso-allow group:admin
+          sudo wgctl add ci-phone --sites nas,wiki,bot --admin
+          sudo wgctl set ci-phone --owner olena
+          sudo grep -q 'VERSION = "1.7.0"' /usr/local/sbin/wgctl
+          sudo test -f /etc/sudoers.d/vpnadmin
+          sudo cp /etc/wireguard/wg0.conf /tmp/wg0.before
+      - name: Upgrade with this version
+        run: sudo ./install.sh --upgrade
+      - name: Same rights, agent instead of sudo, passkey library
+        run: |
+          set -x
+          sudo grep -q "VERSION = \"$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' src/wgctl)\"" /usr/local/sbin/wgctl
+          test ! -e /etc/sudoers.d/vpnadmin
+          systemctl is-enabled wgctl-agent.socket
+          test "$(stat -c '%U:%G %a' /run/wgctl/agent.sock)" = "root:vpnadmin 660"
+          python3 -c 'import cryptography'
+          sudo diff /tmp/wg0.before /etc/wireguard/wg0.conf
+          sudo test -f /etc/wgctl/backup/state.json.before-v4
+          sudo python3 - <<'PY'
+          import json
+          st = json.load(open("/etc/wgctl/state.json"))
+          assert st["version"] == 4, st["version"]
+          assert st["clients"]["ci-phone"]["owners"] == ["olena"]
+          s = st["sites"]
+          assert "sso_allow" not in s["wiki"] and "sso_allow" not in s["bot"]
+          assert s["wiki"]["sso_grants"] == {"olena": {"role": "admin", "groups": []}, "taras": {"role": "user", "groups": []}}, s["wiki"]
+          assert s["bot"]["sso_grants"] == {"group:admin": {"role": None, "groups": []}}, s["bot"]
+          PY
+          caddy=$(sudo cat /etc/caddy/wgctl.caddy)
+          grep -q "Remote-User} == 'olena'" <<<"$caddy"
+          grep -qF "matches('(^|,) *(admin) *(,|\$)')" <<<"$caddy"
+          sudo env CF_API_TOKEN=dummyTokenForValidationOnly0123456789abc caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          # the panel's account reaches wgctl through the agent, and only through it
+          sudo -u vpnadmin python3 - <<'PY'
+          import json, socket
+          c = socket.socket(socket.AF_UNIX)
+          c.connect("/run/wgctl/agent.sock")
+          c.sendall(json.dumps({"argv": ["site", "list", "--json"], "stdin": ""}).encode())
+          c.shutdown(socket.SHUT_WR)
+          buf = b""
+          while chunk := c.recv(65536):
+              buf += chunk
+          r = json.loads(buf)
+          assert r["rc"] == 0 and {x["name"] for x in json.loads(r["stdout"])} == {"nas", "wiki", "bot"}, r
+          PY
+          if sudo -u vpnadmin sudo -n /usr/local/sbin/wgctl status 2>/dev/null; then echo "vpnadmin can still sudo"; exit 1; fi

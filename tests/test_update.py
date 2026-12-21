@@ -148,3 +148,29 @@ def test_rollback_between_agent_versions_adds_no_sudo_rule(tmp_path):
     assert not (root / "etc/sudoers.d/vpnadmin").exists()
     assert (root / "usr/local/sbin/wgctl-agent").read_text() == 'VERSION = "1.12.0"\n'
     assert "disable" not in (root / "calls").read_text()
+
+
+def test_update_installs_with_install_sh_upgrade(tmp_path):
+    """The update runs the release's own install.sh --upgrade (which brings python3-cryptography and the agent and
+    drops the sudo rule, see test_upgrade_17.py) after keeping the running programs for --rollback."""
+    env = setup(tmp_path, installed="1.7.0", tag="v1.13.0")
+    root = Path(env["WGCTL_ROOT"])
+    for name, body in FAKE_TOOLS.items():
+        f = tmp_path / "bin" / name
+        f.write_text("#!/bin/sh\n" + body)
+        f.chmod(0o755)
+    (root / "usr/local/share/wgctl").mkdir(parents=True)
+    (root / "usr/local/sbin/vpnadmin").write_text('WGCTL = "sudo -n /usr/local/sbin/wgctl"\n')
+    tb = Path(env["FAKE_TARBALL"])
+    with tarfile.open(tb, "w:gz") as t:
+        for name, text in {"install.sh": '#!/bin/sh\necho "install.sh $*" >> "$WGCTL_ROOT/calls"\n',
+                           "src/wgctl": 'VERSION = "1.13.0"\n', "src/vpnadmin": 'VERSION = "1.13.0"\n',
+                           "CHANGELOG.md": "# Changelog\n\n## 1.13.0\n\n- portal\n"}.items():
+            data = text.encode()
+            ti = tarfile.TarInfo(f"wgctl-hub-v1.13.0/{name}")
+            ti.size = len(data)
+            t.addfile(ti, io.BytesIO(data))
+    r = run(env, "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "install.sh --upgrade" in (root / "calls").read_text()
+    assert (root / "var/lib/wgctl/rollback/vpnadmin").read_text().startswith("WGCTL = \"sudo"), "the 1.x panel is kept"

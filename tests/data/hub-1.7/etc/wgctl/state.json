@@ -1,0 +1,353 @@
+{
+  "version": 3,
+  "clients": {
+    "laptop": {
+      "ip": "10.77.0.10",
+      "pubkey": "bcb2e8e953ff4dd29b1870eb5ede04f198ed40c1d11=",
+      "psk": "TEST000000000000000000000000000000000000000=",
+      "status": "active",
+      "disabled_reason": "",
+      "created": 1797854668,
+      "last_seen": 0,
+      "reactivated": 0,
+      "online": false,
+      "warned": false,
+      "endpoint": "",
+      "endpoints": [],
+      "suspect": "",
+      "suspect_at": 0,
+      "note": "",
+      "countries": [],
+      "trusted_orgs": [],
+      "notes": "",
+      "phone": "",
+      "revoked_at": 0,
+      "expires": null,
+      "autorevoke": true,
+      "admin": true,
+      "sites": "*",
+      "conf": true,
+      "guest_until": 0,
+      "guest_hours": 0,
+      "guest_warned": false,
+      "rotated": 1797854668,
+      "rotate_warned": false,
+      "role": "admin",
+      "owner": "oleksandr"
+    },
+    "mg5-pc": {
+      "ip": "10.77.0.51",
+      "pubkey": "0c304e76c51ce92dbe3d3fc84ca98a8813b895c312e=",
+      "psk": "TEST000000000000000000000000000000000000000=",
+      "status": "active",
+      "disabled_reason": "",
+      "created": 1797854669,
+      "last_seen": 0,
+      "reactivated": 0,
+      "online": false,
+      "warned": false,
+      "endpoint": "",
+      "endpoints": [],
+      "suspect": "",
+      "suspect_at": 0,
+      "note": "",
+      "countries": [],
+      "trusted_orgs": [],
+      "notes": "",
+      "phone": "",
+      "revoked_at": 0,
+      "expires": null,
+      "autorevoke": true,
+      "admin": false,
+      "sites": [
+        "diego"
+      ],
+      "conf": true,
+      "guest_until": 0,
+      "guest_hours": 0,
+      "guest_warned": false,
+      "rotated": 1797854669,
+      "rotate_warned": false,
+      "role": "client",
+      "owner": "mg5"
+    },
+    "anna-phone": {
+      "ip": "10.77.0.52",
+      "pubkey": "2a88149aa2cbcc15cf0725ed33842896ff8d564debe=",
+      "psk": "TEST000000000000000000000000000000000000000=",
+      "status": "active",
+      "disabled_reason": "",
+      "created": 1797854669,
+      "last_seen": 0,
+      "reactivated": 0,
+      "online": false,
+      "warned": false,
+      "endpoint": "",
+      "endpoints": [],
+      "suspect": "",
+      "suspect_at": 0,
+      "note": "",
+      "countries": [],
+      "trusted_orgs": [],
+      "notes": "",
+      "phone": "",
+      "revoked_at": 0,
+      "expires": null,
+      "autorevoke": true,
+      "admin": false,
+      "sites": [
+        "nas",
+        "photos",
+        "wiki"
+      ],
+      "conf": true,
+      "guest_until": 0,
+      "guest_hours": 0,
+      "guest_warned": false,
+      "rotated": 1797854669,
+      "rotate_warned": false,
+      "role": "client",
+      "owner": "anna"
+    },
+    "guest-tab": {
+      "ip": "10.77.0.53",
+      "pubkey": "b435d536ab1fa47057781ab55be1490d86b90053943=",
+      "psk": "TEST000000000000000000000000000000000000000=",
+      "status": "active",
+      "disabled_reason": "",
+      "created": 1797854670,
+      "last_seen": 0,
+      "reactivated": 0,
+      "online": false,
+      "warned": false,
+      "endpoint": "",
+      "endpoints": [],
+      "suspect": "",
+      "suspect_at": 0,
+      "note": "",
+      "countries": [],
+      "trusted_orgs": [],
+      "notes": "",
+      "phone": "",
+      "revoked_at": 0,
+      "expires": null,
+      "autorevoke": false,
+      "admin": false,
+      "sites": [
+        "photos"
+      ],
+      "conf": true,
+      "guest_until": 1797869070,
+      "guest_hours": 4,
+      "guest_warned": false,
+      "rotated": 1797854670,
+      "rotate_warned": false,
+      "role": "client"
+    }
+  },
+  "locations": {
+    "home": {
+      "ip": "10.77.0.2",
+      "pubkey": "b9d69e1e54c285be78081a38a2af7acc894db2cc8b7=",
+      "psk": "TEST000000000000000000000000000000000000000=",
+      "networks": [
+        "192.168.1.0/24"
+      ],
+      "managed": true,
+      "sites": [],
+      "panel": false,
+      "title": "Home",
+      "note": "",
+      "created": 1797854662
+    },
+    "office": {
+      "ip": "10.77.0.3",
+      "pubkey": "03b5607056156fa9a0fced3c9c87c2f07a50b6dc20c=",
+      "psk": "TEST000000000000000000000000000000000000000=",
+      "networks": [
+        "10.20.0.0/24"
+      ],
+      "managed": true,
+      "sites": [
+        "wiki",
+        "nas"
+      ],
+      "panel": false,
+      "title": "Office",
+      "note": "",
+      "created": 1797854663
+    }
+  },
+  "sites": {
+    "auth": {
+      "backend": "http://127.0.0.1:9091",
+      "insecure": false,
+      "upstream_host": false,
+      "public": false,
+      "note": "",
+      "created": 1797854663,
+      "health": {}
+    },
+    "nas": {
+      "backend": "http://192.168.1.10:5000",
+      "insecure": false,
+      "upstream_host": false,
+      "public": false,
+      "note": "",
+      "created": 1797854663,
+      "health": {}
+    },
+    "photos": {
+      "backend": "http://192.168.1.11:2342",
+      "insecure": false,
+      "upstream_host": false,
+      "public": false,
+      "note": "",
+      "created": 1797854663,
+      "health": {},
+      "sso_allow": [
+        "anna",
+        "group:editors"
+      ],
+      "sso": true
+    },
+    "wiki": {
+      "backend": "http://10.20.0.5:3000",
+      "insecure": false,
+      "upstream_host": false,
+      "public": false,
+      "note": "",
+      "created": 1797854663,
+      "health": {},
+      "sso": true
+    },
+    "diego": {
+      "backend": "http://127.0.0.1:8800",
+      "insecure": false,
+      "upstream_host": false,
+      "public": false,
+      "note": "",
+      "created": 1797854663,
+      "health": {},
+      "sso_allow": [
+        "group:diego",
+        "oleksandr"
+      ],
+      "sso": true
+    },
+    "bot": {
+      "backend": "http://127.0.0.1:8801",
+      "insecure": false,
+      "upstream_host": false,
+      "public": false,
+      "note": "",
+      "created": 1797854664,
+      "health": {},
+      "sso_allow": [
+        "group:admin"
+      ],
+      "sso": true
+    },
+    "blog": {
+      "backend": "http://127.0.0.1:8802",
+      "insecure": false,
+      "upstream_host": false,
+      "public": true,
+      "note": "",
+      "created": 1797854664,
+      "health": {},
+      "cf_record": "fake-1797854668",
+      "sso": true
+    },
+    "api": {
+      "backend": "http://127.0.0.1:8803",
+      "insecure": false,
+      "upstream_host": false,
+      "public": true,
+      "note": "",
+      "created": 1797854664,
+      "health": {},
+      "cf_record": "fake-1797854668",
+      "home": false
+    },
+    "ext": {
+      "backend": "https://api.example.net",
+      "insecure": false,
+      "upstream_host": true,
+      "public": false,
+      "note": "",
+      "created": 1797854664,
+      "health": {},
+      "external": true
+    }
+  },
+  "services": {
+    "pg": {
+      "target": "192.168.1.20",
+      "target_port": 5432,
+      "port": 2301,
+      "note": "",
+      "allow": [
+        "laptop"
+      ],
+      "created": 1797854670,
+      "health": {}
+    }
+  },
+  "panel": {
+    "enabled": false,
+    "port": 8090
+  },
+  "sso": {
+    "managed": true,
+    "users": {
+      "oleksandr": {
+        "display": "oleksandr",
+        "email": "",
+        "role": "admin",
+        "groups": [],
+        "hash": "$pbkdf2-sha512$310000$YY6pVO.GLkocENK2PRv/AA$jXzoUcoBdo8KDhR593Ip9xElRt4x0QUJ0/vtse7XFX108jl8D7lYYz/.1JEslnvACA2ZGFGoHEz4aW9vHLnfOA",
+        "disabled": false,
+        "created": 1797854664
+      },
+      "mg5": {
+        "display": "mg5",
+        "email": "",
+        "role": "user",
+        "groups": [
+          "diego"
+        ],
+        "hash": "$pbkdf2-sha512$310000$axLD2VmOpPRjtOvP7midBQ$.PmZ3N.mxolr9IkpqM5ziK42fO3u57kKs6lMclQbjSpDpjHPntsrdSnKX/5uYcZkxw.J/bHaVlvRooDQsMkUIw",
+        "disabled": false,
+        "created": 1797854665
+      },
+      "anna": {
+        "display": "anna",
+        "email": "",
+        "role": "viewer",
+        "groups": [
+          "editors"
+        ],
+        "hash": "$pbkdf2-sha512$310000$qe3CCspe7sb2ysWR3X7GMA$WQOOO.C89h.fZsY6z6fAdgfJzlLvRInUH6gJnXZNz1.2lRhOz9lP3qa8uZa5JGPgNUqFuVU5r4jobJG8Gnxf1w",
+        "disabled": false,
+        "created": 1797854665
+      },
+      "guest": {
+        "display": "guest",
+        "email": "",
+        "role": "user",
+        "groups": [],
+        "hash": "$pbkdf2-sha512$310000$RQJsSyimvfLZy6mFtMaBcw$erez5uU8WP.dJX/iVhhauVGB00QhK57yGbTGTbgiixp6tQ7VG7sZXTbmeaomF0m9R/QLFQU8hzUnXr37VICpOQ",
+        "disabled": true,
+        "created": 1797854666
+      }
+    },
+    "portal": {
+      "cf_record": "fake-1797854670",
+      "enabled": true
+    }
+  },
+  "cloudflare": {
+    "zone": "0123456789abcdef0123456789abcdef"
+  }
+}
