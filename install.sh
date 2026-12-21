@@ -40,6 +40,7 @@ install_files() {
   install -m 0755 "$SRC/src/wgctl" "$SBIN/wgctl"
   install -m 0755 "$SRC/src/vpnadmin" "$SBIN/vpnadmin"
   install -m 0755 "$SRC/src/wgctl-update" "$SBIN/wgctl-update"
+  install -m 0755 "$SRC/src/wgctl-agent" "$SBIN/wgctl-agent"
   rm -rf "$SHARE.new"
   mkdir -p "$SHARE.new"
   cp -r "$SRC/share/." "$SHARE.new/"
@@ -100,12 +101,54 @@ need_crypto() {
   fi
 }
 
+# The panel changes the hub only through wgctl-agent (root, unix socket for group vpnadmin, allow-list);
+# since 1.12 it has no sudo rule. The socket starts the agent on the first request.
+agent_on() {
+  systemctl daemon-reload
+  systemctl enable --now wgctl-agent.socket
+  systemctl try-restart wgctl-agent.service 2>/dev/null || true     # a running agent picks up the new allow-list
+}
+
+# the sudo rule of 1.11 and older: removed once the panel uses the agent; sudo is checked before and after
+SUDOERS=/etc/sudoers.d/vpnadmin
+drop_sudoers() {
+  [ -e "$SUDOERS" ] || return 0
+  say "Removing the panel's sudo rule ($SUDOERS): the panel now goes through wgctl-agent"
+  local before=0
+  visudo -c -q >/dev/null 2>&1 || { before=1; warn "visudo -c already reports a problem, not in a file of wgctl: sudo visudo -c"; }
+  mv "$SUDOERS" "$SUDOERS.removed"
+  if [ "$before" = 0 ] && ! visudo -c -q >/dev/null 2>&1; then
+    mv "$SUDOERS.removed" "$SUDOERS"     # sudo worked with the rule and does not without it: change nothing
+    warn "visudo -c fails without $SUDOERS; it was put back. Check: sudo visudo -c, then: sudo rm $SUDOERS"
+  else
+    rm -f "$SUDOERS.removed"
+  fi
+}
+
+# wgctl-update has just copied the running programs to $ROLLBACK; keep the panel unit and its sudo rule with
+# them, so that `wgctl-update --rollback` to an older version puts back a panel that works there.
+ROLLBACK=/var/lib/wgctl/rollback
+keep_for_rollback() {
+  [ -f "$ROLLBACK/wgctl" ] && cmp -s "$SBIN/wgctl" "$ROLLBACK/wgctl" || return 0
+  rm -rf "$ROLLBACK/systemd" "$ROLLBACK/sudoers-vpnadmin"
+  install -d -m 0700 "$ROLLBACK/systemd"
+  for u in vpnadmin.service wgctl-agent.service wgctl-agent.socket; do
+    if [ -f "/etc/systemd/system/$u" ]; then install -m 0644 "/etc/systemd/system/$u" "$ROLLBACK/systemd/$u"; fi
+  done
+  if [ -f "$SUDOERS" ]; then install -m 0440 "$SUDOERS" "$ROLLBACK/sudoers-vpnadmin"; fi
+  return 0
+}
+
 if [ "$MODE" = upgrade ]; then
   [ -f /etc/wgctl/config.toml ] || die "/etc/wgctl/config.toml not found; run without --upgrade first"
+  id vpnadmin >/dev/null 2>&1 || useradd --system --home /nonexistent --shell /usr/sbin/nologin vpnadmin
   need_crypto
+  keep_for_rollback
   install_files
+  agent_on
   wgctl render
   systemctl restart vpnadmin 2>/dev/null || true
+  drop_sudoers
   say "Upgraded: $(grep -m1 "^VERSION" "$SBIN/wgctl")"
   exit 0
 fi
@@ -136,9 +179,8 @@ if id caddy >/dev/null 2>&1; then
 else
   warn "user caddy not found: install Caddy, then: sudo install -d -m 0750 -o caddy -g caddy /var/log/caddy"
 fi
-install -m 0440 "$SRC/templates/sudoers-vpnadmin" /etc/sudoers.d/vpnadmin.new
-visudo -cf /etc/sudoers.d/vpnadmin.new >/dev/null || { rm -f /etc/sudoers.d/vpnadmin.new; die "sudoers check failed"; }
-mv /etc/sudoers.d/vpnadmin.new /etc/sudoers.d/vpnadmin
+agent_on
+drop_sudoers
 install -d /etc/systemd/system/caddy.service.d
 install -m 0644 "$SRC/templates/caddy-cloudflare.conf" /etc/systemd/system/caddy.service.d/cloudflare.conf
 [ -e /etc/caddy/cloudflare.env ] || install -m 0600 "$SRC/templates/cloudflare.env.example" /etc/caddy/cloudflare.env

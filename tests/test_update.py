@@ -3,6 +3,7 @@ import io
 import os
 import subprocess
 import tarfile
+from pathlib import Path
 
 from conftest import REPO
 
@@ -96,3 +97,54 @@ def test_server_page_mentions_new_release(hub_en):
     info = json.loads(hub_en.run("server", "--json").stdout)
     assert info["release"] == "9.9.9"
     assert any(i["key"] == "release:9.9.9" and i["level"] == "info" and "wgctl-update" in i["text"] for i in info["issues"])
+
+
+# --- rollback across the switch from sudo to wgctl-agent (1.12) ---------------------------------------------
+FAKE_TOOLS = {"systemctl": 'echo "systemctl $*" >> "$WGCTL_ROOT/calls"\n', "visudo": 'echo "visudo $*" >> "$WGCTL_ROOT/calls"\n',
+              "wgctl": 'echo "wgctl $*" >> "$WGCTL_ROOT/calls"\n'}
+
+
+def rollback_setup(tmp_path, old_panel):
+    env = setup(tmp_path, installed="1.12.0")
+    root = Path(env["WGCTL_ROOT"])
+    for name, body in FAKE_TOOLS.items():
+        f = tmp_path / "bin" / name
+        f.write_text("#!/bin/sh\n" + body)
+        f.chmod(0o755)
+    rb = root / "var/lib/wgctl/rollback"
+    (rb / "share").mkdir(parents=True)
+    (rb / "systemd").mkdir()
+    (rb / "wgctl").write_text('VERSION = "1.11.0"\n')
+    (rb / "vpnadmin").write_text(old_panel)
+    (rb / "systemd/vpnadmin.service").write_text("[Service]\n# the old unit\n")
+    for d in ("usr/local/share/wgctl", "etc/systemd/system", "etc/sudoers.d"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    (root / "usr/local/sbin/vpnadmin").write_text('AGENT = "/run/wgctl/agent.sock"\n')
+    (root / "etc/systemd/system/vpnadmin.service").write_text("[Service]\nNoNewPrivileges=yes\n")
+    return env, root, rb
+
+
+def test_rollback_to_a_sudo_panel_puts_its_rule_and_unit_back(tmp_path):
+    env, root, rb = rollback_setup(tmp_path, 'WGCTL = "sudo -n /usr/local/sbin/wgctl"\n')
+    (rb / "sudoers-vpnadmin").write_text("vpnadmin ALL=(root) NOPASSWD: /usr/local/sbin/wgctl\n")
+    r = run(env, "--rollback", "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (root / "etc/sudoers.d/vpnadmin").read_text() == (rb / "sudoers-vpnadmin").read_text()
+    assert (root / "etc/systemd/system/vpnadmin.service").read_text() == "[Service]\n# the old unit\n"
+    calls = (root / "calls").read_text()
+    assert "visudo -cf" in calls and "disable --now wgctl-agent.socket" in calls and "restart vpnadmin" in calls
+
+
+def test_rollback_without_a_saved_rule_writes_the_old_one(tmp_path):
+    env, root, rb = rollback_setup(tmp_path, 'WGCTL = "sudo -n /usr/local/sbin/wgctl"\n')
+    assert run(env, "--rollback", "--yes").returncode == 0
+    assert "NOPASSWD: /usr/local/sbin/wgctl" in (root / "etc/sudoers.d/vpnadmin").read_text()
+
+
+def test_rollback_between_agent_versions_adds_no_sudo_rule(tmp_path):
+    env, root, rb = rollback_setup(tmp_path, 'AGENT = "/run/wgctl/agent.sock"\n')
+    (rb / "wgctl-agent").write_text('VERSION = "1.12.0"\n')
+    assert run(env, "--rollback", "--yes").returncode == 0
+    assert not (root / "etc/sudoers.d/vpnadmin").exists()
+    assert (root / "usr/local/sbin/wgctl-agent").read_text() == 'VERSION = "1.12.0"\n'
+    assert "disable" not in (root / "calls").read_text()

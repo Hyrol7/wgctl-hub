@@ -1,0 +1,22 @@
+[Unit]
+Description=wgctl agent: runs the allowed wgctl commands for the web panel
+Documentation=https://github.com/Hyrol7/wgctl-hub/blob/main/docs/en/security.md
+Requires=wgctl-agent.socket
+After=wgctl-agent.socket
+
+[Service]
+# Root on purpose: the commands it runs (wgctl) write /etc/wgctl, /etc/caddy, /etc/wireguard and reload
+# WireGuard, Caddy and nftables. It runs only the operations on its allow-list (src/wgctl-agent), only for
+# user vpnadmin (and root), and never a shell. Started by wgctl-agent.socket on the first request.
+ExecStart=/usr/local/sbin/wgctl-agent serve
+Restart=on-failure
+RestartSec=2
+# What neither the agent nor wgctl ever needs (the same set `sudo wgctl` from the panel had until 1.11):
+PrivateTmp=yes
+ProtectHome=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+MemoryMax=512M

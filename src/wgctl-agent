@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""wgctl-agent: the only way the web panel changes the hub.
+
+The panel (vpnadmin) runs as an unprivileged, fully sandboxed user and has no sudo. It sends one JSON request per
+connection to a unix socket owned by root, group vpnadmin, mode 0660 (systemd: wgctl-agent.socket):
+
+    {"argv": ["set", "phone", "--note=..."], "stdin": "", "timeout": 60}  ->  {"rc": 0, "stdout": "...", "stderr": ""}
+
+The agent checks who is calling (SO_PEERCRED: user vpnadmin or root), checks argv against ALLOW below (exactly the
+commands and options the panel uses), and runs /usr/local/sbin/wgctl with that argv as a child process, without a
+shell. wgctl then validates every value itself, as it does on the command line. Everything else is refused and
+logged. Commands that change the server beyond VPN state (init, tcp setup, ssh, backup init/restore, cloudflare,
+sso --backend, panel on|off, ...) and everything that needs a terminal stay CLI-only, over SSH.
+
+    wgctl-agent [serve]          run (systemd passes the socket; without systemd it binds WGCTL_AGENT_SOCKET itself)
+    wgctl-agent check ARGV...    say whether the panel may run `wgctl ARGV...` (exit 0 allowed, 1 refused)
+    wgctl-agent --version
+"""
+import json
+import os
+import pwd
+import shlex
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+VERSION = "1.12.0"
+
+SOCK = os.environ.get("WGCTL_AGENT_SOCKET", "/run/wgctl/agent.sock")
+WGCTL = shlex.split(os.environ.get("WGCTL_AGENT_WGCTL", "/usr/local/sbin/wgctl"))
+PANEL_USER = "vpnadmin"
+
+MAX_REQUEST = 1 << 20           # bytes of one request (a batch for `access apply` is a few KB)
+MAX_OUTPUT = 16 << 20           # bytes of stdout + stderr of one command
+MAX_ARGS = 64                   # argv items
+MAX_ARG = 8192                  # characters of one argv item
+DEFAULT_TIMEOUT, MAX_TIMEOUT = 60, 600
+READ_TIMEOUT = 10               # seconds to send the whole request
+MAX_CONN = 16                   # requests at once (the panel runs up to ~8)
+
+# ---- allow-list --------------------------------------------------------------------------------------------
+# path (the leading words of argv) -> what may follow. Options: B takes no value, V one value (--opt=value or
+# --opt value), M a value and may repeat. pos: (min, max) positional arguments; none may start with "-".
+# stdin: None never, "always" the command reads stdin, or an option that must be present to send stdin.
+# tail: the argv ends with "--" and exactly one free-text argument (an event's text may start with "-").
+B, V, M = "bool", "value", "multi"
+
+
+class Spec:
+    __slots__ = ("pos", "opts", "stdin", "tail")
+
+    def __init__(self, pos=(0, 0), opts=None, stdin=None, tail=False):
+        self.pos, self.opts, self.stdin, self.tail = pos, dict(opts or {}), stdin, tail
+
+
+J = {"--json": B}
+NAME = (1, 1)
+
+ALLOW = {
+    # reads
+    ("status",): Spec(opts=J),
+    ("list",): Spec(opts=J),
+    ("show",): Spec(NAME, J),
+    ("log",): Spec(opts={"-n": V, "--client": V, "--cat": V, **J}),
+    ("conf",): Spec(NAME),
+    ("qr",): Spec(NAME, {"--svg": B}),
+    ("server",): Spec(opts=J),
+    ("history",): Spec(NAME, {"--range": V, **J}),
+    ("visits",): Spec(opts={"--site": V, "--client": V, **J}),
+    ("config",): Spec(opts={"--language": V, "--rotate-days": V, "--panel-idle": V, "--panel-max": V, **J}),
+    ("site", "list"): Spec(opts=J),
+    ("location", "list"): Spec(opts=J),
+    ("location", "conf"): Spec(NAME, {"--format": V}),
+    ("tcp", "list"): Spec(opts=J),
+    ("sso",): Spec(opts=J),                                   # never --backend: the portal address stays SSH-only
+    ("sso", "user", "list"): Spec(opts=J),
+    ("sso", "oidc"): Spec(opts=J),
+    ("notify", "show"): Spec(opts=J),
+    ("notify", "groups"): Spec(opts=J),
+    # keys
+    ("add",): Spec(NAME, {"--note": V, "--sites": V, "--phone": V, "--hours": V, "--expires": V,
+                          "--no-autorevoke": B, "--admin": B, "--role": V}),
+    ("set",): Spec(NAME, {"--note": V, "--notes": V, "--phone": V, "--expires": V, "--autorevoke": V, "--ssh": V,
+                          "--role": V, "--admin": V, "--owner-add": M, "--owner-rm": M}),
+    ("move",): Spec(NAME),
+    ("rename",): Spec((2, 2)),
+    ("revoke",): Spec(NAME, {"-y": B}),
+    ("disable",): Spec(NAME, {"--reason": V}),
+    ("enable",): Spec(NAME),
+    ("extend",): Spec(NAME, {"--hours": V}),
+    ("trust",): Spec(NAME),
+    ("clear",): Spec(NAME),
+    ("reissue",): Spec(NAME),
+    ("event",): Spec(opts={"--cat": V, "--level": V, "--icon": V}, tail=True),
+    # locations
+    ("location", "add"): Spec(NAME, {"--title": V, "--networks": V, "--panel": B}),
+    ("location", "set"): Spec(NAME, {"--title": V, "--note": V, "--panel": V, "--networks": V, "--sites": V}),
+    ("location", "rm"): Spec(NAME, {"-y": B}),
+    ("location", "reissue"): Spec(NAME),
+    # sites
+    ("site", "add"): Spec((2, 2), {"--external": B, "--insecure": B, "--upstream-host": B, "--note": V}),
+    ("site", "set"): Spec(NAME, {"--backend": V, "--insecure": V, "--upstream-host": V, "--public": V, "--log": V,
+                                 "--log-skip": M, "--paths": M, "--sso": V, "--home": V, "--note": V}),
+    ("site", "rm"): Spec(NAME),
+    ("site", "grant"): Spec((2, 2), {"--role": V, "--groups": V}),
+    ("site", "revoke"): Spec((2, 2)),
+    ("access", "apply"): Spec(stdin="always"),
+    # TCP services (setup changes the firewall: SSH only)
+    ("tcp", "add"): Spec((2, 2), {"--note": V}),
+    ("tcp", "set"): Spec(NAME, {"--target": V, "--note": V}),
+    ("tcp", "rm"): Spec(NAME),
+    ("tcp", "allow"): Spec((2, 33)),
+    ("tcp", "deny"): Spec((2, 33)),
+    # SSO users and OIDC applications
+    ("sso", "portal", "on"): Spec(),
+    ("sso", "portal", "off"): Spec(),
+    ("sso", "user", "import"): Spec(),
+    ("sso", "user", "add"): Spec(NAME, {"--display": V, "--email": V, "--role": V, "--groups": V,
+                                        "--password-stdin": B}, stdin="--password-stdin"),
+    ("sso", "user", "set"): Spec(NAME, {"--display": V, "--email": V, "--role": V, "--groups": V, "--disabled": V,
+                                        "--password-stdin": B, "--new-password": B}, stdin="--password-stdin"),
+    ("sso", "user", "rm"): Spec(NAME),
+    ("sso", "user", "reset-2fa"): Spec(NAME),
+    ("sso", "oidc", "on"): Spec(),
+    ("sso", "oidc", "off"): Spec(),
+    ("sso", "oidc", "client", "add"): Spec(NAME, {"--name": V, "--allow": V, "--cloudflare": V, "--public": B,
+                                                  "--redirect": M}),
+    ("sso", "oidc", "client", "set"): Spec(NAME, {"--name": V, "--allow": V, "--cloudflare": V, "--redirect": M,
+                                                  "--auth-method": V, "--new-secret": B}),
+    ("sso", "oidc", "client", "rm"): Spec(NAME),
+    # notifications and backups
+    ("notify", "set"): Spec(opts={"--connect": V, "--report": V, "--users": V, "--admins": V, "--group": V,
+                                  "--group-name": V}),
+    ("notify", "test"): Spec(),
+    ("notify", "create-group"): Spec(NAME),
+    ("backup", "run"): Spec(opts={"--signal": B}),
+}
+LONGEST = max(len(k) for k in ALLOW)
+
+
+def check(argv, stdin=""):
+    """None if the panel may run `wgctl argv` with this stdin, else the reason it may not."""
+    if not isinstance(argv, list) or not argv:
+        return "argv must be a non-empty list"
+    if len(argv) > MAX_ARGS:
+        return "too many arguments"
+    for a in argv:
+        if not isinstance(a, str):
+            return "arguments must be strings"
+        if len(a) > MAX_ARG:
+            return "argument too long"
+        if "\0" in a or any(ord(c) < 32 and c not in "\t\n" for c in a):
+            return "control character in an argument"
+    if not isinstance(stdin, str):
+        return "stdin must be a string"
+    for n in range(min(LONGEST, len(argv)), 0, -1):
+        spec = ALLOW.get(tuple(argv[:n]))
+        if spec:
+            break
+    else:
+        return "command not allowed from the panel"
+    rest, pos, seen, tail, i = argv[n:], [], set(), None, 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            if not spec.tail:
+                return "'--' not allowed here"
+            tail = rest[i + 1:]
+            break
+        if a.startswith("-"):
+            name, eq, _ = a.partition("=")
+            kind = spec.opts.get(name)
+            if kind is None:
+                return f"option {name} not allowed for this command"
+            if kind == B and eq:
+                return f"option {name} takes no value"
+            if kind != B and not eq:
+                i += 1
+                if i >= len(rest) or rest[i].startswith("-"):
+                    return f"option {name} needs a value (use {name}=VALUE)"
+            if name in seen and kind != M:
+                return f"option {name} given twice"
+            seen.add(name)
+        else:
+            pos.append(a)
+        i += 1
+    lo, hi = spec.pos
+    if not lo <= len(pos) <= hi:
+        return "wrong number of arguments"
+    if spec.tail and (tail is None or len(tail) != 1):
+        return "expected '--' and one text argument"
+    if stdin and not (spec.stdin == "always" or (spec.stdin and spec.stdin in seen)):
+        return "this command takes no stdin"
+    return None
+
+
+# ---- running wgctl -----------------------------------------------------------------------------------------
+def child_env():
+    env = {k: v for k, v in os.environ.items() if k.startswith("WGCTL_") and not k.startswith("WGCTL_AGENT_")}
+    env.update(PATH=os.environ.get("PATH") or "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+               HOME=os.environ.get("HOME") or "/root", LANG=os.environ.get("LANG") or "C.UTF-8",
+               WGCTL_CALLER="panel")                  # wgctl applies its own panel limits too (panel_allowed)
+    return env
+
+
+def run(argv, stdin, timeout):
+    p = subprocess.Popen(WGCTL + argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=child_env(), start_new_session=True, close_fds=True)
+    try:
+        out, err = p.communicate(stdin.encode(), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.communicate()
+        return 124, "", "wgctl did not finish in time"
+    if len(out) + len(err) > MAX_OUTPUT:
+        return 1, "", "wgctl output too large"
+    return p.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+def allowed_uids():
+    """Who may connect: root and the panel user. WGCTL_AGENT_UIDS (tests) replaces the set."""
+    if os.environ.get("WGCTL_AGENT_UIDS"):
+        return {int(x) for x in os.environ["WGCTL_AGENT_UIDS"].split(",")}
+    uids = {0}
+    try:
+        uids.add(pwd.getpwnam(PANEL_USER).pw_uid)
+    except KeyError:
+        pass
+    return uids
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def short(argv):
+    return shlex.join(a if len(a) <= 120 else a[:120] + "…" for a in argv)
+
+
+def reply(conn, obj):
+    try:
+        conn.sendall(json.dumps(obj, ensure_ascii=False).encode())
+    except OSError:
+        pass
+
+
+def handle(conn, uids):
+    try:
+        pid, uid, _gid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        if uid not in uids:
+            log(f"refused: uid {uid} (pid {pid}) may not use the agent")
+            return reply(conn, {"rc": 126, "stdout": "", "stderr": "not allowed"})
+        conn.settimeout(READ_TIMEOUT)
+        buf, deadline = bytearray(), time.monotonic() + READ_TIMEOUT
+        while True:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > MAX_REQUEST:
+                log(f"refused: uid {uid}: request too large")
+                return reply(conn, {"rc": 126, "stdout": "", "stderr": "request too large"})
+            if time.monotonic() > deadline:
+                raise socket.timeout()
+        try:
+            req = json.loads(buf)
+            argv, stdin = req["argv"], req.get("stdin", "")
+            timeout = req.get("timeout", DEFAULT_TIMEOUT)
+            if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
+                raise ValueError("timeout")
+            timeout = min(timeout, MAX_TIMEOUT)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            log(f"refused: uid {uid}: malformed request")
+            return reply(conn, {"rc": 126, "stdout": "", "stderr": "malformed request"})
+        why = check(argv, stdin)
+        if why:
+            log(f"refused: uid {uid}: {why}: wgctl {short(argv) if isinstance(argv, list) and all(isinstance(a, str) for a in argv) else '?'}")
+            return reply(conn, {"rc": 126, "stdout": "", "stderr": f"wgctl-agent: {why}"})
+        t0 = time.monotonic()
+        rc, out, err = run(argv, stdin, timeout)
+        log(f"uid {uid}: wgctl {short(argv)} -> {rc} ({(time.monotonic() - t0) * 1000:.0f} ms)")
+        reply(conn, {"rc": rc, "stdout": out, "stderr": err})
+    except socket.timeout:
+        log("refused: request not sent in time")
+    except OSError as ex:
+        log(f"connection error: {ex}")
+    finally:
+        conn.close()
+
+
+def listener():
+    if os.environ.get("LISTEN_PID") == str(os.getpid()) and os.environ.get("LISTEN_FDS") == "1":
+        return socket.socket(fileno=3)                  # systemd socket activation (wgctl-agent.socket)
+    d = os.path.dirname(SOCK)
+    os.makedirs(d, mode=0o755, exist_ok=True)
+    try:
+        os.unlink(SOCK)
+    except FileNotFoundError:
+        pass
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o117)
+    try:
+        s.bind(SOCK)
+    finally:
+        os.umask(old)
+    if os.geteuid() == 0:
+        try:
+            os.chown(SOCK, 0, pwd.getpwnam(PANEL_USER).pw_gid)
+        except KeyError:
+            pass
+    s.listen(32)
+    return s
+
+
+def serve():
+    srv, uids, slots = listener(), allowed_uids(), threading.BoundedSemaphore(MAX_CONN)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    log(f"wgctl-agent {VERSION}: listening, {len(ALLOW)} allowed operations, callers uid {sorted(uids)}")
+
+    def work(conn):
+        try:
+            handle(conn, uids)
+        finally:
+            slots.release()
+
+    while True:
+        conn, _ = srv.accept()
+        if not slots.acquire(blocking=False):
+            reply(conn, {"rc": 125, "stdout": "", "stderr": "wgctl-agent is busy, try again"})
+            conn.close()
+            continue
+        threading.Thread(target=work, args=(conn,), daemon=True).start()
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] in ([], ["serve"]):
+        serve()
+    elif args[:1] == ["check"]:
+        why = check(args[1:])
+        print(why or "allowed")
+        sys.exit(1 if why else 0)
+    elif args[:1] == ["--version"]:
+        print(VERSION)
+    else:
+        print(__doc__.strip().split("\n\n")[-1], file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

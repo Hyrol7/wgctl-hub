@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.12.0
+
+- **The panel has no sudo any more** (#6). A small root service, `wgctl-agent` (`wgctl-agent.socket` on `/run/wgctl/agent.sock`, group `vpnadmin`, 0660, plus `wgctl-agent.service`), runs `wgctl` for the panel: one JSON request per connection (`{"argv", "stdin", "timeout"}` → `{"rc", "stdout", "stderr"}`), callers checked with `SO_PEERCRED` (user `vpnadmin` and root only), argv checked against an allow-list of exactly the commands and options the panel uses (`access apply`, `site grant|revoke`, `config --panel-idle/--panel-max` included), no shell, size and time limits, every call and every refusal in the journal. `wgctl-agent check ARGV...` shows what the agent would say. Commands that need a terminal or change the server beyond VPN state (`sso --backend`, `tcp setup`, `ssh`, `backup init/restore`, `cloudflare`, ...) stay SSH-only.
+- `wgctl` marks calls from the agent (`WGCTL_CALLER=panel`) and applies its own panel limits to them, as it did for `sudo` from `vpnadmin`.
+- `vpnadmin.service` is now fully sandboxed: `NoNewPrivileges`, no capabilities, `ProtectSystem=strict` with only `/etc/vpnadmin` writable, `PrivateUsers`, `PrivateDevices`, `IPAddressAllow=localhost`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `MemoryDenyWriteExecute`, `SystemCallFilter=@system-service`. `systemd-analyze security vpnadmin` goes from 9.2 to about 1-2.
+- Upgrade: `install.sh --upgrade` and `wgctl-update` install the agent, enable the socket, restart the panel and remove `/etc/sudoers.d/vpnadmin` (checked with `visudo -c` before and after). The panel unit and the sudo rule from before are kept with the rollback copy, and `wgctl-update --rollback` to an older version puts them back and stops the agent. `uninstall.sh` removes the agent. `templates/sudoers-vpnadmin` is gone.
+- Authenticated Origin Pulls, the second part of #6, came in 1.7 (`wgctl cloudflare --aop on`).
+- Docs: "The panel and wgctl-agent" in `security.md` (threat model, how to check the isolation).
+
 ## 1.11.0
 
 - Panel: a new **Access** page with all rights in one place. *Keys and locations*: a matrix of keys and locations against sites and TCP services; automatic rights (public sites, SSH for admins, "all sites") are grey cells with a lock and the reason, a click on an "all sites" cell makes an exception; a switch hides the automatic cells, a search filters keys or sites. *Users and roles*: SSO users, SSO groups and "everyone who signed in" against SSO sites, a role per site (from the roles the site accepts, or "as in the profile") and the site's own groups; access through a group or "everyone" is shown; the VPN sites of the user's keys sit next to them. *Check access*: user + device (key or from the internet) + site gives "opens / will not open" with the steps (network, SSO role, key owner).

@@ -69,20 +69,25 @@ def test_signal_test_recipient_validated(hub_en):
     assert hub_en.run("notify", "test", "--to=-g", ok=False).returncode != 0
 
 
-# --- the panel (sudo from user vpnadmin) can only run what it uses -----------------------------
+# --- the panel (through wgctl-agent; sudo before 1.12) can only run what it uses ---------------
+PANEL_ENVS = [{"WGCTL_CALLER": "panel"}, {"SUDO_USER": "vpnadmin"}]
+
+
 @pytest.mark.parametrize("args", [["init", "--yes", "--domain", "x.org", "--public-ip", "1.2.3.4", "--force"],
                                   ["backup", "restore", "/tmp/x", "--apply", "-y"], ["backup", "init"],
                                   ["tcp", "setup", "-y"], ["ssh", "setup", "-y"], ["ssh", "allow", "1.2.3.4"], ["location", "adopt", "evil"], ["panel", "off"],
                                   ["render"], ["cloudflare", "--zone", "0" * 32], ["geo", "update"], ["notify", "clear"],
                                   ["sso", "--backend", "127.0.0.1:9999"]])
-def test_panel_user_cannot_run_admin_only_commands(hub_en, args):
-    env = dict(hub_en.env, SUDO_USER="vpnadmin")
+@pytest.mark.parametrize("mark", PANEL_ENVS)
+def test_panel_user_cannot_run_admin_only_commands(hub_en, args, mark):
+    env = dict(hub_en.env, **mark)
     r = subprocess.run(["python3", "-I", str(WGCTL), *args], env=env, capture_output=True, text=True)
     assert r.returncode != 0 and "web panel" in (r.stderr + r.stdout)
 
 
-def test_panel_user_can_run_panel_commands(hub_en):
-    env = dict(hub_en.env, SUDO_USER="vpnadmin")
+@pytest.mark.parametrize("mark", PANEL_ENVS)
+def test_panel_user_can_run_panel_commands(hub_en, mark):
+    env = dict(hub_en.env, **mark)
     for args in (["list", "--json"], ["status", "--json"], ["add", "pc"], ["site", "list", "--json"],
                  ["backup", "status", "--json"], ["notify", "show", "--json"], ["sso", "--json"],
                  ["sso", "user", "list", "--json"], ["sso", "user", "add", "anna", "--role", "viewer"],
@@ -161,18 +166,3 @@ def test_panel_route_names(panel):
     tok = c.csrf(t)
     for path in ("/c/--admin", "/c/-y", "/s/--public", "/t/-x"):
         assert c.req("POST", path, {"csrf": tok, "act": "disable"})[0] == 404, path
-
-
-# --- systemd units: sandboxing must not break the panel's `sudo wgctl` -------------------------
-def unit_settings(name):
-    path = os.path.join(os.path.dirname(WGCTL), "..", "systemd", name)
-    with open(path) as f:
-        return {l.split("=", 1)[0].strip() for l in f if "=" in l and not l.lstrip().startswith("#")}
-
-
-def test_panel_unit_is_sandboxed_but_keeps_sudo_working():
-    keys = unit_settings("vpnadmin.service")
-    assert {"PrivateTmp", "ProtectHome", "RestrictNamespaces", "RestrictSUIDSGID"} <= keys
-    # Any of these stops sudo or keeps the root wgctl it starts from writing /etc.
-    assert not keys & {"NoNewPrivileges", "ProtectSystem", "CapabilityBoundingSet", "DynamicUser",
-                       "PrivateUsers", "SystemCallFilter", "ProtectKernelTunables", "ReadOnlyPaths"}

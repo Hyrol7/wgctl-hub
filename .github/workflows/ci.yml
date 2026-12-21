@@ -20,7 +20,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install pytest pyflakes cryptography   # cryptography: passkeys (python3-cryptography on the hub)
       - name: Lint
-        run: pyflakes src/wgctl src/vpnadmin tools/*.py tests/*.py
+        run: pyflakes src/wgctl src/vpnadmin src/wgctl-agent tools/*.py tests/*.py
       - name: Translations complete
         run: python3 tools/i18n.py check
       - name: Tests
@@ -84,21 +84,57 @@ jobs:
           test "$(systemctl show -p Result --value wgctl-geo.service)" = success
           sudo systemd-analyze security --no-pager caddy.service wgctl-geo.service
           sudo systemd-analyze security --threshold=40 caddy.service wgctl-geo.service
-      - name: Panel sandbox still lets `sudo wgctl` change the hub
+      - name: No sudo for the panel; the confined panel changes the hub through wgctl-agent
         run: |
           set -x
-          props=$(grep -E '^(Private|Protect|Restrict|Lock|SystemCall)[A-Za-z]*=' systemd/vpnadmin.service | sed 's/^/-p /')
-          test -n "$props"
-          sudo systemd-run --wait --pipe --quiet --uid=vpnadmin --gid=vpnadmin $props \
-            sudo -n /usr/local/sbin/wgctl add ci-panel-key --sites nas
-          sudo wgctl show ci-panel-key
-          sudo systemd-run --wait --pipe --quiet --uid=vpnadmin --gid=vpnadmin $props \
-            sudo -n /usr/local/sbin/wgctl revoke ci-panel-key -y
+          test ! -e /etc/sudoers.d/vpnadmin
+          systemctl is-enabled wgctl-agent.socket
+          test "$(stat -c '%U:%G %a' /run/wgctl/agent.sock)" = "root:vpnadmin 660"
+          # the probe runs in exactly the panel's sandbox: vpnadmin.service with another ExecStart
+          sudo install -m 0644 tests/sandbox_probe.py /usr/local/lib/wgctl-sandbox-probe.py
+          sed -e 's|^ExecStart=.*|ExecStart=/usr/bin/python3 -I /usr/local/lib/wgctl-sandbox-probe.py|' \
+              -e 's|^Restart=.*|Type=oneshot|' -e '/^RestartSec=/d' -e '/^\[Install\]/,$d' \
+              systemd/vpnadmin.service | sudo tee /etc/systemd/system/vpnadmin-probe.service >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl start vpnadmin-probe.service || true
+          sudo journalctl -u vpnadmin-probe.service -b --no-pager -o cat | tail -40
+          test "$(systemctl show -p Result --value vpnadmin-probe.service)" = success
+          sudo journalctl -u wgctl-agent.service -b --no-pager -o cat | tail -20
+          sudo journalctl -u wgctl-agent.service -b --no-pager -o cat | grep -q 'refused: uid .*wgctl init'
+      - name: The panel itself starts in its sandbox and serves the login page
+        run: |
+          set -x
+          # a throw-away account file: enough for `vpnadmin serve` to start
+          sudo python3 - <<'PY'
+          import json, runpy, time
+          m = runpy.run_path("/usr/local/sbin/vpnadmin")
+          a = {"user": "admin", "pw": m["make_pw"]("ci password only"), "totp": "JBSWY3DPEHPK3PXP", "totp_last": 0,
+               "backup": [], "created": int(time.time()), "pw_changed": int(time.time()), "epoch": 1}
+          open("/etc/vpnadmin/auth.json", "w").write(json.dumps(a))
+          PY
+          sudo chown vpnadmin:vpnadmin /etc/vpnadmin/auth.json
+          sudo systemctl start vpnadmin
+          sleep 3
+          systemctl is-active vpnadmin || { sudo journalctl -u vpnadmin -b --no-pager | tail -40; exit 1; }
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 10.77.0.10' http://127.0.0.1:8090/login); echo "$code"; test "$code" -lt 500
+          sudo systemd-analyze security --no-pager vpnadmin.service wgctl-agent.service | tail -3
+          sudo systemd-analyze security --threshold=25 vpnadmin.service
+      - name: Upgrade from 1.11 (sudo rule) removes the rule
+        run: |
+          set -x
+          printf 'Defaults:vpnadmin !requiretty\nvpnadmin ALL=(root) NOPASSWD: /usr/local/sbin/wgctl\n' | sudo tee /etc/sudoers.d/vpnadmin >/dev/null
+          sudo chmod 0440 /etc/sudoers.d/vpnadmin
+          sudo ./install.sh --upgrade
+          test ! -e /etc/sudoers.d/vpnadmin
+          sleep 3                                     # the panel was just restarted
+          systemctl is-active vpnadmin
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 10.77.0.10' http://127.0.0.1:8090/login); echo "$code"; test "$code" -lt 500
       - name: Upgrade in place
         run: sudo ./install.sh --upgrade
       - name: Uninstall keeps data, purge removes it
         run: |
           sudo ./uninstall.sh --yes
-          test ! -e /usr/local/sbin/wgctl && test -f /etc/wgctl/state.json
+          test ! -e /usr/local/sbin/wgctl && test ! -e /usr/local/sbin/wgctl-agent && test -f /etc/wgctl/state.json
+          test ! -e /etc/systemd/system/wgctl-agent.socket
           sudo ./uninstall.sh --purge --yes
           test ! -e /etc/wgctl
