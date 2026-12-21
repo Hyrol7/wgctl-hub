@@ -49,3 +49,50 @@ q.addEventListener('keydown',function(ev){if(ev.key==='ArrowDown'){ev.preventDef
 else if(ev.key==='ArrowUp'){ev.preventDefault();if(cur>0){cur--;mark()}}
 else if(ev.key==='Enter'&&shown[cur]){ev.preventDefault();location.href=shown[cur].u;}});
 dlg.addEventListener('click',function(ev){if(ev.target===dlg)dlg.close()});})();
+/* 1.10: passkeys (WebAuthn): sign-in, adding a key, confirming a critical action with a touch.
+   Binary fields travel as base64url in ordinary form posts, so CSRF and Origin checks stay the same. */
+(function(){var d=document;if(!window.PublicKeyCredential||!navigator.credentials)return;
+var b2u=function(b){b=new Uint8Array(b);var s='';for(var i=0;i<b.length;i++)s+=String.fromCharCode(b[i]);
+return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
+var u2b=function(s){s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';var r=atob(s),b=new Uint8Array(r.length);
+for(var i=0;i<r.length;i++)b[i]=r.charCodeAt(i);return b.buffer};
+var post=function(url,data){var p=new URLSearchParams();Object.keys(data).forEach(function(k){if(data[k]!=null)p.append(k,data[k])});
+return fetch(url,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:p.toString()})
+.then(function(r){if(r.redirected){location.href=r.url;return new Promise(function(){})}
+return r.json().catch(function(){return {error:'HTTP '+r.status}})})};
+var csrf=function(f){var i=(f&&f.querySelector('input[name=csrf]'))||d.querySelector('input[name=csrf]');return i?i.value:''};
+var ids=function(l){return (l||[]).map(function(c){return {type:'public-key',id:u2b(c.id)}})};
+var get=function(o){var pk={challenge:u2b(o.challenge),rpId:o.rpId,timeout:o.timeout,userVerification:o.userVerification};
+if(o.allowCredentials)pk.allowCredentials=ids(o.allowCredentials);return navigator.credentials.get({publicKey:pk})};
+var asr=function(c){var r=c.response;return {id:c.id,cdj:b2u(r.clientDataJSON),ad:b2u(r.authenticatorData),sig:b2u(r.signature),
+uh:r.userHandle&&r.userHandle.byteLength?b2u(r.userHandle):''}};
+var say=function(box,msg){if(box){box.textContent=msg||'';box.hidden=!msg}};
+/* a cancelled or timed-out browser prompt is not an error worth a message */
+var oops=function(box){return function(e){say(box,e&&e.name==='NotAllowedError'?'':(e&&(e.error||e.message))||'Error')}};
+var wl=d.querySelector('[data-wa-login]');
+if(wl){wl.hidden=false;var lb=wl.querySelector('[data-wa-login-btn]'),lbox=wl.querySelector('.wa-err');
+lb.addEventListener('click',function(){var rem=d.querySelector('[data-wa-remember]');lb.disabled=true;say(lbox,'');
+post('/login/wa/options',{}).then(function(o){if(o.error)throw o;return get(o).then(function(c){var a=asr(c);a.cid=o.cid;
+a.remember=rem&&rem.checked?'1':null;return post('/login/wa',a)})})
+.then(function(r){if(r.error)throw r;location.href=r.to||'/'}).catch(oops(lbox)).then(function(){lb.disabled=false})});}
+[].forEach.call(d.querySelectorAll('form[data-wa-reg]'),function(f){var box=f.querySelector('.wa-err');
+f.addEventListener('submit',function(ev){ev.preventDefault();ev.stopPropagation();if(f.dataset.busy)return;f.dataset.busy='1';say(box,'');
+var code=f.querySelector('input[name=code]');
+post('/wa/options',{csrf:csrf(f),kind:'reg',code:code?code.value:''}).then(function(o){if(o.error)throw o;
+return navigator.credentials.create({publicKey:{challenge:u2b(o.challenge),rp:o.rp,
+user:{id:u2b(o.user.id),name:o.user.name,displayName:o.user.displayName},pubKeyCredParams:o.pubKeyCredParams,timeout:o.timeout,
+attestation:o.attestation,authenticatorSelection:o.authenticatorSelection,excludeCredentials:ids(o.excludeCredentials)}})})
+.then(function(c){return post('/wa/register',{csrf:csrf(f),name:(f.querySelector('input[name=name]')||{}).value||'',
+cdj:b2u(c.response.clientDataJSON),ao:b2u(c.response.attestationObject)})})
+.then(function(r){if(r.error)throw r;location.reload()}).catch(oops(box)).then(function(){delete f.dataset.busy;if(code)code.value=''})});});
+/* "Confirm with a key" next to a code field: a touch counts as a fresh code for a few minutes */
+[].forEach.call(d.querySelectorAll('[data-wa-confirm]'),function(b){b.hidden=false;b.addEventListener('click',function(){
+var f=b.form;if(!f)return;var box=f.querySelector('.wa-err');if(!box){box=d.createElement('p');box.className='note bad wa-err';box.hidden=true;
+b.parentNode.parentNode.appendChild(box)}b.disabled=true;say(box,'');
+post('/wa/options',{csrf:csrf(f),kind:'confirm'}).then(function(o){if(o.error)throw o;return get(o)})
+.then(function(c){var a=asr(c);a.csrf=csrf(f);return post('/wa/confirm',a)})
+.then(function(r){if(r.to){location.href=r.to;return}if(r.error)throw r;
+[].forEach.call(f.querySelectorAll('input[name=code]'),function(i){i.required=false;i.value='';i.placeholder='✓'});b.classList.add('done');
+/* one submit button: send the form right away; several: the user picks the action */
+var subs=f.querySelectorAll('button:not([type=button]),input[type=submit]');if(subs.length===1&&f.requestSubmit)f.requestSubmit(subs[0]);})
+.catch(oops(box)).then(function(){b.disabled=false})});});})();

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.10.0
+
+- Panel sign-in with **passkeys** (Touch ID, iCloud Keychain) and **YubiKeys** (FIDO2) through WebAuthn: "Sign in with a key" on the login page, no password, no username (discoverable credentials, `userVerification: required`, RP ID = the panel's domain). Several keys with a name, date added and last use; adding and removing a key needs a code or a touch of another key. Signatures ES256, EdDSA and RS256 are checked with `python3-cryptography`; CBOR is decoded by a small built-in decoder; the challenge, origin, RP ID, UV flag and signature counter are verified.
+- Critical actions can be confirmed with a key touch ("With a key" next to every code field); the TOTP code stays as an alternative.
+- Trusted devices: "Remember this device for 30 days" after a full sign-in. A signed HMAC cookie bound to the WG address of the admin key and to the account epoch; on such a device a key touch or a TOTP code is enough. Settings → Panel lists the devices with "Forget" and "Sign out everywhere".
+- Session length is a setting now: idle timeout 30 min–24 h (default 4 h instead of 30 min) and maximum 1–30 days (default 7 days instead of 12 h), stored in `config.toml` (`[panel] session_idle_min`, `session_max_days`; `wgctl config --panel-idle MIN --panel-max DAYS`). Longer values need a code or a touch.
+- `vpnadmin reset-keys` over SSH removes all passkeys and trusted devices and ends all sessions; `passwd` and `reset-totp` stay. Password + TOTP and backup codes keep working as the fallback.
+- The log records how each sign-in happened (key, password and code, backup code, trusted device) and when keys are added or removed.
+- `install.sh` installs `python3-cryptography` from apt (`--upgrade` and `wgctl-update` add it too). Without it the panel works as before with password + TOTP and says how to enable passkeys.
+
 ## 1.9.0
 
 - Per-site SSO roles and groups: one user can have different roles on different sites. A site lists the standard roles it accepts (`wgctl site set NAME --sso-roles admin,user`, all three by default) and its own groups (`--sso-groups sound-editors,uploaders`); `wgctl site grant NAME USER|group:NAME|'*' --role admin|user|viewer|profile [--groups g1,g2]` and `wgctl site revoke NAME WHO` give and take them. Caddy lets through only users with a grant and, right after `forward_auth`, rewrites `Remote-Groups` for the backend to the role and groups of that site; `profile` keeps the portal's groups, for the roles the site accepts. Identity headers from the visitor are still dropped first. `site list --json` shows `sso_roles`, `sso_groups`, `sso_grants` (and `sso_allow` derived from them for older readers); `--sso-allow` keeps working and gives `profile` grants.

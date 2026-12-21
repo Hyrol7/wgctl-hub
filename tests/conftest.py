@@ -140,12 +140,14 @@ class Panel:
 class Client:
     def __init__(self, panel: Panel, ip="10.77.0.10"):
         self.p, self.cookie, self.ip = panel, "", ip
+        self.dev = ""                                 # trusted-device cookie ("vpnadmin-dev=…")
 
     def req(self, method, path, data=None, origin=True, headers=None):
         c = http.client.HTTPConnection("127.0.0.1", self.p.port, timeout=60)
         h = {"X-Forwarded-For": self.ip}
-        if self.cookie:
-            h["Cookie"] = self.cookie
+        jar = "; ".join(x for x in (self.cookie, self.dev) if x)
+        if jar:
+            h["Cookie"] = jar
         h.update(headers or {})
         body = None
         if data is not None:
@@ -156,10 +158,14 @@ class Client:
         c.request(method, path, body, h)
         r = c.getresponse()
         text = r.read().decode("utf-8", "replace")
-        sc = r.getheader("Set-Cookie")
-        if sc and sc.startswith("vpnadmin="):
+        for k, sc in r.getheaders():
+            if k.lower() != "set-cookie":
+                continue
             v = sc.split(";")[0]
-            self.cookie = v if v.split("=", 1)[1] else ""
+            if v.startswith("vpnadmin="):
+                self.cookie = v if v.split("=", 1)[1] else ""
+            elif v.startswith("vpnadmin-dev="):
+                self.dev = v if v.split("=", 1)[1] else ""
         return r.status, r.getheader("Location"), text, r
 
     def login(self, code=None, password=PASSWORD):
