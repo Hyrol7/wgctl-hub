@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.0
+
+- Panel: a new **Access** page with all rights in one place. *Keys and locations*: a matrix of keys and locations against sites and TCP services; automatic rights (public sites, SSH for admins, "all sites") are grey cells with a lock and the reason, a click on an "all sites" cell makes an exception; a switch hides the automatic cells, a search filters keys or sites. *Users and roles*: SSO users, SSO groups and "everyone who signed in" against SSO sites, a role per site (from the roles the site accepts, or "as in the profile") and the site's own groups; access through a group or "everyone" is shown; the VPN sites of the user's keys sit next to them. *Check access*: user + device (key or from the internet) + site gives "opens / will not open" with the steps (network, SSO role, key owner).
+- Changes add up on the page and are sent as one JSON batch to `POST /access/apply`, which runs `wgctl access apply` (one check, one Caddy reload, nothing changes on an error). Giving the admin role on a site, opening a site to everyone who signed in, or a new standard role for a site needs a code, like making a site public. Without JavaScript the matrices work as plain forms.
+- The temporary rights blocks are gone: the key page and the user page show the rights read-only with a link to the Access page (filtered); `/c/KEY/access` redirects there. The site page gets the SSO settings (accepted roles, own groups, what everyone who signed in gets) and a "Who has access" summary instead of the list of keys.
 ## 1.10.0
 
 - Panel sign-in with **passkeys** (Touch ID, iCloud Keychain) and **YubiKeys** (FIDO2) through WebAuthn: "Sign in with a key" on the login page, no password, no username (discoverable credentials, `userVerification: required`, RP ID = the panel's domain). Several keys with a name, date added and last use; adding and removing a key needs a code or a touch of another key. Signatures ES256, EdDSA and RS256 are checked with `python3-cryptography`; CBOR is decoded by a small built-in decoder; the challenge, origin, RP ID, UV flag and signature counter are verified.

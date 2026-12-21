@@ -123,7 +123,8 @@ def test_negative_content_length(panel):
 def test_pages_render_in_english(panel):
     c, _ = logged_in(panel)
     for p in ("/", "/?cat=security", "/keys", "/keys?f=online", "/keys?f=server", "/keys/new", "/sites", "/s/nas",
-              "/services", "/c/phone", "/c/phone/access", "/settings", "/locations", "/l/home", "/users", "/access"):
+              "/services", "/c/phone", "/settings", "/locations", "/l/home", "/users", "/access", "/access?tab=users",
+              "/access?tab=check&k=phone&s=nas"):
         st, _, t, _ = c.req("GET", p)
         assert st == 200 and "<footer>" in t and "Traceback" not in t, p
         visible = re.sub(r"<[^>]+>", " ", t).replace("Українська", "")   # language names stay native
@@ -207,14 +208,13 @@ def test_login_is_password_and_code_only(panel):
     assert st == 303 and loc == "/" and c.cookie
 
 
-def test_site_page_can_close_site_for_all_sites_key(panel):
+def test_access_page_can_close_site_for_all_sites_key(panel):
     panel.hub.run("add", "mac", "--sites", "*", "--admin")
     c, tok = logged_in(panel)
-    st, _, t, _ = c.req("GET", "/s/nas")
-    assert 'value="mac" checked' in t and 'value="mac" checked disabled' not in t
-    cand = re.search(r'name="cand" value="([^"]*)"', t).group(1)
-    assert "mac" in cand.split(",")
-    c.req("POST", "/s/nas", {"csrf": tok, "act": "access", "cand": cand, "who": ["phone"]})
+    st, _, t, _ = c.req("GET", "/access?q=nas")
+    on = re.findall(r'name="on" value="([^"]+)" checked', t)
+    assert "key|mac|s|nas" in on and "key|phone|s|nas" in on
+    c.req("POST", "/access/apply", {"csrf": tok, "tab": "keys", "on": [x for x in on if x != "key|mac|s|nas"]})
     assert panel.hub.state()["clients"]["mac"]["except"] == ["nas"]
     assert panel.hub.state()["clients"]["phone"]["sites"] == ["nas"]
 
@@ -247,7 +247,7 @@ def test_roles_in_panel(panel):
 def test_underscore_key_on_site_and_log_pages(panel):
     panel.hub.run("add", "macbook_m2")
     c, tok = logged_in(panel)
-    c.req("POST", "/s/nas", {"csrf": tok, "act": "access", "cand": "phone,macbook_m2", "who": ["phone", "macbook_m2"]})
+    c.req("POST", "/access/apply", {"csrf": tok, "tab": "keys", "on": ["key|phone|s|nas", "key|macbook_m2|s|nas"]})
     assert "nas" in panel.hub.state()["clients"]["macbook_m2"]["sites"]
     st, _, t, _ = c.req("GET", "/?client=macbook_m2")
     assert st == 200 and "Traceback" not in t
@@ -343,14 +343,10 @@ def test_users_section(panel):
     c.req("POST", "/users/anna", {"csrf": tok, "act": "keys", "cand": cand, "key": ["phone"]})
     assert panel.hub.state()["clients"]["phone"]["owners"] == ["anna"]
     st, _, t, _ = c.req("GET", "/users/anna")
-    assert "nas · everyone who signed in" in t
-    # restrict nas to bob on the site page, then give anna access from her page
-    c.req("POST", "/s/nas", {"csrf": tok, "act": "sso_allow", "allow": ["bob"]})
-    assert sorted(panel.hub.state()["sites"]["nas"]["sso_grants"]) == ["bob"]
-    c.req("POST", "/users/anna", {"csrf": tok, "act": "sites", "cand": "nas", "site": ["nas"]})
-    assert sorted(panel.hub.state()["sites"]["nas"]["sso_grants"]) == ["anna", "bob"]
-    c.req("POST", "/s/nas", {"csrf": tok, "act": "sso_allow", "allow": ["group:team", "x y"]})
-    assert sorted(panel.hub.state()["sites"]["nas"]["sso_grants"]) == ["group:team"]
+    assert 'href="/s/nas">nas</a>' in t and "everyone who signed in" in t
+    # site rights live on the Access page: only bob and the group team on nas
+    c.req("POST", "/access/apply", {"csrf": tok, "tab": "users", "r|bob|nas": "user", "r|group:team|nas": "profile", "r|*|nas": ""})
+    assert sorted(panel.hub.state()["sites"]["nas"]["sso_grants"]) == ["bob", "group:team"]
     # new password: generated and shown once
     c.req("POST", "/users/bob", {"csrf": tok, "act": "password"})
     st, _, t, _ = c.req("GET", "/users/bob")
@@ -431,15 +427,15 @@ def test_navigation_and_new_pages(panel):
     assert 'href="/keys" class=on aria-current=page' in nav
     assert 'href="/c/phone"' in t and 'href="/keys/new"' in t
     st, _, t, _ = c.req("GET", "/c/phone")
-    assert 'href="/c/phone/access"' in t and 'name="act" value="sites"' not in t, "site rights moved off the key page"
-    st, _, t, _ = c.req("GET", "/c/phone/access")
-    assert st == 200 and 'action="/c/phone"' in t and 'value="sites"' in t
+    assert 'href="/access?tab=keys&amp;q=phone"' in t and 'name="act" value="sites"' not in t, "site rights moved off the key page"
+    st, loc, _, _ = c.req("GET", "/c/phone/access")
+    assert st == 303 and loc == "/access?tab=keys&q=phone"
     st, _, t, _ = c.req("GET", "/sites")
     assert 'id="add-tcp"' not in t and 'id="add"' in t
     st, _, t, _ = c.req("GET", "/services")
     assert st == 200 and 'id="add-tcp"' in t and 'action="/t/new"' in t
     st, _, t, _ = c.req("GET", "/access")
-    assert st == 200 and 'href="/settings#sso"' in t
+    assert st == 200 and 'role="tablist"' in t and 'href="/access?tab=check"' in t
     st, _, t, _ = c.req("GET", "/settings")
     for anchor in ("panel", "vps", "sso", "notify", "keys", "lang"):
         assert f'id="{anchor}"' in t, anchor

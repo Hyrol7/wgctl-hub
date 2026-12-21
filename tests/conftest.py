@@ -142,19 +142,22 @@ class Client:
         self.p, self.cookie, self.ip = panel, "", ip
         self.dev = ""                                 # trusted-device cookie ("vpnadmin-dev=…")
 
-    def req(self, method, path, data=None, origin=True, headers=None):
+    def req(self, method, path, data=None, origin=True, headers=None, raw=None):
+        """data: a form (urlencoded); raw: a body as is (set Content-Type in headers)."""
         c = http.client.HTTPConnection("127.0.0.1", self.p.port, timeout=60)
         h = {"X-Forwarded-For": self.ip}
         jar = "; ".join(x for x in (self.cookie, self.dev) if x)
         if jar:
             h["Cookie"] = jar
-        h.update(headers or {})
         body = None
         if data is not None:
             body = urllib.parse.urlencode(data, doseq=True)
             h["Content-Type"] = "application/x-www-form-urlencoded"
-            if origin:
-                h["Origin"] = self.p.origin
+        elif raw is not None:
+            body = raw.encode()
+        if body is not None and origin:
+            h["Origin"] = self.p.origin
+        h.update(headers or {})
         c.request(method, path, body, h)
         r = c.getresponse()
         text = r.read().decode("utf-8", "replace")
