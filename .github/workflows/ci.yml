@@ -126,6 +126,7 @@ jobs:
           sudo chmod 0440 /etc/sudoers.d/vpnadmin
           sudo ./install.sh --upgrade
           test ! -e /etc/sudoers.d/vpnadmin
+          sleep 3                                     # the panel was just restarted
           systemctl is-active vpnadmin
           code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 10.77.0.10' http://127.0.0.1:8090/login); echo "$code"; test "$code" -lt 500
       - name: Upgrade in place
