@@ -35,7 +35,7 @@ sudo ./install.sh
 What it does, step by step (it asks before each one):
 
 1. **Packages:** `wireguard-tools nftables qrencode python3-maxminddb age curl`, Caddy from the official repository plus the `caddy-dns/cloudflare` module (`caddy add-package`).
-2. **Files:** `wgctl` and `vpnadmin` to `/usr/local/sbin`, shared files (styles, fonts, translations) to `/usr/local/share/wgctl`, systemd units, a system user `vpnadmin`, `/etc/sudoers.d/vpnadmin` (the panel may run only `wgctl`), a drop-in that gives Caddy the token file.
+2. **Files:** `wgctl` and `vpnadmin` to `/usr/local/sbin`, shared files (styles, fonts, translations) to `/usr/local/share/wgctl`, systemd units, a system user `vpnadmin`, `wgctl-agent` with its socket (the panel has no sudo and changes the hub only through the agent's allow-list), a drop-in that gives Caddy the token file.
 3. **Hub settings:** `wgctl init` asks for the domain, public IP, WireGuard port, VPN subnet, time zone, language and panel name; writes `/etc/wgctl/config.toml`, generates the server key in `/etc/wireguard/wg0.conf` and the main `/etc/caddy/Caddyfile`.
 4. **Firewall:** writes `/etc/nftables.conf` from [templates/nftables.conf.in](../../templates/nftables.conf.in) — inbound SSH, WireGuard, HTTPS on `wg0` for clients and locations, HTTPS on the public interface from Cloudflare only; no forwarding. The previous file is kept as `/etc/nftables.conf.before-wgctl`. The rules are checked with `nft -c` before they are applied.
 5. **Services:** `wg-quick@wg0`, Caddy (once the token is in place), timers `wgctl-monitor` (every minute), `wgctl-geo` (weekly), `wgctl-report` (08:00).
@@ -143,7 +143,7 @@ Version numbers restart at 1.0.0, so `--check` on 3.x would wrongly say "up to d
 ## Removing
 
 ```bash
-sudo ./uninstall.sh              # programs, services, sudoers rule; keeps /etc/wgctl, /etc/vpnadmin, /var/lib/wgctl
+sudo ./uninstall.sh              # programs, services, the panel agent; keeps /etc/wgctl, /etc/vpnadmin, /var/lib/wgctl
 sudo ./uninstall.sh --purge      # also deletes all keys, sites, backups and the panel account (asks to type "purge")
 ```
 

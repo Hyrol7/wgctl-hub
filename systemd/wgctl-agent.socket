@@ -1,0 +1,14 @@
+[Unit]
+Description=wgctl agent socket: the web panel's only way to change the hub
+Documentation=https://github.com/Hyrol7/wgctl-hub/blob/main/docs/en/security.md
+
+[Socket]
+ListenStream=/run/wgctl/agent.sock
+SocketUser=root
+SocketGroup=vpnadmin
+SocketMode=0660
+DirectoryMode=0755
+Accept=no
+
+[Install]
+WantedBy=sockets.target

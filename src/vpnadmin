@@ -8,7 +8,8 @@
   vpnadmin reset-keys    remove all passkeys and trusted devices (if a key is lost), ends all sessions
   vpnadmin serve         run the panel on 127.0.0.1:8090 (systemd service)
 
-All VPN logic lives in wgctl; the panel calls it through sudo.
+All VPN logic lives in wgctl; the panel has no sudo and asks wgctl-agent (root, unix socket) to run
+the allowed wgctl commands.
 """
 import base64
 import getpass
@@ -20,7 +21,7 @@ import json
 import os
 import re
 import secrets
-import shlex
+import socket
 import socketserver
 from concurrent.futures import ThreadPoolExecutor
 import struct
@@ -40,7 +41,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 
 
 def _load_config():
@@ -96,7 +97,8 @@ HUB_IP = cfg("network", "subnet", "10.77.0.0/24").split("/")[0].rsplit(".", 1)[0
 NET = HUB_IP[:-1]
 AUTH_DIR = os.environ.get("VPNADMIN_DIR", "/etc/vpnadmin")
 AUTH_FILE = f"{AUTH_DIR}/auth.json"
-WGCTL = shlex.split(os.environ.get("VPNADMIN_WGCTL", "sudo -n /usr/local/sbin/wgctl"))
+AGENT = os.environ.get("VPNADMIN_AGENT", "/run/wgctl/agent.sock")    # wgctl-agent: runs the allowed wgctl commands
+AGENT_MAX = 64 << 20
 BIND = os.environ.get("VPNADMIN_BIND", "127.0.0.1")
 PORT = int(os.environ.get("VPNADMIN_PORT", "8090"))
 ORIGIN = os.environ.get("VPNADMIN_ORIGIN", f"https://{cfg('panel', 'subdomain', 'vpnadmin')}.{DOMAIN}")
@@ -587,7 +589,7 @@ def cli_backup_codes():
 
 
 # ---- calling wgctl -----------------------------------------------------------
-# Every wgctl call is a separate process through sudo (~0.1-0.3 s). Reads are cached for a few seconds
+# Every wgctl call is a request to wgctl-agent, which runs wgctl as root (~0.1-0.3 s). Reads are cached for a few seconds
 # and run in parallel; any change clears the cache, so after an action the page is always fresh.
 CACHE_SEC = 3
 _cache, _cache_lock = {}, threading.Lock()
@@ -603,36 +605,46 @@ def _is_read(args):
     return bool(args) and (args[0] in _READ or tuple(args[:2]) in _READ2)
 
 
-def wg(*args, timeout=60):
+def _agent(args, inp, timeout):
+    """One request to wgctl-agent (root, unix socket): the panel itself has no sudo and no write access to the hub."""
+    req = json.dumps({"argv": args, "stdin": inp, "timeout": timeout}).encode()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(timeout + 15)
+            c.connect(AGENT)
+            c.sendall(req)
+            c.shutdown(socket.SHUT_WR)
+            buf = bytearray()
+            while chunk := c.recv(1 << 16):
+                buf += chunk
+                if len(buf) > AGENT_MAX:
+                    raise ValueError("reply too large")
+        r = json.loads(buf)
+        return int(r["rc"]), str(r.get("stdout", "")), str(r.get("stderr", ""))
+    except TimeoutError:
+        return 124, "", T("wgctl не відповів вчасно")
+    except (OSError, ValueError, KeyError, TypeError) as ex:
+        return 125, "", T("Агент wgctl недоступний ({0}). На VPS: sudo systemctl status wgctl-agent.socket", ex)
+
+
+def wg(*args, timeout=60, inp=""):
     args = [str(a) for a in args]
-    write = not _is_read(args)
+    write = bool(inp) or not _is_read(args)
     if write:
         with _cache_lock:
             _cache.clear()
     try:
-        r = subprocess.run(WGCTL + args, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        return 124, "", T("wgctl не відповів вчасно")
+        rc, out, err = _agent(args, inp, timeout)
     finally:
         if write:
             with _cache_lock:
                 _cache.clear()
-    return r.returncode, r.stdout, (r.stderr or r.stdout).strip()
+    return rc, out, (err or out).strip()
 
 
 def wg_in(args, inp, timeout=60):
     """wgctl with a secret on stdin (passwords never go into the command line, which other processes can see)."""
-    args = [str(a) for a in args]
-    with _cache_lock:
-        _cache.clear()
-    try:
-        r = subprocess.run(WGCTL + args, capture_output=True, text=True, timeout=timeout, input=inp)
-    except subprocess.TimeoutExpired:
-        return 124, "", T("wgctl не відповів вчасно")
-    finally:
-        with _cache_lock:
-            _cache.clear()
-    return r.returncode, r.stdout, (r.stderr or r.stdout).strip()
+    return wg(*args, timeout=timeout, inp=inp)
 
 
 def wgj(*args):

@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -4457,7 +4457,7 @@ def release_check(cache):
     """Latest release on GitHub via `wgctl-update --check`, at most once a day. Returns the newer version or ""."""
     if cache.get("rel_ts", 0) > now() - 86400 and "rel" in cache:
         return cache["rel"]
-    if os.environ.get("SUDO_USER") == PANEL_USER:      # the panel never waits for GitHub: the monitor refreshes it
+    if from_panel():                                    # the panel never waits for GitHub: the monitor refreshes it
         return cache.get("rel", "")
     tool = shutil.which("wgctl-update", path=f"/usr/local/sbin:{os.environ.get('PATH', '')}")
     if DRY:
@@ -5978,8 +5978,9 @@ def cmd_access_apply(a):
 
 
 # ---- CLI -------------------------------------------------------------------
-# The panel runs as user vpnadmin and calls wgctl through sudo. If the panel were compromised, sudo would give
-# an attacker any wgctl command as root, so only what the panel really uses is allowed.
+# The panel runs as user vpnadmin, without sudo; wgctl-agent (root) runs the commands on its allow-list for it and
+# marks them WGCTL_CALLER=panel (older installs: sudo, SUDO_USER=vpnadmin). This list is a second fence behind the
+# agent's: if the panel were compromised, only what the panel really uses could run.
 # Commands that change the system beyond VPN state (init, tcp setup, backup init/restore/verify, location adopt,
 # panel, cloudflare, geo update, render, monitor) are available from a terminal only.
 PANEL_USER = "vpnadmin"
@@ -5989,6 +5990,10 @@ PANEL_SUBCMDS = {"location": {"add", "set", "rm", "list", "conf", "reissue"}, "s
              "notify": {"show", "set", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "access": {"apply"}}
 PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
+
+
+def from_panel():
+    return os.environ.get("WGCTL_CALLER") == "panel" or os.environ.get("SUDO_USER") == PANEL_USER
 
 
 def panel_allowed(a):
@@ -6422,7 +6427,7 @@ def main():
     p.set_defaults(f=cmd_log)
 
     a = ap.parse_args()
-    if os.environ.get("SUDO_USER") == PANEL_USER and not panel_allowed(a):
+    if from_panel() and not panel_allowed(a):
         die(T("Ця команда недоступна з вебпанелі: запустіть її з терміналу через SSH"))
     if not CFG and a.cmd != "init":
         die(T("Немає {0}. Спершу: sudo wgctl init", CONFIG_FILE))

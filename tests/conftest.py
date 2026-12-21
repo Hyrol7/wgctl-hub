@@ -13,9 +13,11 @@ import json
 import os
 import re
 import runpy
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
@@ -93,6 +95,49 @@ def free_port():
         return s.getsockname()[1]
 
 
+AGENT = REPO / "src" / "wgctl-agent"
+
+
+class Agent:
+    """wgctl-agent on a socket in a short temp dir (unix socket paths are limited to ~100 bytes), running wgctl
+    in the hub's root. Callers: this test process's uid."""
+
+    def __init__(self, hub: Hub, uids=None, wgctl=None):
+        self.dir = tempfile.mkdtemp(prefix="wga")
+        self.sock = os.path.join(self.dir, "agent.sock")
+        self.log = open(os.path.join(self.dir, "agent.log"), "w+")
+        env = dict(hub.env, WGCTL_AGENT_SOCKET=self.sock, WGCTL_AGENT_WGCTL=wgctl or f"{sys.executable} -I {WGCTL}",
+                   WGCTL_AGENT_UIDS=uids or str(os.getuid()))
+        self.proc = subprocess.Popen([sys.executable, "-I", str(AGENT), "serve"], env=env,
+                                     stdout=subprocess.DEVNULL, stderr=self.log)
+        for _ in range(200):
+            if os.path.exists(self.sock):
+                break
+            time.sleep(0.02)
+
+    def call(self, argv, stdin="", timeout=60, raw=None):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(timeout + 15)
+            c.connect(self.sock)
+            c.sendall(raw if raw is not None else json.dumps({"argv": argv, "stdin": stdin, "timeout": timeout}).encode())
+            c.shutdown(socket.SHUT_WR)
+            buf = b""
+            while chunk := c.recv(65536):
+                buf += chunk
+        return json.loads(buf)
+
+    def journal(self):
+        self.log.flush()
+        self.log.seek(0)
+        return self.log.read()
+
+    def stop(self):
+        self.proc.terminate()
+        self.proc.wait(5)
+        self.log.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
 class Panel:
     """A running vpnadmin bound to a free port, using a wrapper that calls wgctl in the same root."""
 
@@ -100,12 +145,9 @@ class Panel:
         self.hub = hub
         self.port = free_port()
         self.origin = f"http://127.0.0.1:{self.port}"
-        wrap = hub.root / "wgctl-wrap"
-        wrap.write_text("#!/bin/sh\n" + " ".join(
-            f"{k}='{v}'" for k, v in hub.env.items() if k.startswith("WGCTL_") or k in ("PATH", "HOME")) +
-            f" exec {sys.executable} -I {WGCTL} \"$@\"\n")
-        wrap.chmod(0o755)
-        self.env = dict(hub.env, VPNADMIN_DIR=str(hub.root / "etc/vpnadmin"), VPNADMIN_WGCTL=str(wrap),
+        # the panel reaches wgctl only through wgctl-agent, as on a real hub (allow-list included)
+        self.agent = Agent(hub)
+        self.env = dict(hub.env, VPNADMIN_DIR=str(hub.root / "etc/vpnadmin"), VPNADMIN_AGENT=self.agent.sock,
                         VPNADMIN_PORT=str(self.port), VPNADMIN_ORIGIN=self.origin, VPNADMIN_COOKIE="vpnadmin")
         os.environ.update({k: v for k, v in self.env.items() if k.startswith(("WGCTL_", "VPNADMIN_"))})
         self.mod = runpy.run_path(str(VPNADMIN))          # for make_pw / totp_at
@@ -135,6 +177,7 @@ class Panel:
     def stop(self):
         self.proc.terminate()
         self.proc.wait(5)
+        self.agent.stop()
 
 
 class Client:
@@ -186,4 +229,6 @@ def panel(hub_en):
     hub_en.run("add", "phone", "--sites", "nas", "--admin")
     p = Panel(hub_en)
     yield p
+    refused = [l for l in p.agent.journal().splitlines() if l.startswith("refused")]
     p.stop()
+    assert not refused, f"wgctl-agent refused a panel call (add it to ALLOW in src/wgctl-agent?): {refused}"

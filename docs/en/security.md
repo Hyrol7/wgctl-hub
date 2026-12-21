@@ -18,14 +18,14 @@
 | Caddy | Every site has an allow-list of client VPN addresses (`remote_ip`); other keys get a "no access" page. The panel host is allowed only for admin keys. On the VPN path `CF-Connecting-IP` and similar headers are removed, so a backend can trust them only from Cloudflare. With `wgctl cloudflare --aop on`, public sites accept only TLS connections with your zone's Cloudflare client certificate (Authenticated Origin Pulls, own CA in `/etc/wgctl/aop`). |
 | Location router | Accepts from the tunnel only `src 10.77.0.1` to listed LAN ports; router management from the tunnel is dropped. |
 | TCP services | `systemd-socket-proxyd` per service, `DynamicUser`, sandboxed, plus an nftables rule per allowed key. |
-| systemd sandbox | Caddy (`caddy.service.d/hardening.conf`) may write only `/var/lib/caddy` and `/var/log/caddy`, keeps only the port and HTTP/3 capabilities and starts without `--environ`, so the Cloudflare token stays out of the journal. `wgctl-geo`, which downloads and parses files from the internet as root, may write only `/var/lib/wgctl`, `/var/log` and `/run`. The panel gets only what cannot break the root `wgctl` it starts through sudo: a private `/tmp`, no home directories, no new namespaces, realtime or setuid files. The other timers are not sandboxed: they run `wgctl`, which has to change `/etc`. |
+| systemd sandbox | Caddy (`caddy.service.d/hardening.conf`) may write only `/var/lib/caddy` and `/var/log/caddy`, keeps only the port and HTTP/3 capabilities and starts without `--environ`, so the Cloudflare token stays out of the journal. `wgctl-geo`, which downloads and parses files from the internet as root, may write only `/var/lib/wgctl`, `/var/log` and `/run`. The panel is fully confined (no sudo, no capabilities, `NoNewPrivileges`, read-only system, writes only `/etc/vpnadmin`, network only to localhost, a system call filter): see [The panel and wgctl-agent](#the-panel-and-wgctl-agent). The other timers are not sandboxed: they run `wgctl`, which has to change `/etc`. |
 
 The hub itself reaches home services only through Caddy (sites) or a TCP proxy (services), and only to addresses inside a location's networks or a key's address. Its own management ports, loopback (except chosen ports for sites on the VPS) and link-local/metadata addresses are refused as backends.
 
 ## The web panel (vpnadmin)
 
 - Runs as an unprivileged user `vpnadmin`, listens on `127.0.0.1:8090`; Caddy exposes it only to admin keys over the tunnel.
-- May only run `sudo -n /usr/local/sbin/wgctl …` (sudoers), always with `--option=value` arguments, so form text can never become an option.
+- Has no sudo. Every change goes to `wgctl-agent` (below), always with `--option=value` arguments, so form text can never become an option.
 - Login: a **passkey** (Touch ID, iCloud Keychain, a FIDO2 YubiKey) through WebAuthn, or password (scrypt) **and** TOTP / a backup code; constant-time checks; 5 failures per address → 15-minute block; a TOTP code is accepted only once.
 - Passkeys: discoverable credentials with `userVerification: required` (biometrics or the key's PIN), so a passkey alone is two factors. The RP ID is the panel's own domain, so a key never works on another site. The server checks the challenge (one use, 90 s, bound to the address), the origin, the RP ID hash, the UP and UV flags, the ES256 / EdDSA / RS256 signature (`python3-cryptography`) and the signature counter (a key whose counter goes back is refused as a clone; synced passkeys keep 0). Attestation is not requested. Without `python3-cryptography` the panel keeps working with password + TOTP and says so in Settings.
 - Trusted device ("Remember this device for 30 days" after a full sign-in): an HMAC-SHA256-signed `__Host-…-dev` cookie (HttpOnly, Secure, SameSite=Strict) bound to the WG address of the admin key, to the `auth` epoch and to a record in `auth.json`. On such a device a passkey or a TOTP code is enough, without the password; backup codes still need it. Settings → Panel lists the devices with "Forget"; "Sign out everywhere" raises the epoch, which ends all sessions and voids every device cookie.
@@ -33,8 +33,33 @@ The hub itself reaches home services only through Caddy (sites) or a TCP proxy (
 - Sessions: HttpOnly `__Host-` cookie, SameSite=Strict, at most 10 sessions; password change ends all sessions. Idle timeout (default 4 h) and maximum length (default 7 days) are set in Settings → Panel and kept in `config.toml` as `[panel] session_idle_min` and `session_max_days` (`wgctl config --panel-idle MIN --panel-max DAYS`); allowed values: 30 min–24 h and 1–30 days.
 - CSRF token on every form plus an Origin/Sec-Fetch-Site check; strict CSP (no inline scripts), HSTS, COOP/CORP, `frame-ancestors 'none'`.
 - Only the last `X-Forwarded-For` value is trusted, and only from Caddy on 127.0.0.1.
-- Even a fully compromised panel stays limited: when `wgctl` runs through sudo from user `vpnadmin`, it accepts only the commands the panel uses. `init`, `backup restore/init/verify`, `tcp setup`, `ssh`, `location adopt`, `panel`, `cloudflare`, `render` and `geo update` work only from an SSH terminal.
+- Even a fully compromised panel stays limited: the agent runs only the commands and options the panel uses, and `wgctl` itself checks again that a call from the panel is one of them. `init`, `backup restore/init/verify`, `tcp setup`, `ssh`, `location adopt`, `panel`, `cloudflare`, `sso --backend`, `render` and `geo update` work only from an SSH terminal.
 - After 20 failed logins from all addresses within 15 minutes the login is closed for everyone for 15 minutes. Only admin keys reach the panel, so this mostly protects against a stolen key; if it ever locks you out, wait or restart `vpnadmin` over SSH.
+
+### The panel and wgctl-agent
+
+Until 1.11 the panel ran `sudo wgctl` with any arguments, so its unit could not be sandboxed (`systemd-analyze security vpnadmin` ≈ 9.2) and a bug in its HTTP handling was a short step to root. Since 1.12:
+
+- **`wgctl-agent`** (`wgctl-agent.socket` + `wgctl-agent.service`, root) listens on `/run/wgctl/agent.sock`, owner root, group `vpnadmin`, mode 0660. It reads one JSON request per connection, `{"argv": [...], "stdin": "...", "timeout": N}`, and answers `{"rc", "stdout", "stderr"}`.
+- It checks the caller with `SO_PEERCRED`: only user `vpnadmin` (and root). Other users cannot even open the socket.
+- It checks argv against a fixed **allow-list**: each command the panel uses, with exactly its options. Positional arguments may not start with `-`, an option given twice, an unknown or abbreviated option, a stray `--`, control characters, stdin for a command that does not read it are all refused and written to the journal (`journalctl -u wgctl-agent`). Limits: 1 MiB per request, 64 arguments, 16 requests at once, 10 s to send a request, up to 10 min per command (killed after that).
+- It runs `/usr/local/sbin/wgctl` with that argv as a child process, never a shell, with `WGCTL_CALLER=panel`; `wgctl` then validates every value as on the command line and applies its own panel limits.
+- **`vpnadmin.service`** is confined: `NoNewPrivileges`, an empty `CapabilityBoundingSet`, `ProtectSystem=strict` with `ReadWritePaths=/etc/vpnadmin` only, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `PrivateUsers`, `ProtectKernel*`, `ProtectProc=invisible`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `IPAddressAllow=localhost`, `MemoryDenyWriteExecute`, `SystemCallFilter=@system-service` without `@privileged @resources`.
+
+Threat model: an attacker who controls the panel process (after getting past the admin key, the password and the second factor, or through a bug) can do what the panel's buttons can do: issue and revoke keys, change sites and users. They cannot run other commands as root, read the WireGuard keys in `/etc/wgctl`, change the firewall, SSH access, the SSO portal address or Cloudflare settings, write anywhere but `/etc/vpnadmin`, or open connections beyond localhost. The log on the Overview and the agent's journal show what was done.
+
+Check it on the hub:
+
+```bash
+systemd-analyze security vpnadmin            # about 1-2 (was 9.2 with sudo)
+sudo ls /etc/sudoers.d/                      # no "vpnadmin"
+systemctl status wgctl-agent.socket          # active (listening)
+sudo journalctl -u wgctl-agent -n 20         # every call: uid, command, result; refusals start with "refused"
+sudo -u vpnadmin sudo -n /usr/local/sbin/wgctl list    # fails: the panel user has no sudo
+wgctl-agent check sso --backend 127.0.0.1:1  # what the agent would say to the panel
+```
+
+Upgrading from 1.11 or older (`wgctl-update` or `install.sh --upgrade`) installs the agent, starts the socket, restarts the panel and removes `/etc/sudoers.d/vpnadmin`, with `visudo -c` before and after. `wgctl-update --rollback` to a version without the agent puts back the old panel unit and the sudo rule (saved during the update) and stops the agent.
 
 ### Locked out of the panel
 

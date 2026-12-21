@@ -17,6 +17,8 @@ SBIN=$R/usr/local/sbin
 SHARE=$R/usr/local/share/wgctl
 ROLLBACK=$R/var/lib/wgctl/rollback
 CONFIG=$R/etc/wgctl/config.toml
+UNITS=$R/etc/systemd/system
+SUDOERS=$R/etc/sudoers.d/vpnadmin
 YES=0 MODE=update TARGET=""
 
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
@@ -56,7 +58,7 @@ PY
 
 check_services() {
   local bad=0
-  for s in vpnadmin caddy "wg-quick@$(python3 -c 'import tomllib;print(tomllib.load(open("'"$CONFIG"'","rb")).get("network",{}).get("interface","wg0"))')"; do
+  for s in wgctl-agent.socket vpnadmin caddy "wg-quick@$(python3 -c 'import tomllib;print(tomllib.load(open("'"$CONFIG"'","rb")).get("network",{}).get("interface","wg0"))')"; do
     if systemctl is-enabled --quiet "$s" 2>/dev/null && ! systemctl is-active --quiet "$s"; then
       warn "$s is not running: journalctl -u $s -n 50"; bad=1
     fi
@@ -71,7 +73,29 @@ if [ "$MODE" = rollback ]; then
   ask "Go back from $(installed) to $prev?" || exit 1
   install -m 0755 "$ROLLBACK/wgctl" "$SBIN/wgctl"
   install -m 0755 "$ROLLBACK/vpnadmin" "$SBIN/vpnadmin"
+  if [ -f "$ROLLBACK/wgctl-agent" ]; then install -m 0755 "$ROLLBACK/wgctl-agent" "$SBIN/wgctl-agent"; fi
   rm -rf "$SHARE.old"; mv "$SHARE" "$SHARE.old"; cp -a "$ROLLBACK/share" "$SHARE"; rm -rf "$SHARE.old"
+  # the panel unit (and, for 1.11 and older, its sudo rule) as they were before the update
+  if [ -d "$ROLLBACK/systemd" ]; then
+    for u in "$ROLLBACK"/systemd/*; do if [ -f "$u" ]; then install -m 0644 "$u" "$UNITS/"; fi; done
+  fi
+  if ! grep -q 'agent.sock' "$SBIN/vpnadmin"; then
+    # this version's panel calls `sudo wgctl`: it needs its sudo rule back, and has no use for the agent
+    if [ -f "$ROLLBACK/sudoers-vpnadmin" ]; then
+      install -m 0440 "$ROLLBACK/sudoers-vpnadmin" "$SUDOERS.new"
+    else
+      printf '%s\n' 'Defaults:vpnadmin !requiretty' 'vpnadmin ALL=(root) NOPASSWD: /usr/local/sbin/wgctl' > "$SUDOERS.new"
+      chmod 0440 "$SUDOERS.new"
+    fi
+    if visudo -cf "$SUDOERS.new" >/dev/null; then
+      mv "$SUDOERS.new" "$SUDOERS"
+    else
+      rm -f "$SUDOERS.new"; warn "the panel's sudo rule did not pass visudo -c; the panel cannot change the hub"
+    fi
+    [ -d "$ROLLBACK/systemd" ] || warn "no saved panel unit: if vpnadmin cannot run sudo, see docs/en/security.md (rollback)"
+    systemctl disable --now wgctl-agent.socket wgctl-agent.service 2>/dev/null || true
+  fi
+  systemctl daemon-reload 2>/dev/null || true
   wgctl render
   systemctl restart vpnadmin 2>/dev/null || true
   say "Rolled back to $prev"
@@ -145,6 +169,8 @@ install -d -m 0700 "$ROLLBACK"
 rm -rf "$ROLLBACK/share"
 install -m 0755 "$SBIN/wgctl" "$ROLLBACK/wgctl"
 install -m 0755 "$SBIN/vpnadmin" "$ROLLBACK/vpnadmin"
+rm -f "$ROLLBACK/wgctl-agent"
+if [ -f "$SBIN/wgctl-agent" ]; then install -m 0755 "$SBIN/wgctl-agent" "$ROLLBACK/wgctl-agent"; fi
 cp -a "$SHARE" "$ROLLBACK/share"
 
 bash "$SRC/install.sh" --upgrade

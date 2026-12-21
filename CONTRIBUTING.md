@@ -13,7 +13,7 @@ Thank you for helping! Issues and pull requests are welcome in English or Ukrain
 ```bash
 pip install pytest pyflakes
 python3 -m pytest -q tests        # a throw-away hub in a temp dir; no root, no WireGuard needed
-pyflakes src/wgctl src/vpnadmin tools/*.py tests/*.py
+pyflakes src/wgctl src/vpnadmin src/wgctl-agent tools/*.py tests/*.py
 shellcheck install.sh uninstall.sh src/wgctl-update
 python3 tools/i18n.py check
 ```
@@ -38,7 +38,7 @@ die(T("Сайту {0} немає. Список: wgctl site list", name))
 
 ## Releases
 
-Bump `VERSION` in `src/wgctl` and `src/vpnadmin` (the same value), add a `## X.Y.Z` section to `CHANGELOG.md`, tag `vX.Y.Z` and publish a GitHub release: `sudo wgctl-update` installs the latest release and shows the changelog sections newer than the installed version.
+Bump `VERSION` in `src/wgctl`, `src/vpnadmin` and `src/wgctl-agent` (the same value), add a `## X.Y.Z` section to `CHANGELOG.md`, tag `vX.Y.Z` and publish a GitHub release: `sudo wgctl-update` installs the latest release and shows the changelog sections newer than the installed version.
 
 ## Pull requests
 

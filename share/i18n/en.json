@@ -495,6 +495,7 @@
  "Або --owner, або --owners": "Either --owner or --owners",
  "Автовідкликання:  ": "Auto-revoke:      ",
  "Автоматично відкликано: {0} (не підключався {1} дн)": "Revoked automatically: {0} (no connections for {1} d)",
+ "Агент wgctl недоступний ({0}). На VPS: sudo systemctl status wgctl-agent.socket": "The wgctl agent is not reachable ({0}). On the VPS: sudo systemctl status wgctl-agent.socket",
  "Адмін (пароль + TOTP)": "Admin (password + TOTP)",
  "Адмін-клієнт {0} не підключався {1} дн. Продовжте (wgctl extend) або відкличте вручну": "Admin client {0} has not connected for {1} d. Extend it (wgctl extend) or revoke it manually",
  "Адміни": "Admins",

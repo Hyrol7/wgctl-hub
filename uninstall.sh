@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # wgctl uninstaller.
 #
-#   sudo ./uninstall.sh            stop and remove the programs, services, timers, sudoers rule and Caddy drop-in;
+#   sudo ./uninstall.sh            stop and remove the programs, services, timers, the panel agent, an old sudoers
+#                                  rule (1.11 and older) and the Caddy drop-in;
 #                                  keep all data (keys, configs, backups, history) so a later install picks it up
 #   sudo ./uninstall.sh --purge    also delete the data: /etc/wgctl, /etc/vpnadmin, /var/lib/wgctl, the WireGuard
 #                                  interface config, the Caddy site config and the access log (asks to type "purge")
@@ -16,7 +17,7 @@ for a in "$@"; do
   case "$a" in
     --purge) PURGE=1 ;;
     --yes|-y) YES=1 ;;
-    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -38,7 +39,7 @@ fi
 
 say "Stopping services and timers"
 units=$(systemctl list-units --all --plain --no-legend 'wgctl-*' 2>/dev/null | awk '{print $1}')
-for u in vpnadmin.service wgctl-monitor.timer wgctl-geo.timer wgctl-report.timer wgctl-backup.timer $units; do
+for u in vpnadmin.service wgctl-agent.socket wgctl-agent.service wgctl-monitor.timer wgctl-geo.timer wgctl-report.timer wgctl-backup.timer $units; do
   systemctl disable --now "$u" 2>/dev/null || true
 done
 if [ "$PURGE" = 1 ]; then
@@ -47,10 +48,10 @@ else
   echo "WireGuard ($IFACE) keeps running; stop it with: sudo systemctl disable --now wg-quick@$IFACE"
 fi
 
-say "Removing programs, units and the sudoers rule"
-rm -f /usr/local/sbin/wgctl /usr/local/sbin/vpnadmin /usr/local/sbin/wgctl-update
+say "Removing programs, units and the old sudoers rule"
+rm -f /usr/local/sbin/wgctl /usr/local/sbin/vpnadmin /usr/local/sbin/wgctl-update /usr/local/sbin/wgctl-agent
 rm -rf /usr/local/share/wgctl
-rm -f /etc/systemd/system/vpnadmin.service /etc/systemd/system/wgctl-*.service /etc/systemd/system/wgctl-*.timer \
+rm -f /etc/systemd/system/vpnadmin.service /etc/systemd/system/wgctl-*.service /etc/systemd/system/wgctl-*.timer /etc/systemd/system/wgctl-agent.socket \
       /etc/systemd/system/wgctl-tcp@.socket /etc/systemd/system/wgctl-tcp@.service
 rm -f /etc/sudoers.d/vpnadmin /etc/systemd/system/caddy.service.d/cloudflare.conf \
       /etc/systemd/system/caddy.service.d/hardening.conf
