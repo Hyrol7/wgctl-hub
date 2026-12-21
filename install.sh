@@ -114,13 +114,14 @@ SUDOERS=/etc/sudoers.d/vpnadmin
 drop_sudoers() {
   [ -e "$SUDOERS" ] || return 0
   say "Removing the panel's sudo rule ($SUDOERS): the panel now goes through wgctl-agent"
-  visudo -c -q >/dev/null 2>&1 || warn "visudo -c reports a problem before the change (not in a file of wgctl?): sudo visudo -c"
+  local before=0
+  visudo -c -q >/dev/null 2>&1 || { before=1; warn "visudo -c already reports a problem, not in a file of wgctl: sudo visudo -c"; }
   mv "$SUDOERS" "$SUDOERS.removed"
-  if visudo -c -q >/dev/null 2>&1; then
-    rm -f "$SUDOERS.removed"
-  else
-    mv "$SUDOERS.removed" "$SUDOERS"
+  if [ "$before" = 0 ] && ! visudo -c -q >/dev/null 2>&1; then
+    mv "$SUDOERS.removed" "$SUDOERS"     # sudo worked with the rule and does not without it: change nothing
     warn "visudo -c fails without $SUDOERS; it was put back. Check: sudo visudo -c, then: sudo rm $SUDOERS"
+  else
+    rm -f "$SUDOERS.removed"
   fi
 }
 
