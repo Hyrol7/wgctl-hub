@@ -252,6 +252,16 @@ pre.code{margin:0;white-space:pre-wrap;word-break:break-all;font:13px/1.55 ui-mo
 .login{max-width:400px;margin:12vh auto 0;padding:0 16px}
 .login>.logo{width:auto;height:auto;background:none;color:var(--ink);font-size:20px;font-weight:700;display:block;margin:0 0 16px;text-align:center}
 .login .panel h2{font-size:20px;margin-bottom:4px}
+/* 1.10: passkeys */
+.wa-btn{width:100%;margin-top:12px}
+.or{display:flex;align-items:center;gap:10px;margin:16px 0 4px;color:var(--soft);font-size:13px}
+.or::before,.or::after{content:"";flex:1;border-top:1px solid var(--border)}
+.code-row{display:flex;gap:8px;align-items:center}.code-row .code{flex:0 1 180px}
+.wa-touch.done{border-color:var(--ok);color:var(--ok)}
+.wa-err{margin-top:10px}
+.ln details.rm>summary{list-style:none;cursor:pointer}.ln details.rm>summary::-webkit-details-marker{display:none}
+.ln details.rm[open]{grid-column:1/-1}.ln details.rm[open]>summary{margin-bottom:8px}
+.wa-reg{margin-top:14px}
 .fab{display:none}
 
 /* toasts: in the flow without JS, floating with JS */
@@ -354,6 +364,8 @@ html.js td.u[data-role=""] .chips,html.js td.u[data-role=profile] .chips{display
 .pending[hidden]{display:none}
 .pending .pending-t{margin-right:auto;flex:1 1 240px}
 .pending input.code{max-width:120px;color:var(--ink);background:var(--background)}
+.pending .pend-code label.f{display:none}
+.pending .pend-code[hidden]{display:none}
 .f3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .ck-out{margin-top:20px}
 .verdict{padding:16px;border-radius:12px;border:1px solid}
