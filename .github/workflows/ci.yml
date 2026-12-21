@@ -193,7 +193,7 @@ jobs:
           PY
           caddy=$(sudo cat /etc/caddy/wgctl.caddy)
           grep -q "Remote-User} == 'olena'" <<<"$caddy"
-          grep -q "matches('(^|,) \*(admin) \*(,|\$)')" <<<"$caddy"
+          grep -qF "matches('(^|,) *(admin) *(,|\$)')" <<<"$caddy"
           sudo env CF_API_TOKEN=dummyTokenForValidationOnly0123456789abc caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
           # the panel's account reaches wgctl through the agent, and only through it
           sudo -u vpnadmin python3 - <<'PY'
