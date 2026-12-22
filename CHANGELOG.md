@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.14.0
+
+- **Live pages.** An open page re-reads its data in the background (every 5 s while somebody is at it, every 30 s otherwise, less often when the hub answers slowly, not at all in a hidden tab) and only what changed is touched: scroll position, open dialogs and typed text stay. Changed values flash, a thin bar shows loading, the dot next to the name pulses on each read and turns into a red ring when the panel does not answer. Range tabs, filters and "Show more" change the data without a page load.
+- A background read never does more than an ordinary GET under the session. When nobody has touched the page for a minute it does not prolong the session (`X-Refresh: idle`), so the idle timeout still works.
+- **Forms open in dialogs**: adding and editing locations, keys, sites, services, users, OIDC applications and settings. An error is shown inside the dialog and what was typed stays; codes, QR codes, router commands and new backup codes open in a dialog too. Confirming with a code or a key touch works as before. Without JavaScript every form is on the page, as in 1.13.
+- **Button colours by meaning**: green adds and enables, blue extends, downloads and shows, orange edits, pauses and reissues, red disables, blocks and deletes, black saves.
+- **Interactive charts**: crosshair with values (shared by the charts of a page), zoom by dragging, hiding a series, arrow keys, totals or min/avg/max in the legend. Drawn by the panel's own script; without JavaScript the server's SVG stays.
+- Overview: no "Issue key" and "Add site" buttons, every site on the network map is named and linked (also the sites on devices), the server and SSO users cards changed places.
+- Locations: a table with state, last handshake, networks, VPN and outside address, sites and services, traffic and the last 24 hours. `location list --json` has `rx` and `tx`.
+- Settings open at once: sections are read when first shown, and the Signal group list, which made the page wait for `signal-cli` on every visit, is read in the background and kept for 10 minutes. `/settings?full=1` shows everything on one page.
+- Access check: the key owner hint is shown only for VPN sites without SSO, where it matters.
+- `wgctl-agent` no longer writes plain successful reads to the journal; changes, failures, refusals and slow calls are logged as before.
+
 ## 1.13.0
 
 - Home page (`wgctl sso portal on`) on the per-site access model: a user sees the SSO sites where they hold a grant (their own, through an SSO group or "everyone who signed in"), the public sites and the VPN sites that a key they own opens (a key with several owners counts for each of them). Technical sites (`--home off`), external backends and the sign-in portal stay off. Unlike 1.x, an SSO site the user may enter is shown even when none of their keys reaches it (it is marked "via VPN"). Each SSO card shows the user's role and groups on that site.

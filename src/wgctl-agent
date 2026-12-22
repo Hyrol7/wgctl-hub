@@ -9,7 +9,8 @@ connection to a unix socket owned by root, group vpnadmin, mode 0660 (systemd: w
 The agent checks who is calling (SO_PEERCRED: user vpnadmin or root), checks argv against ALLOW below (exactly the
 commands and options the panel uses), and runs /usr/local/sbin/wgctl with that argv as a child process, without a
 shell. wgctl then validates every value itself, as it does on the command line. Everything else is refused and
-logged. Commands that change the server beyond VPN state (init, tcp setup, ssh, backup init/restore, cloudflare,
+logged, and so is every call except plain successful reads (an open page repeats those every few seconds).
+Commands that change the server beyond VPN state (init, tcp setup, ssh, backup init/restore, cloudflare,
 sso --backend, panel on|off, ...) and everything that needs a terminal stay CLI-only, over SSH.
 
     wgctl-agent [serve]          run (systemd passes the socket; without systemd it binds WGCTL_AGENT_SOCKET itself)
@@ -28,7 +29,7 @@ import sys
 import threading
 import time
 
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 
 SOCK = os.environ.get("WGCTL_AGENT_SOCKET", "/run/wgctl/agent.sock")
 WGCTL = shlex.split(os.environ.get("WGCTL_AGENT_WGCTL", "/usr/local/sbin/wgctl"))
@@ -236,6 +237,13 @@ def allowed_uids():
     return uids
 
 
+def polled(argv):
+    """Plain reads an open page repeats every few seconds: they would bury the changes in the journal."""
+    return argv[:1] in (["status"], ["list"], ["log"], ["server"], ["history"], ["visits"]) and argv[-1:] == ["--json"] \
+        or argv[:1] == ["history"] or argv == ["config", "--json"] or argv[:2] in (["site", "list"], ["tcp", "list"], ["location", "list"], ["sso", "--json"], ["notify", "show"]) \
+        or argv[:3] in (["sso", "user", "list"], ["sso", "oidc", "--json"])
+
+
 def log(msg):
     print(msg, file=sys.stderr, flush=True)
 
@@ -285,7 +293,9 @@ def handle(conn, uids):
             return reply(conn, {"rc": 126, "stdout": "", "stderr": f"wgctl-agent: {why}"})
         t0 = time.monotonic()
         rc, out, err = run(argv, stdin, timeout)
-        log(f"uid {uid}: wgctl {short(argv)} -> {rc} ({(time.monotonic() - t0) * 1000:.0f} ms)")
+        ms = (time.monotonic() - t0) * 1000
+        if rc or ms > 3000 or not polled(argv):
+            log(f"uid {uid}: wgctl {short(argv)} -> {rc} ({ms:.0f} ms)")
         reply(conn, {"rc": rc, "stdout": out, "stderr": err})
     except socket.timeout:
         log("refused: request not sent in time")

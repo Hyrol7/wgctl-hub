@@ -54,7 +54,7 @@ Check it on the hub:
 systemd-analyze security vpnadmin            # about 1-2 (was 9.2 with sudo)
 sudo ls /etc/sudoers.d/                      # no "vpnadmin"
 systemctl status wgctl-agent.socket          # active (listening)
-sudo journalctl -u wgctl-agent -n 20         # every call: uid, command, result; refusals start with "refused"
+sudo journalctl -u wgctl-agent -n 20         # every call except plain successful reads: uid, command, result; refusals start with "refused"
 sudo -u vpnadmin sudo -n /usr/local/sbin/wgctl list    # fails: the panel user has no sudo
 wgctl-agent check sso --backend 127.0.0.1:1  # what the agent would say to the panel
 ```

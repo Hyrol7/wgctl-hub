@@ -54,7 +54,7 @@
 systemd-analyze security vpnadmin            # близько 1-2 (з sudo було 9.2)
 sudo ls /etc/sudoers.d/                      # немає "vpnadmin"
 systemctl status wgctl-agent.socket          # active (listening)
-sudo journalctl -u wgctl-agent -n 20         # кожен виклик: uid, команда, результат; відмови починаються з "refused"
+sudo journalctl -u wgctl-agent -n 20         # кожен виклик, крім звичайних успішних читань: uid, команда, результат; відмови починаються з "refused"
 sudo -u vpnadmin sudo -n /usr/local/sbin/wgctl list    # не спрацює: у користувача панелі немає sudo
 wgctl-agent check sso --backend 127.0.0.1:1  # що агент відповів би панелі
 ```
