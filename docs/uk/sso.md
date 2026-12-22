@@ -141,7 +141,7 @@ wgctl пише розділ `identity_providers.oidc` в окремий файл
 
 **Власний застосунок.** `sudo wgctl sso oidc client add grafana --name Grafana --redirect https://grafana.example.org/login/generic_oauth`. Застосунок налаштовується за discovery-адресою `https://auth.example.com/.well-known/openid-configuration` з client_id і секретом; scopes `openid profile email groups`, PKCE S256 обов'язковий. Застосунок без сервера (SPA, мобільний): `--public`, без секрету. Секрет передається `client_secret_basic`; якщо застосунок уміє лише POST, `--auth-method client_secret_post`.
 
-**Хто може входити.** `--allow "anna,group:ops"` при додаванні або `sudo wgctl sso oidc client set ID --allow ...`; без списку — усі користувачі SSO. Решта отримує відмову від Authelia, застосунок про них не дізнається. Новий секрет: `client set ID --new-secret` (старий одразу перестає діяти). Те саме в панелі: «Користувачі» → «Застосунки (OIDC)»; увімкнення, новий секрет і видалення потребують коду.
+**Хто може входити.** `--site САЙТ` пускає тих самих, хто має доступ до цього сайту з SSO, а сторінка «Доступи» видає обидва доступи однією клітинкою. Або власний список: `--allow "anna,group:ops"` при додаванні або `sudo wgctl sso oidc client set ID --allow ...`; без списку — усі користувачі SSO. Решта отримує відмову від Authelia, застосунок про них не дізнається. Новий секрет: `client set ID --new-secret` (старий одразу перестає діяти). Те саме в панелі: «Користувачі» → «Застосунки (OIDC)»; увімкнення, новий секрет і видалення потребують коду.
 
 Застосунок отримує в ID-токені `preferred_username` (логін), `name`, `email` і `groups`, серед них роль. Прив'язуйте обліковий запис у застосунку до `sub` або `preferred_username`.
 

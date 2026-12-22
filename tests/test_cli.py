@@ -617,3 +617,43 @@ notifier: {{filesystem: {{filename: '{d}/n.txt'}}}}
     hub_en.run("sso", "oidc", "off")
     assert not (hub_en.root / "etc/systemd/system/authelia.service.d/wgctl-oidc.conf").exists()
     assert "grafana" in hub_en.state()["sso"]["oidc"]["clients"]
+
+
+def test_oidc_client_follows_its_site(hub_en):
+    h = hub_en
+    h.run("location", "add", "home", "--networks", "192.168.1.0/24")
+    for name, role in (("anna", "admin"), ("bob", "user"), ("carl", "viewer")):
+        h.run("sso", "user", "add", name, "--role", role)
+    h.run("site", "add", "auth", "http://127.0.0.1:9091")
+    h.run("site", "add", "wiki", "http://192.168.1.12")
+    h.run("sso", "oidc", "on")
+    h.run("sso", "oidc", "client", "add", "app", "--redirect", "https://wiki.example.org/cb", "--allow", "bob")
+    app = lambda: json.loads(h.run("sso", "oidc", "--json").stdout)["clients"][0]
+    yml = lambda: h.read("/etc/authelia/oidc.yml").split("wgctl_app:")[1].split("clients:")[0]
+    assert h.run("sso", "oidc", "client", "set", "app", "--site", "wiki", ok=False).returncode != 0, "a site without SSO"
+    assert app()["suggest"] == ""
+    h.run("site", "set", "wiki", "--sso", "on")
+    assert app()["suggest"] == "wiki" and app()["allow"] == ["bob"]
+    h.run("sso", "oidc", "client", "set", "app", "--site", "wiki")
+    assert app()["site"] == "wiki" and app()["everyone"] and 'default_policy: "one_factor"' in yml()
+    # rights are given on the site only, and the site stays while the application needs it
+    assert h.run("sso", "oidc", "client", "set", "app", "--allow", "carl", ok=False).returncode != 0
+    assert h.run("site", "set", "wiki", "--sso", "off", ok=False).returncode != 0
+    assert h.run("site", "rm", "wiki", ok=False).returncode != 0 and "wiki" in h.state()["sites"]
+    h.run("site", "grant", "wiki", "bob", "--role", "user")
+    h.run("site", "revoke", "wiki", "*")
+    assert app()["allow"] == ["bob"] and '["group:admin", "user:bob"]' in yml() and "carl" not in yml()
+    # "as in the profile" on a site that does not accept every role
+    h.run("site", "revoke", "wiki", "bob")
+    assert 'policy: "deny"' in yml() and "one_factor" not in yml(), "nobody"
+    h.run("site", "grant", "wiki", "carl", "--role", "profile")
+    h.run("site", "grant", "wiki", "*", "--role", "profile")
+    h.run("site", "set", "wiki", "--sso-roles", "admin,user")
+    y = yml()
+    assert 'default_policy: "deny"' in y and '["user:carl", "group:viewer"]' in y and '"group:user"' in y
+    # a removed user leaves the application too
+    h.run("sso", "user", "rm", "carl")
+    assert "carl" not in yml()
+    h.run("sso", "oidc", "client", "set", "app", "--site", "none")
+    assert app()["site"] == "" and app()["allow"] == ["group:admin", "group:user"]
+    h.run("site", "rm", "wiki")

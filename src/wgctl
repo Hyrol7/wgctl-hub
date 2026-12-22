@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.14.0"
+VERSION = "1.15.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -1886,10 +1886,18 @@ def cmd_site_add(a):
     print(T("Сайт {0}.{1} додано. Доступ поки ні в кого: wgctl grant <клієнт> {2}", name, DOMAIN, name))
 
 
+def no_linked_apps(st, name):
+    """A site that says who may enter an application keeps its SSO until the application is unlinked."""
+    apps = oidc_apps_of(st, name)
+    if apps:
+        die(T("Сайт {0} задає доступ до застосунку {1}. Спершу приберіть прив'язку: wgctl sso oidc client set {1} --site none", name, apps[0]))
+
+
 def cmd_site_set(a):
     with Lock():
         st = load()
         s = get_site(st, a.name)
+        before = oidc_policies(st)
         ext = s.get("external")
         if a.backend and a.backend.rstrip("/") != s["backend"]:       # an unchanged backend is not checked again
             s["backend"] = norm_external(a.backend) if ext else norm_backend(a.backend, st)
@@ -1932,9 +1940,12 @@ def cmd_site_set(a):
                     s["sso_grants"] = {"*": {"role": None, "groups": []}}     # as before: everyone who signed in
                 s["sso"] = True
             else:
+                no_linked_apps(st, a.name)
                 s.pop("sso", None)
         check_site_access(a.name, s)
         msg = set_public(st, a.name, onoff(a.public)) if a.public is not None else None
+        if oidc_policies(st) != before:
+            oidc_apply(st)
         save(st)
         apply(st, wg=False)
     if a.sso is not None or a.sso_allow is not None or a.sso_roles is not None or a.sso_groups is not None:
@@ -1955,6 +1966,7 @@ def cmd_site_grant(a, revoke=False):
         st = load()
         s = get_site(st, a.name)
         who = check_who(st, a.who) if not revoke else a.who
+        before = oidc_policies(st)
         grants = s.setdefault("sso_grants", {})
         if revoke:
             if who not in grants:
@@ -1963,6 +1975,8 @@ def cmd_site_grant(a, revoke=False):
         else:
             grants[who] = make_grant(st, s, who, a.role, parse_site_groups(a.groups) if a.groups else [])
             check_site_access(a.name, s)
+        if oidc_policies(st) != before:
+            oidc_apply(st)
         save(st)
         apply(st, wg=False)
     if revoke:
@@ -2269,6 +2283,7 @@ def cmd_sso_user_rm(a):
         st = load()
         managed(st)
         get_user(st, a.name)
+        before = oidc_policies(st)
         del st["sso"]["users"][a.name]
         for s in st["sites"].values():
             site_grants(s).pop(a.name, None)
@@ -2280,7 +2295,7 @@ def cmd_sso_user_rm(a):
             c["allow"].remove(a.name)
             if not c["allow"]:
                 c["allow"] = ["group:admin"]          # never widen a closed client to everyone
-        if oc:
+        if oidc_policies(st) != before:
             oidc_apply(st)
         save(st)
         apply(st, wg=False)
@@ -2756,15 +2771,87 @@ def cloudflare_redirect(team):
     return f"https://{team}.cloudflareaccess.com/cdn-cgi/access/callback"
 
 
-def oidc_policy(c):
+def oidc_linked(st, c):
+    """The SSO site an application belongs to (its grants say who signs in), or None."""
+    s = st["sites"].get(c.get("site") or "")
+    return s if s and s.get("sso") else None
+
+
+def oidc_who(st, c):
+    """Who may sign in to an application: (subjects, refused, everyone). A subject is a list of Authelia subjects
+    that must all match. A linked application follows the grants of its site, also when a grant is "as in the
+    profile" and the site does not accept every role."""
+    sub = lambda w: w if w.startswith("group:") else f"user:{w}"
+    if not c.get("site"):
+        allow = c.get("allow") or []
+        return [[sub(w)] for w in allow], [], not allow
+    s = oidc_linked(st, c)
+    if s is None:                                 # the site is gone or lost SSO: never wider than admins
+        return [["group:admin"]], [], False
+    roles = site_roles(s)
+    other = [r for r in SSO_ROLES if r not in roles]
+    subj, refused, everyone = [], [], False
+    for w, g in sorted(site_grants(s).items()):
+        base = [] if w == "*" else [sub(w)]
+        if g.get("role") is None and other:
+            subj += [base + [f"group:{r}"] for r in roles]
+            if base and not w.startswith("group:"):
+                refused += [base + [f"group:{r}"] for r in other]     # the user's own grant wins over groups and "*"
+        elif w == "*":
+            everyone = True
+        else:
+            subj.append(base)
+    return subj, refused, everyone
+
+
+def oidc_policy(st, c):
     """Same rule as the sites: admins always with a second factor, everyone else with a password;
-    with an allow list only those users and groups get in, the rest are refused."""
-    subj = [f"user:{x}" if not x.startswith("group:") else x for x in c.get("allow") or []]
-    if not subj:
-        return {"default_policy": "one_factor", "rules": [{"policy": "two_factor", "subject": "group:admin"}]}
+    only the users and groups with access get in, the rest are refused."""
+    subj, refused, everyone = oidc_who(st, c)
+    flat = lambda xs: [x[0] if len(x) == 1 else x for x in xs]
+    rules = [{"policy": "deny", "subject": flat(refused)}] if refused else []
+    if everyone:
+        return {"default_policy": "one_factor", "rules": rules + [{"policy": "two_factor", "subject": "group:admin"}]}
+    if not subj:                                  # nobody; Authelia wants at least one rule
+        return {"default_policy": "deny", "rules": [{"policy": "deny", "subject": "group:admin"}]}
     return {"default_policy": "deny",
-            "rules": [{"policy": "two_factor", "subject": [["group:admin", s] for s in subj]},
-                      {"policy": "one_factor", "subject": subj}]}
+            "rules": rules + [{"policy": "two_factor", "subject": [["group:admin", *x] for x in subj]},
+                              {"policy": "one_factor", "subject": flat(subj)}]}
+
+
+def oidc_policies(st):
+    """What Authelia has to know about access to the applications. Compared before and after a change of rights:
+    Authelia is restarted only if this is different."""
+    return {cid: oidc_policy(st, c) for cid, c in oidc_clients(st).items()} if oidc_on(st) else {}
+
+
+def oidc_link(st, c, site):
+    """Link an application to a site, or unlink it (none). An unlinked one keeps the people it had."""
+    if site != "none":
+        s = get_site(st, site)
+        if not s.get("sso"):
+            die(T("Застосунок можна прив'язати лише до сайту з SSO: wgctl site set {0} --sso on", site))
+        c["site"] = site
+        return
+    s = oidc_linked(st, c)
+    c.pop("site", None)
+    if s is None:
+        c["allow"] = ["group:admin"]
+        return
+    allow, roles = set(), site_roles(s)
+    for w, g in site_grants(s).items():
+        if w != "*":
+            allow.add(w)
+        elif g.get("role") is None and len(roles) < len(SSO_ROLES):
+            allow |= {f"group:{r}" for r in roles}
+        else:
+            c["allow"] = []
+            return
+    c["allow"] = sorted(allow) or ["group:admin"]
+
+
+def oidc_apps_of(st, site):
+    return sorted(cid for cid, c in oidc_clients(st).items() if c.get("site") == site)
 
 
 def yaml_val(v, ind):
@@ -2798,7 +2885,7 @@ def render_oidc(st):
     for cid in sorted(oidc_clients(st)):
         c = oidc_clients(st)[cid]
         pol = f"wgctl_{cid.replace('-', '_')}"
-        policies[pol] = oidc_policy(c)
+        policies[pol] = oidc_policy(st, c)
         x = {"client_id": cid, "client_name": c.get("name") or cid, "public": bool(c.get("public"))}
         if not c.get("public"):
             x["client_secret"] = c["hash"]
@@ -2899,9 +2986,17 @@ def oidc_secret():
 
 def oidc_client_view(st, cid):
     c = oidc_clients(st)[cid]
+    from urllib.parse import urlsplit
+    s = oidc_linked(st, c)
+    grants = site_grants(s) if s else {}
+    hosts = {urlsplit(x).hostname for x in c["redirects"]}
     return {"id": cid, "name": c.get("name") or cid, "redirects": c["redirects"], "public": bool(c.get("public")),
+            "site": c.get("site") or "", "everyone": oidc_who(st, c)[2],
+            # an SSO site at the same address: most likely the site of this application
+            "suggest": "" if c.get("site") else next((n for n, x in sorted(st["sites"].items())
+                                                      if x.get("sso") and f"{n}.{DOMAIN}" in hosts), ""),
             "auth_method": "none" if c.get("public") else c.get("auth_method") or OIDC_AUTH_METHODS[0],
-            "allow": c.get("allow") or [], "created": c.get("created", 0), "cloudflare": bool(c.get("cloudflare"))}
+            "allow": sorted(grants) if s else ["group:admin"] if c.get("site") else c.get("allow") or [], "created": c.get("created", 0), "cloudflare": bool(c.get("cloudflare"))}
 
 
 def oidc_endpoints(st):
@@ -2994,6 +3089,10 @@ def cmd_oidc_client_add(a):
         secret = None if a.public else oidc_secret()
         c = {"name": clean_note(a.title or a.id), "redirects": list(dict.fromkeys(redirects)), "public": bool(a.public),
              "allow": parse_allow(st, a.allow), "created": now()}
+        if a.site:
+            if a.allow:
+                die(T("--site і --allow разом не працюють: доступ прив'язаного застосунку задає сайт"))
+            oidc_link(st, c, a.site)
         if a.cloudflare:
             c["cloudflare"] = True
         if secret:
@@ -3034,7 +3133,12 @@ def cmd_oidc_client_set(a):
             c["redirects"] = [x for x in c["redirects"] if not x.endswith(".cloudflareaccess.com/cdn-cgi/access/callback")] + [r]
             c["cloudflare"] = True
             msgs.append("Cloudflare")
+        if a.site:
+            oidc_link(st, c, a.site)
+            msgs.append(T("доступ як до сайту {0}", a.site) if c.get("site") else T("без прив'язки до сайту"))
         if a.allow is not None:
+            if c.get("site"):
+                die(T("Доступ до {0} задає сайт {1}: wgctl site grant {1} ХТО, або спершу --site none", a.id, c["site"]))
             c["allow"] = parse_allow(st, a.allow)
             msgs.append(T("хто може входити: {0}", ", ".join(c["allow"]) or T("усі")))
         if a.auth_method:
@@ -3088,6 +3192,8 @@ def cmd_oidc_client_list(a):
 def cmd_site_rm(a):
     with Lock():
         st = load()
+        get_site(st, a.name)
+        no_linked_apps(st, a.name)
         if get_site(st, a.name).get("public"):
             set_public(st, a.name, False)
         del st["sites"][a.name]
@@ -5863,14 +5969,17 @@ def cmd_location(a):
 #    "keys":      {"phone": {"sites": ["nas"] | "*", "grant": ["pve"], "deny": ["nas"],
 #                            "owners": ["anna"], "owners_add": ["bob"], "owners_rm": ["carl"]}},
 #    "locations": {"home": {"sites": [...], "grant": [...], "deny": [...]}},
-#    "services":  {"rdp": {"allow": ["phone"], "add": ["laptop"], "rm": ["old"]}}}
+#    "services":  {"rdp": {"allow": ["phone"], "add": ["laptop"], "rm": ["old"]}},
+#    "apps":      {"grafana": {"add": ["bob"], "rm": ["*"]}}}      OIDC applications; "*" is every signed-in user
+# An application linked to a site has no rights of its own: they are the grants of that site.
 # The whole batch is checked against a copy of the state first: one wrong name or value and nothing changes.
 # Then Caddy, nftables and the portal pages are written once; if Caddy refuses, the old configs come back.
 ACCESS_MAX = 256 * 1024
 ACCESS_PARTS = {"sites": {"sso_roles", "sso_groups", "grant", "revoke"},
                 "keys": {"sites", "grant", "deny", "owners", "owners_add", "owners_rm"},
                 "locations": {"sites", "grant", "deny"},
-                "services": {"allow", "add", "rm"}}
+                "services": {"allow", "add", "rm"},
+                "apps": {"allow", "add", "rm"}}
 
 
 def batch_obj(v, what, fields=None):
@@ -5988,6 +6097,22 @@ def access_apply(st, req):
         if ch:
             sv["allow"] = sorted(allow)
             done.append(T("{0}: доступ мають {1}", name, ", ".join(sv["allow"]) or T("ніхто")))
+    for name, ch in sorted(batch_obj(req.get("apps", {}), "apps").items()):
+        oidc_ready(st)
+        c = get_oidc_client(st, name)
+        batch_obj(ch, f"apps.{name}", ACCESS_PARTS["apps"])
+        if c.get("site"):
+            die(T("Доступ до {0} задає сайт {1}: wgctl site grant {1} ХТО, або спершу --site none", name, c["site"]))
+        allow = set(batch_names(ch["allow"], f"apps.{name}.allow")) if "allow" in ch else set(c.get("allow") or ["*"])
+        allow |= set(batch_names(ch.get("add", []), f"apps.{name}.add"))
+        allow -= set(batch_names(ch.get("rm", []), f"apps.{name}.rm"))
+        for who in allow:
+            check_who(st, who)
+        if not allow:
+            die(T("{0}: має лишитися хоча б один користувач або група. Щоб закрити застосунок зовсім, видаліть його", name))
+        c["allow"] = [] if "*" in allow else sorted(allow)
+        if ch:
+            done.append(T("{0}: входити можуть {1}", name, ", ".join(c["allow"]) or T("усі")))
     for name in req.get("sites", {}):
         check_site_access(name, st["sites"][name])
     return done
@@ -6008,13 +6133,17 @@ def cmd_access_apply(a):
         done = access_apply(st, req)
         changed = {k: v for k, v in st.items() if k != "_migrated"} != old
         if changed and not a.dry_run:
+            apps = oidc_policies(st) != oidc_policies(old)
+            if apps:
+                oidc_apply(st)                # refused by Authelia: rolled back there, nothing else is touched yet
             try:
                 apply(st, wg=False)
             except SystemExit:
-                try:
-                    apply(old, wg=False)      # put the previous configs back; the state was not touched
-                except SystemExit:
-                    pass
+                for back in (lambda: apply(old, wg=False), lambda: apps and oidc_apply(old)):
+                    try:
+                        back()                # put the previous configs back; the state was not touched
+                    except SystemExit:
+                        pass
                 raise
             save(st)
     if changed and not a.dry_run:
@@ -6215,6 +6344,7 @@ def main():
         q.add_argument("--cloudflare", metavar=T("КОМАНДА"),
                        help=T("Cloudflare Access: назва команди Zero Trust (КОМАНДА.cloudflareaccess.com)"))
         q.add_argument("--allow", metavar=T("ХТО"), help=T("кому можна: user1,group:назва; none — усім користувачам SSO"))
+        q.add_argument("--site", metavar=T("САЙТ"), help=T("пускати тих самих, хто має доступ до цього сайту з SSO; none — прибрати прив'язку"))
         q.add_argument("--auth-method", choices=OIDC_AUTH_METHODS, help=T("як застосунок передає секрет, типово client_secret_basic"))
         if verb == "add":
             q.add_argument("--public", action="store_true", help=T("публічний клієнт без секрету (SPA, мобільний застосунок), лише PKCE"))

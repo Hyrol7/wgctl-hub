@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.15.0
+
+- **Access is one matrix**: keys, locations, SSO users and groups against sites, TCP services and OIDC applications. A cell flips one right, on SSO sites it is a role; the button next to a name flips the whole row or column. What will change is listed next to the matrix, each change can be taken back, and everything is applied in one batch. Without JavaScript the matrix is a plain form, as before.
+- **OIDC applications next to sites.** An application can be linked to an SSO site (`wgctl sso oidc client set APP --site SITE`): the same people enter both, and one cell gives both. An application that runs at the address of an SSO site but has a list of its own is pointed out, with the users who can open the site but are refused by the application (`access_denied`).
+- An application without a site has its own column. `wgctl access apply` takes `"apps": {"grafana": {"add": ["bob"], "rm": ["*"]}}`. Opening an application to everyone who signed in needs a code, like a site.
+- Authelia restarts only when the people who may enter an application really change; the panel warns before it.
+- A site that controls an application keeps its SSO and cannot be deleted until the application is unlinked (`--site none`); an unlinked application keeps the people it had.
+- "Check access" also shows whether the application of the site lets the user in.
+
 ## 1.14.0
 
 - **Live pages.** An open page re-reads its data in the background (every 5 s while somebody is at it, every 30 s otherwise, less often when the hub answers slowly, not at all in a hidden tab) and only what changed is touched: scroll position, open dialogs and typed text stay. Changed values flash, a thin bar shows loading, the dot next to the name pulses on each read and turns into a red ring when the panel does not answer. Range tabs, filters and "Show more" change the data without a page load.

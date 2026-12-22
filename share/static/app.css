@@ -323,36 +323,45 @@ html.js .nojs{display:none!important}
 label.sw{display:inline-flex;gap:8px;align-items:center;font-size:14px}
 .scroll{overflow:auto;max-height:70vh;border:1px solid var(--border);border-radius:var(--r)}
 .matrix{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%}
-.matrix th,.matrix td{padding:6px 8px;border-bottom:1px solid var(--border);white-space:nowrap;vertical-align:middle;background:var(--card)}
-.matrix tbody tr:last-child>*{border-bottom:0}
-.matrix thead th{position:sticky;top:0;z-index:1;font-weight:500;font-size:13px;color:var(--soft);text-align:left}
-.matrix thead th small{display:block;font-weight:400;font-size:12px}
-.matrix thead a{text-decoration:none}
-.matrix .rh{position:sticky;left:0;z-index:2;min-width:200px;text-align:left;font-weight:600}
+.matrix th,.matrix td{padding:4px;white-space:nowrap;vertical-align:middle;background:var(--card)}
+.matrix thead th{position:sticky;top:0;z-index:2;font-weight:600;font-size:13px;text-align:center;vertical-align:bottom;padding:10px 4px;border-bottom:1px solid var(--border)}
+.matrix thead th.rh{text-align:left;color:var(--soft);font-weight:500;padding-left:12px}
+.matrix th small{display:block;font-weight:400;font-size:12px;color:var(--soft)}
+.matrix th a{text-decoration:none}.matrix th a:hover{text-decoration:underline}
+.matrix th.col{min-width:96px;max-width:150px;white-space:normal;overflow-wrap:anywhere;line-height:1.3}
+.matrix .rh{position:sticky;left:0;z-index:1;min-width:210px;text-align:left;font-weight:600;font-size:14px;padding-left:12px;border-right:1px solid var(--border)}
 .matrix thead .rh{z-index:3}
-.matrix .rh a{text-decoration:none;display:inline-flex;gap:6px;align-items:center}
+.rhw{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.matrix .rh a{display:inline-flex;gap:6px;align-items:center}
 .matrix .rh .ic{color:var(--soft)}
-.matrix .rh small{display:block;color:var(--soft);font-weight:400;font-size:12px}
-.matrix th.col{writing-mode:vertical-rl;transform:rotate(180deg);height:128px;padding:8px 4px}
+.matrix .grp th{background:var(--muted);text-align:left;font-size:12px;font-weight:600;color:var(--soft);padding:7px 12px}
+.matrix .grp span{position:sticky;left:12px}
+.flip{width:28px;height:24px;border-radius:7px;border:1px dashed var(--border);background:transparent;color:var(--soft);display:inline-grid;place-items:center;cursor:pointer;flex:none}
+.matrix th.col .flip{margin-top:6px}
+.flip .ic{width:14px;height:14px}
+.flip:hover{border-style:solid;border-color:var(--ok);color:var(--ok)}
+.flip:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 .matrix td.c{text-align:center}
-.cell{width:32px;height:32px;border-radius:8px;border:1px solid var(--border);background:transparent;display:inline-grid;place-items:center;cursor:pointer;color:var(--soft);position:relative}
+.cell{vertical-align:middle;width:100%;min-width:88px;height:40px;border-radius:8px;border:1px solid var(--border);background:transparent;display:inline-grid;place-items:center;cursor:pointer;color:var(--soft);position:relative;transition:background-color .15s,border-color .15s}
 .cell input{position:absolute;opacity:0;width:1px;height:1px}
 .cell .i-on{display:none}.cell:has(input:checked) .i-on{display:block}
 .cell:hover{border-color:var(--ink)}
-.cell:has(input:checked){background:var(--primary);border-color:var(--primary);color:var(--primary-foreground)}
+.cell:has(input:checked),td.u:not([data-role=""]) .rolesel{background:color-mix(in srgb,var(--ok) 16%,transparent);border-color:transparent;color:color-mix(in srgb,var(--ok) 75%,var(--ink))}
 .cell:has(input:focus-visible){outline:2px solid var(--ring);outline-offset:2px}
+.cell:has(input:disabled){cursor:default;border-style:dashed}.cell:has(input:disabled):hover{border-color:var(--border)}
 .cell.all:has(input:checked),.cell.auto{background:var(--muted);border-color:transparent;color:var(--soft)}
 .cell.all:not(:has(input:checked)){border-style:dashed}
 .cell.auto{cursor:help}.cell.auto .ic{display:block}
-.cell.na{border-color:transparent;cursor:default}
+.cell.na{border-color:transparent;cursor:default;opacity:.6}
 .noauto .cell.auto,.noauto .cell.all{visibility:hidden}
-.changed,.matrix td.u.changed{outline:2px solid var(--warn);outline-offset:-2px}
-.cell.changed{outline-offset:2px}
-.matrix td.u{vertical-align:top}
-.rolesel{min-width:130px}
-td.u[data-role=""] .rolesel{color:var(--soft)}
+.matrix td.changed .cell,.matrix td.changed .rolesel{outline:2px solid var(--warn);outline-offset:0}
+.matrix td.miss .cell{border-color:color-mix(in srgb,var(--bad) 55%,transparent)}
+.matrix td .hint{font-size:12px;margin-top:3px;white-space:normal;max-width:150px;text-align:center;margin-inline:auto}
+.matrix td .hint.bad{color:var(--bad)}
+.matrix td.u{vertical-align:middle;text-align:center}
+.rolesel{min-width:118px;height:40px;font-weight:600}
+td.u[data-role=""] .rolesel{color:var(--soft);font-weight:400}
 html.js td.u[data-role=""] .chips,html.js td.u[data-role=profile] .chips{display:none}
-.matrix td.hint small{display:block}
 .chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;max-width:220px}
 .gchip{position:relative;cursor:pointer}.gchip input{position:absolute;opacity:0;width:1px;height:1px}
 .gchip span{display:inline-block;font-size:12px;padding:2px 8px;border-radius:99px;border:1px dashed var(--border);color:var(--soft)}
@@ -360,12 +369,21 @@ html.js td.u[data-role=""] .chips,html.js td.u[data-role=profile] .chips{display
 .gchip input:focus-visible+span{outline:2px solid var(--ring);outline-offset:2px}
 .acc-foot{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-top:16px}
 .acc-foot .hint{flex-basis:100%}
-.pending{position:sticky;bottom:16px;margin-top:16px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 16px;border-radius:12px;background:var(--ink);color:var(--background);box-shadow:0 10px 30px rgb(0 0 0/.18);z-index:5}
-.pending[hidden]{display:none}
-.pending .pending-t{margin-right:auto;flex:1 1 240px}
-.pending input.code{max-width:120px;color:var(--ink);background:var(--background)}
-.pending .pend-code label.f{display:none}
-.pending .pend-code[hidden]{display:none}
+.app-hint{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;margin-bottom:12px}
+.app-hint span{flex:1 1 320px}.app-hint form{margin:0}
+.acc-grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
+.acc-grid:has(>.basket[hidden]),html:not(.js) .acc-grid{grid-template-columns:minmax(0,1fr)}
+.basket{position:sticky;top:16px;padding:18px;display:block}
+.basket h2 small{font-weight:400;color:var(--soft);font-size:13px}
+.basket .note{margin:12px 0 0;font-size:13px}.basket .row{margin-top:14px}.basket .pend-code{margin-top:12px}
+.diff{list-style:none;margin:0;padding:0;max-height:46vh;overflow:auto}
+.diff li{display:flex;gap:10px;align-items:center;padding:7px 0;font-size:13px;line-height:1.35;color:var(--soft)}
+.diff li>div{flex:1;min-width:0;overflow-wrap:anywhere}.diff b{color:var(--ink);font-weight:600}
+.diff .sg{flex:none;width:24px;height:24px;border-radius:7px;display:grid;place-items:center;font-weight:700;--t:var(--warn);background:color-mix(in srgb,var(--t) 15%,transparent);color:var(--t)}
+.diff .add .sg{--t:var(--ok)}.diff .rm .sg{--t:var(--bad)}
+.diff .x{flex:none;width:36px;height:36px;border:0;border-radius:8px;background:transparent;color:var(--soft);font-size:18px;cursor:pointer}
+.diff .x:hover{background:var(--muted);color:var(--ink)}.diff .x:focus-visible{outline:2px solid var(--ring)}
+@media (max-width:1240px){.acc-grid{grid-template-columns:minmax(0,1fr)}.basket{top:auto;bottom:12px;z-index:5}.basket.has{box-shadow:0 10px 30px rgb(0 0 0/.18)}.diff{max-height:24vh}}
 .f3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .ck-out{margin-top:20px}
 .verdict{padding:16px;border-radius:12px;border:1px solid}
@@ -375,10 +393,10 @@ html.js td.u[data-role=""] .chips,html.js td.u[data-role=profile] .chips{display
 .csteps{list-style:none;padding:0;margin:16px 0 0;display:flex;flex-direction:column;gap:12px}
 .csteps li{display:flex;gap:10px}.csteps .ic{width:20px;height:20px}
 .csteps li.ok .ic{color:var(--ok)}.csteps li.bad .ic{color:var(--bad)}.csteps li.warn .ic{color:var(--warn)}
-@media (max-width:640px){.f3{grid-template-columns:minmax(0,1fr)}.matrix .rh{min-width:140px}}
+@media (max-width:640px){.f3{grid-template-columns:minmax(0,1fr)}.matrix .rh{min-width:150px;max-width:170px;white-space:normal}.matrix .rh small{overflow-wrap:anywhere}.cell{min-width:72px}}
 .checks{display:flex;flex-wrap:wrap;gap:4px 18px}
 .who-c .ic{margin-right:6px;color:var(--soft)}
-.matrix .rh>.ic{margin-right:6px}
+.rhw>div>.ic{vertical-align:-3px;margin-right:6px}
 
 /* 1.14: button colours by meaning. Solid for the main action, a light tint for the rest; saving stays black */
 .btn[data-tone]{--t:var(--info);--t-bg:#2563eb;--t-fg:#fff}

@@ -40,7 +40,7 @@ def test_key_matrix_shows_rights_and_automatic_cells(panel):
     set_state(hub, lambda st: st["sites"]["blog"].update(public=True))
     c, tok = logged_in(panel)
     st, _, t, _ = c.req("GET", "/access")
-    assert st == 200 and 'id="m-keys"' in t and 'id="acc-pending"' in t
+    assert st == 200 and 'id="m-acc"' in t and 'id="acc-pending"' in t
     on = checked(t)
     assert "key|laptop|s|nas" in on and "key|laptop|s|blog" not in on
     assert "key|mac|s|nas" in on, "all sites: on, a click makes an exception"
@@ -122,11 +122,13 @@ def test_user_matrix_roles_groups_and_code(panel):
     hub = sso_hub(panel)
     c, tok = logged_in(panel)
     st, _, t, _ = c.req("GET", "/access?tab=users")
-    assert st == 200 and 'id="m-users"' in t and '<div id="p-users">' in t and '<div id="p-keys" hidden>' in t
+    assert st == 200 and '<div id="p-matrix">' in t and "SSO users and groups" in t
     assert 'name="r|bob|wiki"' in t and 'name="r|group:team|wiki"' in t and 'name="r|*|wiki"' in t
     assert 'name="g|bob|wiki" value="editors"' in t
     assert "has it through everyone who signed in: user" in t, "a new SSO site starts with * (as in the profile)"
-    assert re.search(r"wiki<small>keys: laptop", t), "VPN sites through the user's keys"
+    hub.run("grant", "laptop", "nas")
+    time.sleep(3.2)
+    assert "bob → nas: Through keys: laptop" in c.req("GET", "/access")[2], "VPN sites through the user's keys"
     # no JS: bob gets user + editors, * goes away
     st, loc, _, _ = c.req("POST", "/access/apply", {"csrf": tok, "tab": "users", "r|bob|wiki": "user", "g|bob|wiki": "editors",
                                                     "r|*|wiki": "", "r|anna|wiki": ""})
@@ -212,3 +214,58 @@ def test_old_rights_blocks_link_to_access(panel):
     st, _, t, _ = c.req("GET", "/users/bob")
     assert 'href="/access?tab=users&amp;q=bob"' in t and 'value="sites"' not in t
     assert "as in the profile (user)" in t and "everyone who signed in" in t
+
+
+def app_hub(panel):
+    hub = sso_hub(panel)
+    hub.run("site", "add", "auth", "http://127.0.0.1:9091")
+    hub.run("sso", "oidc", "on")
+    hub.run("sso", "oidc", "client", "add", "viewer", "--name", "Viewer", "--redirect", "https://wiki.example.org/cb", "--allow", "anna")
+    hub.run("sso", "oidc", "client", "add", "cloud", "--redirect", "https://cloud.example.net/cb")
+    return hub
+
+
+def apps(hub):
+    return hub.state()["sso"]["oidc"]["clients"]
+
+
+def test_applications_in_the_matrix(panel):
+    hub = app_hub(panel)
+    c, tok = logged_in(panel)
+    st, _, t, _ = c.req("GET", "/access")
+    assert "user|anna|a|viewer" in checked(t) and "user|*|a|cloud" in checked(t) and "user|bob|a|viewer" not in checked(t)
+    assert "Site wiki opens, but this user is refused by application Viewer" in t and "sign-in refused" in t
+    assert "The site opens, but the application refuses: bob." in t
+    st, _, t, _ = c.req("GET", "/access?tab=check&u=bob&k=laptop&s=wiki")
+    assert 'class="verdict no"' in t and "access_denied" in t
+    # everyone -> bob only; the last one cannot be taken away
+    st, _, t, _ = post_json(c, "/access/apply", {"csrf": tok, "batch": {"apps": {"cloud": {"add": ["bob"], "rm": ["*"]}}}})
+    assert st == 200 and apps(hub)["cloud"]["allow"] == ["bob"] and "user:bob" in hub.read("/etc/authelia/oidc.yml")
+    st, _, t, _ = post_json(c, "/access/apply", {"csrf": tok, "batch": {"apps": {"cloud": {"rm": ["bob"]}}}})
+    assert st == 400 and apps(hub)["cloud"]["allow"] == ["bob"]
+    # open to everyone: a code
+    for ch in ({"add": ["*"]}, {"allow": ["*"]}):
+        st, _, t, _ = post_json(c, "/access/apply", {"csrf": tok, "batch": {"apps": {"cloud": ch}}})
+        assert st == 400 and json.loads(t)["need_code"]
+    # no JS
+    st, _, t, _ = c.req("GET", "/access")
+    c.req("POST", "/access/apply", {"csrf": tok, "tab": "matrix", "on": checked(t) + ["user|bob|a|viewer"]})
+    assert apps(hub)["viewer"]["allow"] == ["anna", "bob"] and hub.state()["clients"]["laptop"]["sites"] == ["wiki"]
+
+
+def test_application_linked_to_a_site(panel):
+    hub = app_hub(panel)
+    c, tok = logged_in(panel)
+    st, loc, _, _ = c.req("POST", "/apps/viewer", {"csrf": tok, "act": "link", "site": "wiki"})
+    assert loc == "/access" and apps(hub)["viewer"]["site"] == "wiki"
+    st, _, t, _ = c.req("GET", "/access")
+    assert "|a|viewer" not in t and "+ Viewer" in t, "one column for the site and its application"
+    yml = lambda: hub.read("/etc/authelia/oidc.yml").split("wgctl_viewer:")[1].split("clients:")[0]
+    assert 'default_policy: "one_factor"' in yml(), "wiki lets in everyone who signed in"
+    post_json(c, "/access/apply", {"csrf": tok, "batch": {"sites": {"wiki": {"grant": {"bob": {"role": "user"}}, "revoke": ["*"]}}}})
+    assert 'default_policy: "deny"' in yml() and "user:bob" in yml() and "user:anna" not in yml()
+    # the page saves without touching the shared list; unlinking keeps the people
+    c.req("POST", "/apps/viewer", {"csrf": tok, "act": "save", "name": "Viewer", "site": "wiki", "redirects": "https://wiki.example.org/cb"})
+    assert apps(hub)["viewer"]["site"] == "wiki"
+    c.req("POST", "/apps/viewer", {"csrf": tok, "act": "save", "name": "Viewer", "site": "", "redirects": "https://wiki.example.org/cb"})
+    assert "site" not in apps(hub)["viewer"] and apps(hub)["viewer"]["allow"] == ["bob"]
