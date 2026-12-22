@@ -94,7 +94,7 @@ def test_portal_page_is_self_contained_and_escaped(hub_en):
     p = page(hub_en, "ira")
     assert "&lt;Ira &amp; co&gt;" in p and "<Ira" not in p and "Files &lt;b&gt;here&lt;/b&gt;" in p
     assert not re.search(r'<(script|link)\b|src="http|url\(http', p), "no scripts and nothing from other hosts"
-    assert 'href="https://auth.example.org/logout"' in p and '<meta name="robots" content="noindex">' in p
+    assert 'href="https://auth.example.org/logout?rd=' in p and '<meta name="robots" content="noindex">' in p
     hub_en.run("sso", "user", "add", "nobody", "--password-stdin", input="correct horse battery\n")
     assert list(cards(hub_en, "nobody")) == ["blog"], "a user with nothing still sees the public sites"
     hub_en.run("site", "set", "blog", "--home", "off")

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.16.0
+
+- **Second factor per user.** `wgctl sso user set NAME --2fa on|off`, or the button in the user's card. It is off for new users, whatever their role, and covers sites and OIDC applications alike. Nothing changes on upgrade: until the first use every admin is asked for a second factor, as before. The first change moves the `two_factor` rule in `/etc/authelia/configuration.yml` from `group:admin` to the service group `group:2fa` (a copy is kept, the result is validated, a refused configuration is rolled back), today's admins keep their second factor, and Authelia restarts once. After that a switch only rewrites the users file. Turning it off in the panel needs a code. Rules that wgctl does not recognise are not touched: it says what to change by hand.
+- **A visit straight to the sign-in page** goes to the home page (when `wgctl sso portal` is on) and returns there after the password. Authelia used to show its second-factor screen to everybody who came without an address to return to.
+- **Look of the sign-in page**: `wgctl sso look --theme auto|light|dark|grey|oled --logo hub|none|-`, or Settings, SSO. This is what Authelia lets change; the file `/etc/authelia/wgctl-look.yml` is loaded after its own configuration. `--reset` removes it.
+- **Home page** in the panel's look: its font and logo, public sites and sites via VPN in separate groups, a link to the user's own Authelia settings (password, TOTP, passkeys).
+
 ## 1.15.0
 
 - **Access is one matrix**: keys, locations, SSO users and groups against sites, TCP services and OIDC applications. A cell flips one right, on SSO sites it is a role; the button next to a name flips the whole row or column. What will change is listed next to the matrix, each change can be taken back, and everything is applied in one batch. Without JavaScript the matrix is a plain form, as before.

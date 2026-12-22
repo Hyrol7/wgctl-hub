@@ -154,7 +154,11 @@ def test_upgrade_from_17_keeps_every_right(old):
         assert old.read("/" + f) == fixture_text(old, f), f"{f} changed"
     # everything outside the SSO checks is the same Caddy config as 1.7 wrote
     strip = re.compile(r"(?m)^.*(sso_|wgctl_|Remote-Groups \"|reverse_proxy|ssodeny|file_server \{|root \S+/stub|status 403|^\t*\}).*\n")
-    assert strip.sub("", old.read("/etc/caddy/wgctl.caddy")) == strip.sub("", fixture_text(old, "etc/caddy/wgctl.caddy"))
+    # but for two additions of 1.16: a direct visit to the sign-in page goes home, and the home page has its font
+    now, bare = re.subn(r"(?m)^(\t+)@bare_(\w+) \{\n(?:\1\t.*\n)+\1\}\n\1redir @bare_\2 https://\S+/ 302\n", "", old.read("/etc/caddy/wgctl.caddy"))
+    now, font = re.subn(r"(?m)^\t\t@font path (/f/onest-\w+\.woff2 ?)+\n\t\thandle @font \{\n(?:\t\t\t.*\n)+\t\t\}\n", "", now)
+    assert bare == 1 and font == 1
+    assert strip.sub("", now) == strip.sub("", fixture_text(old, "etc/caddy/wgctl.caddy"))
     assert old.read("/etc/caddy/Caddyfile") == fixture_text(old, "etc/caddy/Caddyfile")
 
     # a second run changes nothing

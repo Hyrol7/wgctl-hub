@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 
-VERSION = "1.15.0"
+VERSION = "1.16.0"
 
 SOCK = os.environ.get("WGCTL_AGENT_SOCKET", "/run/wgctl/agent.sock")
 WGCTL = shlex.split(os.environ.get("WGCTL_AGENT_WGCTL", "/usr/local/sbin/wgctl"))
@@ -117,12 +117,13 @@ ALLOW = {
     ("tcp", "allow"): Spec((2, 33)),
     ("tcp", "deny"): Spec((2, 33)),
     # SSO users and OIDC applications
+    ("sso", "look"): Spec(opts={"--theme": V, "--logo": V, "--reset": B}, stdin="--logo"),
     ("sso", "portal", "on"): Spec(),
     ("sso", "portal", "off"): Spec(),
     ("sso", "user", "import"): Spec(),
     ("sso", "user", "add"): Spec(NAME, {"--display": V, "--email": V, "--role": V, "--groups": V,
                                         "--password-stdin": B}, stdin="--password-stdin"),
-    ("sso", "user", "set"): Spec(NAME, {"--display": V, "--email": V, "--role": V, "--groups": V, "--disabled": V,
+    ("sso", "user", "set"): Spec(NAME, {"--display": V, "--email": V, "--role": V, "--groups": V, "--disabled": V, "--2fa": V,
                                         "--password-stdin": B, "--new-password": B}, stdin="--password-stdin"),
     ("sso", "user", "rm"): Spec(NAME),
     ("sso", "user", "reset-2fa"): Spec(NAME),

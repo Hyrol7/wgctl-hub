@@ -657,3 +657,94 @@ def test_oidc_client_follows_its_site(hub_en):
     h.run("sso", "oidc", "client", "set", "app", "--site", "none")
     assert app()["site"] == "" and app()["allow"] == ["group:admin", "group:user"]
     h.run("site", "rm", "wiki")
+
+
+AUTHELIA_RULES = """# my own file
+access_control:
+  default_policy: deny
+  rules:
+    # admins
+    - domain: ['example.org', '*.example.org']
+      subject: 'group:admin'
+      policy: two_factor
+    - domain: ['example.org', '*.example.org']
+      policy: one_factor
+log: {level: info}
+"""
+
+
+def sso_mfa(hub):
+    return {u["name"]: u["mfa"] for u in json.loads(hub.run("sso", "user", "list", "--json").stdout)}
+
+
+def test_second_factor_per_user(hub_en):
+    """Every admin at first; the first choice moves Authelia's rule to the group 2fa and keeps today's admins in it."""
+    hub_en.run("sso", "user", "add", "anna", "--role", "admin")
+    hub_en.run("sso", "user", "add", "bob")
+    hub_en.run("site", "add", "auth", "http://127.0.0.1:9091")
+    hub_en.run("sso", "oidc", "on")
+    hub_en.run("sso", "oidc", "client", "add", "app", "--redirect", "https://app.example.net/cb")
+    assert sso_mfa(hub_en) == {"anna": True, "bob": False}
+    conf = hub_en.root / "etc/authelia/configuration.yml"
+    before = hub_en.read("/etc/authelia/users.yml")
+    assert "2fa" not in before
+    assert "configuration.yml" in hub_en.run("sso", "user", "set", "bob", "--2fa", "on", ok=False).stderr
+    # rules wgctl does not know are left alone, and nothing else changes either
+    for bad in (AUTHELIA_RULES.replace("      subject: 'group:admin'\n", ""), AUTHELIA_RULES.replace("deny", "two_factor"),
+                AUTHELIA_RULES.replace("'group:admin'", "['group:admin', 'group:ops']"), "log: {level: info}\n"):
+        conf.write_text(bad)
+        assert "group:2fa" in hub_en.run("sso", "user", "set", "bob", "--2fa", "on", ok=False).stderr
+        assert conf.read_text() == bad and hub_en.read("/etc/authelia/users.yml") == before
+        assert "choice_2fa" not in hub_en.state()["sso"]
+    conf.write_text(AUTHELIA_RULES)
+    hub_en.run("sso", "user", "set", "bob", "--2fa", "on")
+    assert conf.read_text() == AUTHELIA_RULES.replace("group:admin", "group:2fa")
+    assert sso_mfa(hub_en) == {"anna": True, "bob": True}
+    y = hub_en.read("/etc/authelia/users.yml")
+    assert 'groups: ["admin", "2fa"]' in y and 'groups: ["user", "2fa"]' in y
+    oidc = hub_en.read("/etc/authelia/oidc.yml")
+    assert "group:2fa" in oidc and "group:admin" not in oidc
+    # later changes touch the users file only; a new admin starts without a second factor
+    hub_en.run("sso", "user", "set", "anna", "--2fa", "off")
+    hub_en.run("sso", "user", "add", "carl", "--role", "admin")
+    assert sso_mfa(hub_en) == {"anna": False, "bob": True, "carl": False}
+    assert 'groups: ["admin"]' in hub_en.read("/etc/authelia/users.yml") and hub_en.read("/etc/authelia/oidc.yml") == oidc
+    assert hub_en.run("sso", "user", "set", "carl", "--groups", "2fa", ok=False).returncode != 0
+
+
+def test_sso_look(hub_en):
+    """Theme and logo of Authelia's sign-in page: a second configuration file and a folder with the pictures."""
+    import base64
+    d = hub_en.root / "etc/authelia"
+    dropin = hub_en.root / "etc/systemd/system/authelia.service.d/wgctl-oidc.conf"
+    assert hub_en.run("sso", "look", "--theme", "dark", ok=False).returncode != 0      # no Authelia yet
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "configuration.yml").write_text(AUTHELIA_RULES)
+    hub_en.run("sso", "look", "--theme", "dark", "--logo", "hub")
+    assert 'theme: "dark"' in (d / "wgctl-look.yml").read_text() and "wgctl-look.yml" in dropin.read_text()
+    logo = (d / "wgctl-assets/logo.png").read_bytes()
+    assert logo[:4] == b"\x89PNG" and (d / "wgctl-assets/favicon.ico").read_bytes().endswith(logo)
+    for bad in ("not base64!", base64.b64encode(b"<svg onload=alert(1)>" * 9).decode(), base64.b64encode(logo[:16] + b"\xff" * 99).decode()):
+        assert hub_en.run("sso", "look", "--logo", "-", input=bad, ok=False).returncode != 0
+    assert (d / "wgctl-assets/logo.png").read_bytes() == logo
+    hub_en.run("sso", "look", "--logo", "none")
+    assert not (d / "wgctl-assets/logo.png").exists() and 'theme: "dark"' in (d / "wgctl-look.yml").read_text()
+    hub_en.run("sso", "look", "--logo", "-", input=base64.b64encode(logo).decode())
+    look = json.loads(hub_en.run("sso", "--json").stdout)["look"]
+    assert look == {"theme": "dark", "logo": "own"}
+    hub_en.run("sso", "look", "--reset")
+    assert not (d / "wgctl-look.yml").exists() and not dropin.exists() and (d / "configuration.yml").read_text() == AUTHELIA_RULES
+
+
+def test_direct_visit_to_the_sign_in_page(hub_en):
+    hub_en.run("site", "add", "auth", "http://127.0.0.1:9091")
+    hub_en.run("sso", "user", "add", "anna")
+    assert "@bare_auth" not in hub_en.read("/etc/caddy/wgctl.caddy")
+    st = hub_en.root / "etc/wgctl/state.json"
+    s = json.loads(st.read_text())
+    s.setdefault("sso", {})["portal"] = {"enabled": True}
+    s["sites"]["auth"]["public"] = True
+    st.write_text(json.dumps(s))
+    hub_en.run("render")
+    c = hub_en.read("/etc/caddy/wgctl.caddy")
+    assert "redir @bare_auth https://example.org/ 302" in c and "expression `{http.request.uri.query} == ''`" in c
