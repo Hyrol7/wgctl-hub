@@ -107,6 +107,10 @@ echo '{"sites": {"nas": {"grant": {"bob": {"role": "user", "groups": ["uploaders
 
 **Upgrading from 1.x.** The first run of 1.9 turns every site's allow list into grants, so nobody gains or loses access: a listed user (or, with an empty list, every user wgctl manages) gets their current role and extra groups on that site, a listed group gets a `profile` grant, and with a users file kept by hand an empty list becomes `*`. The state from before is kept in `/etc/wgctl/backup/state.json.before-v4`.
 
+**Second factor per user.** At first every admin is asked for it (the rules below). `sudo wgctl sso user set anna --2fa on|off`, or the button in the user's card, sets it for each user: the first change rewrites the `group:admin` rule in `configuration.yml` to the service group `group:2fa` (a copy is kept, today's admins keep their second factor, Authelia restarts), later changes only touch the users file. New users, admins too, sign in without a second factor until you turn it on.
+
+**Look of the sign-in page.** `sudo wgctl sso look --theme dark --logo hub` sets the theme (`auto`, `light`, `dark`, `grey`, `oled`) and the logo; your own PNG: `base64 -w0 logo.png | sudo wgctl sso look --logo -`. Back to the original: `--reset`.
+
 Authelia then needs two rules for the whole domain: admins sign in with a password and a second factor, everyone else with a password:
 
 ```yaml

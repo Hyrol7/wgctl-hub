@@ -9,6 +9,7 @@ Caddy:     /etc/caddy/wgctl.caddy (fully generated, do not edit by hand)
 Stubs:     /var/lib/wgctl/stub/*.html
 """
 import argparse
+import base64
 import copy
 import datetime as dt
 import fcntl
@@ -31,7 +32,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.15.0"
+VERSION = "1.16.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -121,6 +122,8 @@ SSO_BIN = os.environ.get("WGCTL_AUTHELIA_BIN", "authelia")
 SSO_GROUP = cfg("sso", "group", "authelia")          # Authelia runs as this group and reads the users file
 SSO_OIDC = P(cfg("sso", "oidc_file", "/etc/authelia/oidc.yml"))    # identity_providers.oidc, written by wgctl
 SSO_OIDC_DROPIN = P("/etc/systemd/system/authelia.service.d/wgctl-oidc.conf")
+SSO_LOOK = P("/etc/authelia/wgctl-look.yml")                       # theme and asset_path, written by wgctl
+SSO_ASSETS = P("/etc/authelia/wgctl-assets")                       # logo.png and favicon.ico of the sign-in page
 PORTAL_DIR = P("/var/lib/wgctl/portal")
 TEST_TLS = os.environ.get("WGCTL_TEST_TLS")          # e.g. "internal" in tests
 
@@ -350,7 +353,7 @@ def write_file(path, text, mode=0o600, gid=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with open(fd, "w") as f:
+    with open(fd, "wb" if isinstance(text, bytes) else "w") as f:
         f.write(text)
     if gid is not None:
         os.chown(tmp, -1, gid)
@@ -808,6 +811,16 @@ def panel_ips(st):
     return sorted(set(ips), key=octet)
 
 
+def bare_portal_lines(st, name, m, t):
+    """A visit straight to the sign-in page (no site to return to) goes to the home page, which asks to sign in and
+    lets in. Without this Authelia shows its second-factor screen after the password to everyone, also to those who
+    do not need it. Requests with a query (rd=..., OIDC) and all other paths stay with Authelia."""
+    if not portal_on(st) or name != sso_portal_site(st):
+        return []
+    return [f"{t}@bare_{m} {{", f"{t}\tmethod GET", f"{t}\tpath /", f"{t}\texpression `{{http.request.uri.query}} == ''`", f"{t}}}",
+            f"{t}redir @bare_{m} https://{DOMAIN}/ 302"]
+
+
 def render_caddy(st):
     tls = (["\ttls internal"] if TEST_TLS == "internal" else
            ["\ttls {", "\t\tdns cloudflare {env.CF_API_TOKEN}", "\t\tresolvers 1.1.1.1", "\t}"])
@@ -842,7 +855,7 @@ def render_caddy(st):
         L += [f"\t@site_{m} host {name}.{DOMAIN}", f"\thandle @site_{m} {{"] + site_log_lines(s, m, 2)
         if ips:
             L += [f"\t\t@allow_{m} remote_ip {' '.join(ips)}", f"\t\thandle @allow_{m} {{"]
-            L += site_proxy_lines(s, 3, m, strip_cf=True, sso=site_sso(st, s)) + ["\t\t}"]
+            L += bare_portal_lines(st, name, m, "\t\t\t") + site_proxy_lines(s, 3, m, strip_cf=True, sso=site_sso(st, s)) + ["\t\t}"]
         L += ["\t\thandle {"] + stub_lines("noaccess", 403, 3) + ["\t\t}", "\t}", ""]
     L += ["\thandle {"] + stub_lines("notfound", 404, 2) + ["\t}", "}"]
     pub_tls = tls
@@ -859,6 +872,7 @@ def render_caddy(st):
             L += [f"\t@nolog path {' '.join(skip)}", "\tlog_skip @nolog", ""]       # a separate block: its own log
         L += ["\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}"]
         s = st["sites"][name]
+        L += bare_portal_lines(st, name, name.replace("-", "_"), "\t")
         L += site_proxy_lines(s, 1, name.replace("-", "_"), sso=site_sso(st, s)) + ["}"]
     if portal_on(st):
         # The portal page DOMAIN itself: public through Cloudflare, only after signing in; every user gets
@@ -870,6 +884,9 @@ def render_caddy(st):
             "\t\t@home path /", "\t\thandle @home {", "\t\t\trewrite * /u/{http.request.header.Remote-User}.html",
             "\t\t\theader Cache-Control \"no-store\"", "\t\t\tfile_server {",
             f"\t\t\t\troot {PORTAL_DIR}", "\t\t\t}", "\t\t}",
+            "\t\t@font path /f/onest-cyr.woff2 /f/onest-lat.woff2", "\t\thandle @font {", "\t\t\turi strip_prefix /f",
+            "\t\t\theader Cache-Control \"public, max-age=604800\"", "\t\t\tfile_server {",
+            f"\t\t\t\troot {SHARE}/static/fonts", "\t\t\t}", "\t\t}",
             "\t\tredir * / 302", "\t}", "}"]
     return "\n".join(L) + "\n"
 
@@ -1945,7 +1962,7 @@ def cmd_site_set(a):
         check_site_access(a.name, s)
         msg = set_public(st, a.name, onoff(a.public)) if a.public is not None else None
         if oidc_policies(st) != before:
-            oidc_apply(st)
+            authelia_apply(st)
         save(st)
         apply(st, wg=False)
     if a.sso is not None or a.sso_allow is not None or a.sso_roles is not None or a.sso_groups is not None:
@@ -1976,7 +1993,7 @@ def cmd_site_grant(a, revoke=False):
             grants[who] = make_grant(st, s, who, a.role, parse_site_groups(a.groups) if a.groups else [])
             check_site_access(a.name, s)
         if oidc_policies(st) != before:
-            oidc_apply(st)
+            authelia_apply(st)
         save(st)
         apply(st, wg=False)
     if revoke:
@@ -2014,7 +2031,11 @@ def cmd_sso(a):
     if a.json:
         print(json.dumps({"backend": sso_backend(st), "sites": sites, "managed": bool(sso.get("managed")),
                           "users": len(sso.get("users") or {}), "portal": portal_on(st),
-                          "portal_host": DOMAIN, "groups": sso_groups(st),
+                          "portal_host": DOMAIN, "choice_2fa": choice_2fa(st),
+                          "portal_site": sso_portal_site(st) or "",
+                          "look": {"theme": sso_look(st).get("theme", ""),
+                                   "logo": {"hub": "hub", "": ""}.get(sso_look(st).get("logo", ""), "own")},
+                          "groups": sso_groups(st),
                           "users_file": os.path.exists(SSO_USERS)}, ensure_ascii=False))
         return
     print(T("Портал SSO: {0}", sso_backend(st)))
@@ -2028,7 +2049,9 @@ def cmd_sso(a):
 USER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 # Every SSO user has exactly one role. It reaches Authelia and the services as a group of the same name
 # (Remote-Groups), so each service can map admin / user / viewer to its own three roles.
-# Authelia asks admins for a second factor (rule subject group:admin), the others sign in with a password.
+# Who needs a second factor: at first every admin (rule subject group:admin). After the first `sso user set NAME --2fa`
+# it is chosen per user: they get the service group "2fa", and Authelia's rule asks that group (see enable_2fa_choice).
+GROUP_2FA = "2fa"
 SSO_ROLES = ("admin", "user", "viewer")
 SSO_ROLE_UA = {"admin": T("адмін"), "user": T("користувач"), "viewer": T("перегляд")}
 
@@ -2044,6 +2067,15 @@ def sso_groups(st):
 
 def user_role(u):
     return u.get("role") if u.get("role") in SSO_ROLES else "user"
+
+
+def choice_2fa(st):
+    """Is the second factor chosen per user (or still asked from every admin)?"""
+    return bool((st.get("sso") or {}).get("choice_2fa"))
+
+
+def needs_2fa(st, u):
+    return bool(u.get("mfa")) if choice_2fa(st) else user_role(u) == "admin"
 
 
 def user_groups(u):
@@ -2067,6 +2099,8 @@ def parse_groups(v):
             g = check_user_name(g.lower(), T("Група"))
             if g in SSO_ROLES:
                 die(T("{0} — це роль, а не група: задайте її через --role", g))
+            if g == GROUP_2FA:
+                die(T("Група {0} службова: другий фактор вмикає wgctl sso user set ІМ'Я --2fa on", g))
             out.append(g)
     return sorted(set(out))
 
@@ -2078,7 +2112,6 @@ def parse_role(v):
 
 
 def ab64(b):
-    import base64
     return base64.b64encode(b).decode().replace("+", ".").rstrip("=")
 
 
@@ -2113,7 +2146,7 @@ def render_sso_users(st):
         u = sso_users(st)[n]
         L += [f"  {n}:", f"    displayname: {yq(u.get('display') or n)}", f"    password: {yq(u['hash'])}",
               f"    email: {yq(u.get('email') or f'{n}@{DOMAIN}')}",
-              f"    groups: [{', '.join(yq(g) for g in user_groups(u))}]"]
+              f"    groups: [{', '.join(yq(g) for g in user_groups(u) + ([GROUP_2FA] if choice_2fa(st) and needs_2fa(st, u) else []))}]"]
         if u.get("disabled"):
             L.append("    disabled: true")
     if not sso_users(st):
@@ -2189,9 +2222,10 @@ def cmd_sso_import(a):
                     die(T("У {0} немає хешу пароля", n))
                 gs = [g.lower() for g in u.get("groups", [])]
                 role = "admin" if {"admin", "admins"} & set(gs) else "viewer" if {"viewer", "viewers"} & set(gs) else "user"
-                gs = [g for g in gs if g not in ("admin", "admins", "user", "users", "viewer", "viewers")]
+                mfa = GROUP_2FA in gs or role == "admin"
+                gs = [g for g in gs if g not in ("admin", "admins", "user", "users", "viewer", "viewers", GROUP_2FA)]
                 users[n] = {"display": u.get("displayname", n), "email": u.get("email", ""), "hash": u["password"],
-                            "role": role, "groups": parse_groups(",".join(gs)),
+                            "role": role, "groups": parse_groups(",".join(gs)), "mfa": mfa,
                             "disabled": str(u.get("disabled", "")).lower() == "true", "created": now()}
             backup(SSO_USERS)
         sso["users"], sso["managed"] = users, True
@@ -2243,6 +2277,55 @@ def clean_email(v):
     return v
 
 
+def config_2fa(text):
+    """Authelia's configuration.yml with the second-factor rule moved from group:admin to group:2fa. Only the access
+    rules as wgctl documents them are changed; anything else is left to the owner of the file."""
+    lines = text.split("\n")
+    start = next((i for i, x in enumerate(lines) if re.match(r"access_control:\s*(#.*)?$", x)), None)
+    hint = T("У {0} правило access_control з policy: two_factor має мати subject: 'group:{1}'. Змініть його вручну й повторіть", SSO_CONFIG, GROUP_2FA)
+    if start is None:
+        die(hint)
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"[^\s#]", lines[i])), len(lines))
+    bare = lambda x: re.sub(r"(^|\s)#.*$", "", x)
+    body = [bare(x) for x in lines[start:end]]
+    if re.search(r"default_policy:\s*['\"]?two_factor", "\n".join(body)):
+        die(hint)
+    first = next((i for i, x in enumerate(body) if re.match(r"\s*rules:\s*$", x)), None)
+    if first is None:
+        die(hint)
+    dash = next((re.match(r"\s*", x).group() for x in body[first + 1:] if x.strip().startswith("- ")), None)
+    if dash is None:
+        die(hint)
+    at = [i for i in range(first + 1, len(body)) if body[i].startswith(dash + "- ")] + [len(body)]
+    found = False
+    for a, b in zip(at, at[1:]):
+        rule = "\n".join(body[a:b])
+        if not re.search(r"policy:\s*['\"]?two_factor", rule):
+            continue
+        who = set(re.findall(r"(?:group|user|oauth2:client):[\w.-]+", rule))
+        if len(who) != 1 or not who <= {"group:admin", f"group:{GROUP_2FA}"}:
+            die(hint)
+        found = True
+        for i in range(start + a, start + b):
+            if not lines[i].lstrip().startswith("#"):
+                lines[i] = re.sub(r"group:admin(?![\w.-])", f"group:{GROUP_2FA}", lines[i])
+    if not found:
+        die(hint)
+    return "\n".join(lines)
+
+
+def enable_2fa_choice(st):
+    """From "every admin" to "the chosen users": today's admins keep the second factor. Returns the new configuration.yml;
+    the caller saves the state only after Authelia took it."""
+    if not os.path.exists(SSO_CONFIG):
+        die(T("Немає файлу {0}: другий фактор вибирається, коли Authelia налаштована", SSO_CONFIG))
+    text = config_2fa(open(SSO_CONFIG).read())
+    for u in sso_users(st).values():
+        u["mfa"] = user_role(u) == "admin"
+    st["sso"]["choice_2fa"] = True
+    return text
+
+
 def cmd_sso_user_set(a):
     with Lock():
         st = load()
@@ -2268,6 +2351,20 @@ def cmd_sso_user_set(a):
             pw, generated = read_password(a)
             u["hash"] = hash_password(pw)
             msgs.append(T("новий пароль"))
+        if a.mfa is not None and onoff(a.mfa) != needs_2fa(st, u):
+            old = copy.deepcopy(st)
+            conf = None if choice_2fa(st) else enable_2fa_choice(st)
+            u["mfa"] = onoff(a.mfa)
+            if conf is not None:
+                write_sso_users(st)                # the group first: no moment without a second factor for admins
+                try:
+                    authelia_apply(st, conf)
+                except SystemExit:
+                    write_sso_users(old)
+                    raise
+            msgs.append(T("другий фактор: {0}", T("потрібен") if u["mfa"] else T("не потрібен")))
+        elif a.mfa is not None:
+            msgs.append(T("другий фактор: {0}", T("потрібен") if needs_2fa(st, u) else T("не потрібен")))
         if not msgs:
             die(T("Нічого не змінено. Див. wgctl sso user set -h"))
         save(st)
@@ -2296,7 +2393,7 @@ def cmd_sso_user_rm(a):
             if not c["allow"]:
                 c["allow"] = ["group:admin"]          # never widen a closed client to everyone
         if oidc_policies(st) != before:
-            oidc_apply(st)
+            authelia_apply(st)
         save(st)
         apply(st, wg=False)
     authelia_reset_2fa(a.name, quiet=True)
@@ -2339,7 +2436,7 @@ def cmd_sso_user_reset(a):
 def user_view(st, n):
     u = sso_users(st)[n]
     return {"name": n, "display": u.get("display") or n, "email": u.get("email", ""), "groups": u.get("groups", []),
-            "role": user_role(u),
+            "role": user_role(u), "mfa": needs_2fa(st, u),
             "disabled": bool(u.get("disabled")), "created": u.get("created", 0),
             "keys": sorted(k for k, c in st["clients"].items() if n in key_owners(c) and c["status"] != "revoked"),
             "sites": [x["name"] for x in portal_sites(st, n)]}
@@ -2357,7 +2454,7 @@ def cmd_sso_user_list(a):
         return
     rows = [(T("КОРИСТУВАЧ"), T("ІМ'Я"), T("РОЛЬ"), T("ГРУПИ"), T("КЛЮЧІ"), T("САЙТИ"))]
     for u in out:
-        rows.append((u["name"] + (T(" [вимкнено]") if u["disabled"] else ""), u["display"], SSO_ROLE_UA[u["role"]],
+        rows.append((u["name"] + (T(" [вимкнено]") if u["disabled"] else ""), u["display"], SSO_ROLE_UA[u["role"]] + (" + 2FA" if u["mfa"] else ""),
                      ", ".join(u["groups"]) or "-",
                      ", ".join(u["keys"]) or "-", ", ".join(u["sites"]) or "-"))
     table(rows)
@@ -2586,45 +2683,48 @@ def portal_sites(st, user):
 
 
 PORTAL_CSS = """
-:root{--background:#fff;--foreground:#0a0a0a;--card:#fff;--muted:#f4f4f5;--muted-foreground:#71717a;--border:#e4e4e7;
---primary:#18181b;--primary-foreground:#fafafa;--page:#f7f7f8;--ok:#16a34a;--ok-bg:#f0fdf4;--ok-line:#bbf7d0;--ring:#a1a1aa;--r:12px}
-@media (prefers-color-scheme:dark){:root{--background:#09090b;--foreground:#fafafa;--card:#18181b;--muted:#27272a;
---muted-foreground:#a1a1aa;--border:#27272a;--primary:#fafafa;--primary-foreground:#18181b;--page:#09090b;--ok:#4ade80;
---ok-bg:#052e16;--ok-line:#14532d;--ring:#52525b}html{color-scheme:dark}}
-*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--foreground);
-font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+@font-face{font-family:Onest;src:url(/f/onest-cyr.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0400-04FF,U+2116}
+@font-face{font-family:Onest;src:url(/f/onest-lat.woff2) format("woff2");font-weight:100 900;font-display:swap}
+:root{--background:#fff;--foreground:#0a0a0a;--card:#fff;--muted:#f5f5f5;--soft:#737373;--border:#e5e5e5;--page:#f7f7f8;
+--ok:#16a34a;--violet:#7c3aed;--ring:#a1a1a1;--r:12px}
+@media (prefers-color-scheme:dark){:root{--background:#0a0a0a;--foreground:#fafafa;--card:#171717;--muted:#262626;--soft:#a1a1a1;
+--border:#2a2a2a;--page:#0a0a0a;--ok:#4ade80;--violet:#a78bfa;--ring:#737373}html{color-scheme:dark}}
+*{box-sizing:border-box;min-width:0}body{margin:0;background:var(--page);color:var(--foreground);
+font:15px/1.55 Onest,ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 a{color:inherit}:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 .top{background:var(--background);border-bottom:1px solid var(--border)}
-.bar{max-width:1040px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;gap:12px}
-.brand{display:flex;align-items:center;gap:10px;font-weight:650;letter-spacing:-.01em;margin-right:auto}
-.logo{width:30px;height:30px;border-radius:9px;background:var(--primary);color:var(--primary-foreground);display:grid;place-items:center}
+.bar{max-width:1080px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;gap:10px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;letter-spacing:-.01em;margin-right:auto}
+.logo{width:30px;height:30px;border-radius:9px;background:var(--foreground);color:var(--background);display:grid;place-items:center;flex:none}
 .logo svg{width:18px;height:18px}
-.who{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:500}
-.ava{width:32px;height:32px;border-radius:50%;background:var(--muted);color:var(--muted-foreground);display:grid;place-items:center;font-weight:600;font-size:13px}
-.btn{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border-radius:8px;border:1px solid var(--border);
-background:var(--background);color:var(--foreground);font-weight:500;font-size:14px;text-decoration:none;white-space:nowrap}
+.who{font-size:14px;font-weight:500;padding-right:6px}
+.btn{display:inline-flex;align-items:center;height:36px;padding:0 14px;border-radius:8px;border:1px solid var(--border);
+background:var(--background);font-weight:500;font-size:14px;text-decoration:none;white-space:nowrap}
 .btn:hover{background:var(--muted)}
-main{max-width:1040px;margin:0 auto;padding:32px 20px 48px}
-h1{font-size:28px;line-height:1.15;margin:0 0 6px;font-weight:650;letter-spacing:-.015em}
-.lead{color:var(--muted-foreground);margin:0;max-width:70ch}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px;margin-top:24px}
-.card{display:flex;flex-direction:column;gap:6px;background:var(--card);border:1px solid var(--border);border-radius:var(--r);
-padding:16px 16px 14px;text-decoration:none;box-shadow:0 1px 2px rgba(0,0,0,.04);transition:border-color .15s,box-shadow .15s}
-.card:hover{border-color:var(--ring);box-shadow:0 4px 14px rgba(0,0,0,.06)}
-.card b{font-size:16px;font-weight:600;overflow-wrap:anywhere}
-.card .host{color:var(--muted-foreground);font-size:13px;overflow-wrap:anywhere}
-.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-.badge{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:500;
-border:1px solid var(--border);color:var(--muted-foreground)}
-.badge.vpn{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok)}
-.badge.vpn::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ok)}
-.badge.role{background:var(--muted);border-color:transparent;color:var(--foreground)}
-.empty{margin-top:24px;padding:28px;border:1px dashed var(--border);border-radius:var(--r);background:var(--background);color:var(--muted-foreground);text-align:center}
-.legend{margin-top:20px;font-size:13px;color:var(--muted-foreground)}
-@media (max-width:520px){.who span{display:none}h1{font-size:24px}main{padding-top:24px}}
+main{max-width:1080px;margin:0 auto;padding:32px 20px 48px}
+h1{font-size:28px;line-height:1.15;margin:0 0 6px;font-weight:650;letter-spacing:-.015em;overflow-wrap:anywhere}
+.lead{color:var(--soft);margin:0;max-width:70ch}
+h2{font-size:16px;font-weight:600;margin:30px 0 0}
+h2+p{margin:2px 0 0;color:var(--soft);font-size:13.5px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px;margin-top:12px}
+.card{display:grid;grid-template-columns:40px minmax(0,1fr);gap:2px 12px;align-content:start;background:var(--card);border:1px solid var(--border);
+border-radius:var(--r);padding:16px;text-decoration:none;box-shadow:0 1px 2px rgb(0 0 0/.03);transition:border-color .15s,box-shadow .15s}
+.card:hover{border-color:var(--ring);box-shadow:0 4px 14px rgb(0 0 0/.07)}
+.ltr{width:40px;height:40px;border-radius:10px;background:var(--muted);display:grid;place-items:center;font-weight:650;font-size:17px;grid-row:span 2}
+.card.v .ltr{background:color-mix(in srgb,var(--ok) 14%,transparent);color:color-mix(in srgb,var(--ok) 80%,var(--foreground))}
+.card b{font-weight:600;line-height:1.3;overflow-wrap:anywhere}
+.card .host{color:var(--soft);font-size:13px;line-height:1.35;overflow-wrap:anywhere}
+.badges{display:flex;flex-wrap:wrap;gap:6px;grid-column:2;margin-top:6px}
+.badge{border-radius:99px;padding:1px 9px;font-size:12px;font-weight:500;background:var(--muted);color:var(--soft)}
+.badge.role{color:var(--violet);background:color-mix(in srgb,var(--violet) 12%,transparent)}
+.empty{margin-top:24px;padding:28px;border:1px dashed var(--border);border-radius:var(--r);background:var(--background);color:var(--soft);text-align:center}
+@media (max-width:560px){.who{display:none}h1{font-size:24px}main{padding-top:24px}.grid{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){.card{transition:none}}
 """
 PORTAL_LOGO = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
-               'stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>')
+               'stroke-linejoin="round" aria-hidden="true"><path d="M10 19a2 2 0 1 0-4 0a2 2 0 0 0 4 0M18 5a2 2 0 1 0-4 0a2 2 0 0 0 4 0'
+               'M10 5a2 2 0 1 0-4 0a2 2 0 0 0 4 0M6 12a2 2 0 1 0-4 0a2 2 0 0 0 4 0M18 19a2 2 0 1 0-4 0a2 2 0 0 0 4 0'
+               'M14 12a2 2 0 1 0-4 0a2 2 0 0 0 4 0M22 12a2 2 0 1 0-4 0a2 2 0 0 0 4 0M6 12h4M14 12h4M15 7l-2 3M9 7l2 3M11 14l-2 3M13 14l2 3"/></svg>')
 
 
 def portal_html(st, user):
@@ -2632,19 +2732,21 @@ def portal_html(st, user):
     e = _h.escape
     u = sso_users(st)[user]
     name = u.get("display") or user
-    cards = []
-    for x in portal_sites(st, user):
-        tags = [f'<span class="badge">{e(T("публічний"))}</span>' if x["public"]
-                else f'<span class="badge vpn">{e(T("через VPN"))}</span>']
-        if x["sso"]:
-            tags.append(f'<span class="badge role">{e(x["role"] or "SSO")}</span>')
-            tags += [f'<span class="badge">{e(g)}</span>' for g in x["groups"]]
-        cards.append(f'<a class="card{"" if x["public"] else " v"}" href="https://{x["host"]}"><b>{e(x["name"])}</b>'
-                     f'<span class="host">{e(x["note"] or x["host"])}</span>'
-                     f'<span class="tags">{"".join(tags)}</span></a>')
-    body = (f'<div class="grid">{"".join(cards)}</div>'
-            f'<p class="legend">{e(T("Позначені «через VPN» відкриваються лише з підключеним ключем WireGuard. Роль показує, з якими правами вас пустить сайт."))}</p>'
-            if cards else f'<p class="empty">{e(T("Вам ще не відкрито жодного сайту."))}</p>')
+
+    def card(x):
+        tags = ([f'<span class="badge role">{e(x["role"] or "SSO")}</span>'] + [f'<span class="badge">{e(g)}</span>' for g in x["groups"]]) if x["sso"] else []
+        return (f'<a class="card{" v" if x["vpn"] else ""}" href="https://{x["host"]}"><span class="ltr" aria-hidden="true">{e(x["name"][:1].upper())}</span>'
+                f'<b>{e(x["name"])}</b><span class="host">{e(x["note"] or x["host"])}</span>'
+                + (f'<span class="badges">{"".join(tags)}</span>' if tags else "") + "</a>")
+    sites = portal_sites(st, user)
+    body = ""
+    for vpn, title, hint in ((False, T("Відкриваються звідусіль"), T("Досить увійти, VPN не потрібен.")),
+                             (True, T("Через VPN"), T("Спершу підключіть свій ключ WireGuard."))):
+        part = [card(x) for x in sites if x["vpn"] == vpn]
+        if part:
+            body += f'<h2>{e(title)}</h2><p>{e(hint)}</p><div class="grid">{"".join(part)}</div>'
+    body = body or f'<p class="empty">{e(T("Вам ще не відкрито жодного сайту."))}</p>'
+    auth = f"https://{sso_portal_site(st) or 'auth'}.{DOMAIN}"
     return f"""<!doctype html>
 <html lang="{LANG}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -2653,8 +2755,8 @@ def portal_html(st, user):
 <title>{e(DOMAIN)} · {e(BRAND)}</title>
 <style>{PORTAL_CSS}</style></head><body>
 <header class="top"><div class="bar"><span class="brand"><span class="logo">{PORTAL_LOGO}</span>{e(BRAND)}</span>
-<span class="who"><span class="ava">{e(name[:1].upper())}</span><span>{e(name)}</span></span>
-<a class="btn" href="https://auth.{DOMAIN}/logout">{e(T("Вийти"))}</a></div></header>
+<span class="who">{e(name)}</span><a class="btn" href="{auth}/settings">{e(T("Мій вхід"))}</a>
+<a class="btn" href="{auth}/logout?rd=https%3A%2F%2F{DOMAIN}%2F">{e(T("Вийти"))}</a></div></header>
 <main><h1>{e(T("Вітаємо, {0}", name))}</h1>
 <p class="lead">{e(T("Ваші сайти: усі, куди вам відкрито доступ."))}</p>
 {body}
@@ -2805,17 +2907,18 @@ def oidc_who(st, c):
 
 
 def oidc_policy(st, c):
-    """Same rule as the sites: admins always with a second factor, everyone else with a password;
+    """Same rule as the sites: a second factor for those who need it, a password for everyone else;
     only the users and groups with access get in, the rest are refused."""
     subj, refused, everyone = oidc_who(st, c)
     flat = lambda xs: [x[0] if len(x) == 1 else x for x in xs]
     rules = [{"policy": "deny", "subject": flat(refused)}] if refused else []
+    strong = f"group:{GROUP_2FA if choice_2fa(st) else 'admin'}"
     if everyone:
-        return {"default_policy": "one_factor", "rules": rules + [{"policy": "two_factor", "subject": "group:admin"}]}
+        return {"default_policy": "one_factor", "rules": rules + [{"policy": "two_factor", "subject": strong}]}
     if not subj:                                  # nobody; Authelia wants at least one rule
         return {"default_policy": "deny", "rules": [{"policy": "deny", "subject": "group:admin"}]}
     return {"default_policy": "deny",
-            "rules": rules + [{"policy": "two_factor", "subject": [["group:admin", *x] for x in subj]},
+            "rules": rules + [{"policy": "two_factor", "subject": [[strong, *x] for x in subj]},
                               {"policy": "one_factor", "subject": flat(subj)}]}
 
 
@@ -2908,11 +3011,14 @@ def render_oidc(st):
     return head + yaml_val(doc, 0) + "\n"
 
 
-def oidc_dropin():
-    """systemd drop-in: Authelia loads wgctl's OIDC file after its own configuration."""
+def authelia_dropin(st):
+    """systemd drop-in: Authelia loads wgctl's files after its own configuration. None: nothing to load."""
+    extra = ([SSO_OIDC] if oidc_on(st) else []) + ([SSO_LOOK] if sso_look(st) else [])
+    if not extra:
+        return None
     exe = shutil.which(SSO_BIN) or "/usr/bin/authelia"
-    return ("# wgctl: OIDC clients from " + SSO_OIDC + "\n[Service]\nExecStart=\n"
-            f"ExecStart={exe} --config {SSO_CONFIG} --config {SSO_OIDC}\n")
+    return ("# wgctl: " + ("OIDC clients from " + SSO_OIDC if extra == [SSO_OIDC] else "OIDC clients and the look of the sign-in page")
+            + "\n[Service]\nExecStart=\n" + f"ExecStart={exe} " + " ".join(f"--config {x}" for x in [SSO_CONFIG, *extra]) + "\n")
 
 
 def authelia_env():
@@ -2924,59 +3030,149 @@ def authelia_env():
 
 
 def authelia_configs():
-    return ["--config", SSO_CONFIG] + (["--config", SSO_OIDC] if os.path.exists(SSO_OIDC_DROPIN) else [])
+    """The --config arguments the service runs with."""
+    if os.path.exists(SSO_OIDC_DROPIN):
+        got = re.findall(r"--config (\S+)", open(SSO_OIDC_DROPIN).read())
+        if got:
+            return [x for c in got for x in ("--config", c)]
+    return ["--config", SSO_CONFIG]
 
 
 def authelia_live():
     return not DRY and bool(shutil.which(SSO_BIN) or os.path.exists(SSO_BIN))
 
 
-def oidc_apply(st, dropin=None):
-    """Writes the OIDC file (and the drop-in), checks the whole configuration with Authelia and restarts it.
-    A configuration Authelia refuses is rolled back before anything is saved, so the running Authelia
-    and the state stay as they were."""
-    new = render_oidc(st) if oidc_on(st) else None
-    want_dropin = oidc_on(st) if dropin is None else dropin
-    old = open(SSO_OIDC).read() if os.path.exists(SSO_OIDC) else None
-    had_dropin = os.path.exists(SSO_OIDC_DROPIN)
-    if new == old and want_dropin == had_dropin:
+def authelia_apply(st, conf=None):
+    """Writes what Authelia reads only at start: the OIDC clients, the look of the sign-in page, the drop-in that loads
+    them and (conf) its own configuration.yml. Then checks the whole configuration with Authelia and restarts it.
+    What Authelia refuses is rolled back before anything is saved, so the running Authelia and the state stay as they
+    were. False: nothing changed, no restart."""
+    want = {SSO_OIDC_DROPIN: (authelia_dropin(st) or "").encode() or None}
+    if oidc_on(st):
+        want[SSO_OIDC] = render_oidc(st).encode()
+    want.update(look_files(st))
+    if conf is not None:
+        want[SSO_CONFIG] = conf.encode()
+    old = {}
+    for path, new in list(want.items()):
+        have = open(path, "rb").read() if os.path.exists(path) else None
+        if have == new:
+            del want[path]
+        else:
+            old[path] = have
+    if not want:
         return False
     try:
         import grp
         gid = grp.getgrnam(SSO_GROUP).gr_gid
     except (KeyError, ImportError):
         gid = None
-    if new is not None:
-        write_file(SSO_OIDC, new, 0o640, gid)
-    if want_dropin:
-        write_file(SSO_OIDC_DROPIN, oidc_dropin(), 0o644)
-    elif had_dropin:
-        os.remove(SSO_OIDC_DROPIN)
 
-    def rollback():
-        if old is None:
-            if os.path.exists(SSO_OIDC):
-                os.remove(SSO_OIDC)
-        else:
-            write_file(SSO_OIDC, old, 0o640, gid)
-        if had_dropin and not os.path.exists(SSO_OIDC_DROPIN):
-            write_file(SSO_OIDC_DROPIN, oidc_dropin(), 0o644)
-        elif not had_dropin and os.path.exists(SSO_OIDC_DROPIN):
-            os.remove(SSO_OIDC_DROPIN)
+    def put(files):
+        for path, data in files.items():
+            if data is None:
+                if os.path.exists(path):
+                    os.remove(path)
+            elif path == SSO_CONFIG:
+                have = os.stat(path)               # the owner's own file: keep who may read it
+                write_file(path, data, have.st_mode & 0o777, have.st_gid)
+            else:
+                write_file(path, data, 0o644 if path == SSO_OIDC_DROPIN else 0o640, None if path == SSO_OIDC_DROPIN else gid)
 
+    if conf is not None:
+        backup(SSO_CONFIG)
+    put(want)
+    if sso_look(st):
+        os.chmod(SSO_ASSETS, 0o755)
     if authelia_live():
         r = run([SSO_BIN, "validate-config", *authelia_configs()], check=False, env=authelia_env())
         if r.returncode != 0:
-            rollback()
-            die(T("Authelia не прийняла налаштування OIDC, нічого не змінено: {0}", (r.stderr or r.stdout).strip()[-800:]))
+            put(old)
+            die(T("Authelia не прийняла налаштування, нічого не змінено: {0}", (r.stderr or r.stdout).strip()[-800:]))
         run(["systemctl", "daemon-reload"], check=False)
         r = run(["systemctl", "restart", "authelia"], check=False)
         if r.returncode != 0:
-            rollback()
+            put(old)
             run(["systemctl", "daemon-reload"], check=False)
             run(["systemctl", "restart", "authelia"], check=False)
-            die(T("Authelia не запустилася з новими налаштуваннями OIDC, повернуто попередні: {0}", (r.stderr or r.stdout).strip()[-400:]))
+            die(T("Authelia не запустилася з новими налаштуваннями, повернуто попередні: {0}", (r.stderr or r.stdout).strip()[-400:]))
     return True
+
+
+# ---- the look of the sign-in page: what Authelia itself lets change (theme, logo, icon of the tab) ----
+SSO_THEMES = ("auto", "light", "dark", "grey", "oled")
+LOGO_MAX = 60 * 1024
+
+
+def sso_look(st):
+    return (st.get("sso") or {}).get("look") or {}
+
+
+def look_files(st):
+    """The files of the look; None: the file goes away."""
+    k = sso_look(st)
+    logo = None
+    if k.get("logo") == "hub":
+        logo = open(f"{SHARE}/static/sso-logo.png", "rb").read()
+    elif k.get("logo"):
+        logo = base64.b64decode(k["logo"])
+    conf = f"theme: {yq(k['theme'])}\nserver:\n  asset_path: {yq(SSO_ASSETS + '/')}\n" if k else None
+    return {SSO_LOOK: (T("# Згенеровано wgctl (sudo wgctl sso look ...). Не редагуйте вручну: зміни зітруться.") + "\n" + conf).encode() if conf else None,
+            f"{SSO_ASSETS}/logo.png": logo, f"{SSO_ASSETS}/favicon.ico": png_ico(logo) if logo else None}
+
+
+def png_size(data):
+    """(width, height) of a PNG, or None: the only format Authelia takes for its logo."""
+    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        return None
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
+def png_ico(data):
+    """An .ico with one PNG in it. None if the picture is too big for the format."""
+    w, h = png_size(data)
+    if max(w, h) > 256:
+        return None
+    return (b"\0\0\1\0\1\0" + bytes([w % 256, h % 256, 0, 0]) + (1).to_bytes(2, "little") + (32).to_bytes(2, "little")
+            + len(data).to_bytes(4, "little") + (22).to_bytes(4, "little") + data)
+
+
+def cmd_sso_look(a):
+    """wgctl sso look [--theme T] [--logo hub|none|-] | --reset. With --logo - a PNG comes on stdin as base64."""
+    with Lock():
+        st = load()
+        k = dict(sso_look(st))
+        if a.reset:
+            k = {}
+        elif a.theme or a.logo:
+            if a.theme:
+                k["theme"] = a.theme
+            k.setdefault("theme", "auto")
+            if a.logo == "-":
+                try:
+                    raw = base64.b64decode(sys.stdin.read(LOGO_MAX * 2).strip(), validate=True)
+                except ValueError:
+                    die(T("Логотип: PNG у base64 на stdin"))
+                size = png_size(raw)
+                if not size or not 16 <= min(size) or max(size) > 1024 or len(raw) > LOGO_MAX:
+                    die(T("Логотип: файл PNG від 16 до 1024 пікселів, до {0} КБ", LOGO_MAX // 1024))
+                k["logo"] = base64.b64encode(raw).decode()
+            elif a.logo:
+                k["logo"] = "" if a.logo == "none" else "hub"
+        else:
+            print(T("Тема: {0}. Логотип: {1}.", k.get("theme") or T("з configuration.yml"),
+                    T("хаба") if k.get("logo") == "hub" else T("власний") if k.get("logo") else T("немає")))
+            return
+        if not os.path.exists(SSO_CONFIG):
+            die(T("Немає файлу {0}: спершу налаштуйте Authelia", SSO_CONFIG))
+        if k == sso_look(st):
+            print(T("Нічого не змінено"))
+            return
+        st.setdefault("sso", {})["look"] = k
+        authelia_apply(st)
+        save(st)
+    log(T("EVENT:info Змінено вигляд сторінки входу SSO"))
+    print(T("Вигляд сторінки входу змінено"))
 
 
 def oidc_secret():
@@ -3049,7 +3245,7 @@ def cmd_sso_oidc_state(a):
             return
         else:
             oidc_state(st)["enabled"] = False
-        oidc_apply(st)
+        authelia_apply(st)
         save(st)
     log(T("EVENT:security OIDC {0}", "on" if on else "off"))
     if on:
@@ -3099,7 +3295,7 @@ def cmd_oidc_client_add(a):
             c["hash"] = hash_password(secret)
             c["auth_method"] = a.auth_method or OIDC_AUTH_METHODS[0]
         oidc_state(st)["clients"][a.id] = c
-        oidc_apply(st)
+        authelia_apply(st)
         save(st)
     log(T("EVENT:security Додано клієнта OIDC {0}", a.id))
     print_client_setup(st, a.id, secret)
@@ -3154,7 +3350,7 @@ def cmd_oidc_client_set(a):
             msgs.append(T("новий секрет"))
         if not msgs:
             die(T("Нічого не змінено. Див. wgctl sso oidc client set -h"))
-        oidc_apply(st)
+        authelia_apply(st)
         save(st)
     log(T("EVENT:security Змінено клієнта OIDC {0}: {1}", a.id, "; ".join(msgs)))
     print(f"{a.id}: " + "; ".join(msgs))
@@ -3167,7 +3363,7 @@ def cmd_oidc_client_rm(a):
         st = load()
         get_oidc_client(st, a.id)
         del oidc_state(st)["clients"][a.id]
-        oidc_apply(st)
+        authelia_apply(st)
         save(st)
     log(T("EVENT:security Видалено клієнта OIDC {0}", a.id))
     print(T("Клієнта OIDC {0} видалено", a.id))
@@ -6135,11 +6331,11 @@ def cmd_access_apply(a):
         if changed and not a.dry_run:
             apps = oidc_policies(st) != oidc_policies(old)
             if apps:
-                oidc_apply(st)                # refused by Authelia: rolled back there, nothing else is touched yet
+                authelia_apply(st)                # refused by Authelia: rolled back there, nothing else is touched yet
             try:
                 apply(st, wg=False)
             except SystemExit:
-                for back in (lambda: apply(old, wg=False), lambda: apps and oidc_apply(old)):
+                for back in (lambda: apply(old, wg=False), lambda: apps and authelia_apply(old)):
                     try:
                         back()                # put the previous configs back; the state was not touched
                     except SystemExit:
@@ -6175,7 +6371,7 @@ def panel_allowed(a):
         return True
     if a.cmd == "sso":                       # users and the home page; the portal address stays SSH-only
         return getattr(a, "backend", None) is None and (
-            a.sso_cmd in (None, "portal", "oidc") or getattr(a, "ucmd", None) in PANEL_SSO_USER)
+            a.sso_cmd in (None, "portal", "oidc", "look") or getattr(a, "ucmd", None) in PANEL_SSO_USER)
     sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "notify": "ncmd", "backup": "bcmd", "access": "acmd"}.get(a.cmd)
     return bool(sub) and getattr(a, sub, None) in PANEL_SUBCMDS.get(a.cmd, ())
 
@@ -6290,6 +6486,11 @@ def main():
     p.add_argument("--json", action="store_true")
     p.set_defaults(f=cmd_sso)
     ssp = p.add_subparsers(dest="sso_cmd")
+    q = ssp.add_parser("look", help=T("вигляд сторінки входу Authelia: тема й логотип"))
+    q.add_argument("--theme", choices=SSO_THEMES)
+    q.add_argument("--logo", choices=("hub", "none", "-"), help=T("hub — логотип хаба, none — без логотипа, - — PNG у base64 зі stdin"))
+    q.add_argument("--reset", action="store_true", help=T("як у configuration.yml"))
+    q.set_defaults(uf=cmd_sso_look)
     q = ssp.add_parser("portal", help=T("головна сторінка домену з особистим списком сайтів (публічна, після входу)"))
     q.add_argument("state", choices=("on", "off"))
     q.set_defaults(uf=cmd_sso_portal)
@@ -6304,7 +6505,7 @@ def main():
     q.add_argument("name")
     q.add_argument("--display", help=T("ім'я для показу"))
     q.add_argument("--email")
-    q.add_argument("--role", choices=SSO_ROLES, help=T("admin (вхід з TOTP), user, viewer (лише перегляд); типово user"))
+    q.add_argument("--role", choices=SSO_ROLES, help=T("admin, user, viewer (лише перегляд); типово user"))
     q.add_argument("--groups", help=T("додаткові групи через кому"))
     q.add_argument("--password-stdin", action="store_true")
     q.set_defaults(uf=cmd_sso_user_add)
@@ -6312,6 +6513,7 @@ def main():
     q.add_argument("name")
     q.add_argument("--display")
     q.add_argument("--email")
+    q.add_argument("--2fa", dest="mfa", metavar="on/off", help=T("чи питати другий фактор (TOTP або ключ доступу) при вході"))
     q.add_argument("--role", choices=SSO_ROLES)
     q.add_argument("--groups", help=T("додаткові групи через кому або none"))
     q.add_argument("--disabled", help="on/off")

@@ -362,6 +362,12 @@ addEventListener('beforeunload',function(ev){if(!pend.hidden&&!ap.disabled){ev.p
 d.addEventListener('change',function(ev){var f=ev.target.closest('form[data-auto]');if(f)f.requestSubmit();});
 d.addEventListener('wg:live',function(){auto();draw();});
 draw();})();
+/* 1.16: the logo of the sign-in page: shrunk here to a PNG of at most 256 px, so the form stays small */
+document.addEventListener('change',function(ev){var f=ev.target.closest('form.look');if(!f)return;var own=f.querySelector('[data-own]'),out=f.querySelector('[name=logo_png]');
+if(ev.target.name==='logo')own.hidden=ev.target.value!=='own';if(ev.target.type!=='file'||!ev.target.files[0])return;out.value='';
+createImageBitmap(ev.target.files[0]).then(function(b){[256,160,96].some(function(max){var k=Math.min(1,max/Math.max(b.width,b.height)),c=document.createElement('canvas');
+c.width=Math.max(16,Math.round(b.width*k));c.height=Math.max(16,Math.round(b.height*k));c.getContext('2d').drawImage(b,0,0,c.width,c.height);
+out.value=c.toDataURL('image/png').split(',')[1];return out.value.length<42000})}).catch(function(){ev.target.value=''})});
 /* 1.14: charts. The server sends the numbers (data-chart); drawing, crosshair, zoom and hiding a series happen here.
    Without JS the page shows the server's SVG instead. */
 (function(){var d=document,NS='http://www.w3.org/2000/svg',L=WG.L;

@@ -41,7 +41,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.15.0"
+VERSION = "1.16.0"
 
 
 def _load_config():
@@ -738,7 +738,7 @@ def opt(name, value):
     return f"--{name}={str(value)[:4000]}"
 
 
-SSO_ROLES = (("admin", T("Адмін (пароль + TOTP)")), ("user", T("Користувач (пароль)")), ("viewer", T("Лише перегляд (пароль)")))
+SSO_ROLES = (("admin", T("Адмін")), ("user", T("Користувач")), ("viewer", T("Лише перегляд")))
 SSO_ROLE_SHORT = {"admin": T("адмін"), "user": T("користувач"), "viewer": T("перегляд")}
 
 
@@ -747,6 +747,7 @@ def role_options(cur):
 
 
 SSO_ROLE_NAMES = ("admin", "user", "viewer")
+SSO_THEMES = (("auto", T("як у пристрої")), ("light", T("світла")), ("dark", T("темна")), ("grey", T("сіра")), ("oled", T("чорна")))
 
 
 def vals(f, k):
@@ -3561,7 +3562,7 @@ class H(http.server.BaseHTTPRequestHandler):
             cards = "".join(
                 f'<a class="k" href="/users/{e(u["name"])}"><div class="nm">{e(u["display"])}</div>'
                 f'<div class="lf"><span>{e(u["name"])}</span><span>{e(", ".join(u["groups"]) or "-")}</span></div>'
-                f'<div class="pills"><span class="pill{" warn" if u["role"] == "admin" else ""}">{e(SSO_ROLE_SHORT[u["role"]])}</span>' +
+                f'<div class="pills"><span class="pill{" warn" if u["role"] == "admin" else ""}">{e(SSO_ROLE_SHORT[u["role"]])}</span>' + ('<span class="pill">2FA</span>' if u["mfa"] else "") +
                 (T("<span class=\"pill bad\">вимкнено</span>") if u["disabled"] else "") +
                 T("<span class=\"pill\">сайтів: {0}</span><span class=\"pill\">ключів: {1}</span>", len(u["sites"]), len(u["keys"])) +
                 '</div></a>' for u in users)
@@ -3589,9 +3590,13 @@ class H(http.server.BaseHTTPRequestHandler):
             elif a in ("disable", "enable"):
                 self.act(s, ["sso", "user", "set", name, "--disabled", "on" if a == "disable" else "off"],
                          T("Користувача вимкнено") if a == "disable" else T("Користувача увімкнено"))
-            elif a in ("reset2fa", "delete"):
+            elif a == "mfa_on":
+                self.act(s, ["sso", "user", "set", name, opt("2fa", "on")], T("Другий фактор тепер потрібен"))
+            elif a in ("mfa_off", "reset2fa", "delete"):
                 if not self.need_code(s, f):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
+                elif a == "mfa_off":
+                    self.act(s, ["sso", "user", "set", name, opt("2fa", "off")], T("Другий фактор більше не потрібен: досить пароля"))
                 elif a == "reset2fa":
                     self.act(s, ["sso", "user", "reset-2fa", name], "")
                 elif self.act(s, ["sso", "user", "rm", name], T("Користувача видалено")):
@@ -3607,12 +3612,21 @@ class H(http.server.BaseHTTPRequestHandler):
                     elif k not in want and k in u["keys"]:
                         self.act(s, ["set", k, opt("owner-rm", name)], T("Ключ {0} відв'язано", k))
             raise Redirect(f"/users/{name}")
-        prefetch(("list",), ("site", "list"))
+        prefetch(("list",), ("site", "list"), ("sso",))
         clients = [c for c in wgj("list") if c["status"] != "revoked"]
         sites = wgj("site", "list")
         cs = self.csrf(s)
+        first = "" if wgj("sso")["choice_2fa"] else T("<p class=\"note\">Зараз другий фактор питається в усіх адмінів. Перша зміна тут переведе Authelia на вибір по користувачах: адміни лишаться з другим фактором, Authelia перезапуститься, і всі увійдуть заново.</p>")
+        if u["mfa"]:
+            mfa = T("<p>Потрібен: після пароля користувач вводить код із застосунку або торкається ключа доступу.</p>") + first + \
+                f'<form method="post" class="row">{cs}{self.code_field("mc")}<button class="btn" data-tone="bad" data-variant="outline" name="act" value="mfa_off">{T("Не вимагати 2FA")}</button></form>'
+        else:
+            mfa = T("<p>Не потрібен: досить пароля. Якщо ввімкнути, при наступному вході користувач додасть TOTP або ключ доступу. Одноразовий код для цього Authelia надсилає поштою або пише у свій файл сповіщень на сервері.</p>") + first + \
+                f'<form method="post" class="row">{cs}<button class="btn" data-tone="add" name="act" value="mfa_on">{T("Вимагати 2FA")}</button></form>'
+        mfa = f'<section data-m="edit"><h2>{T("Другий фактор (2FA)")}</h2><div class="panel">{mfa}</div></section>'
         lead = T("Логін {0}. Роль: {1}. Групи: {2}.", u["name"], SSO_ROLE_SHORT[u["role"]], ", ".join(u["groups"]) or "-") + (T(" Вимкнений: увійти не може.") if u["disabled"] else "")
-        facts = [(len(u["sites"]), T("сайтів на головній")), (len(u["keys"]), T("ключів")), (T("ні") if u["disabled"] else T("так"), T("може входити"))]
+        facts = [(len(u["sites"]), T("сайтів на головній")), (len(u["keys"]), T("ключів")), (T("ні") if u["disabled"] else T("так"), T("може входити")),
+                 (T("потрібен") if u["mfa"] else T("не потрібен"), T("другий фактор"))]
         hero = self.hero(u["display"], lead, "", facts, chip=T("Вимкнений") if u["disabled"] else T("Активний"),
                          crumb=f'<a href="/users">{T("Користувачі SSO")}</a>')
         ktogs = "".join(f'<label class="tog"><input type="checkbox" name="key" value="{e(c["name"])}"{" checked" if c["name"] in u["keys"] else ""}>'
@@ -3635,8 +3649,8 @@ class H(http.server.BaseHTTPRequestHandler):
                              f'<a class="btn" data-variant="outline" data-size="sm" href="{e(href)}">{icon("lock-access")}{T("Доступи цього користувача")}</a>')
         dis = (f'<button class="btn" data-tone="add" data-variant="outline" name="act" value="enable">{T("Увімкнути")}</button>' if u["disabled"] else
                f'<button class="btn" data-tone="bad" data-variant="outline" name="act" value="disable">{T("Вимкнути вхід")}</button>')
-        body = T("<section data-m=\"edit\"><h2>Профіль</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"ud\">Ім'я для показу</label><input type=\"text\" id=\"ud\" name=\"display\" maxlength=\"80\" value=\"{1}\"></div>\n<div><label class=\"f\" for=\"ue\">Email</label><input type=\"email\" id=\"ue\" name=\"email\" maxlength=\"120\" value=\"{2}\"></div>\n<div><label class=\"f\" for=\"ur\">Роль</label><select id=\"ur\" name=\"role\">{11}</select></div>\n<div><label class=\"f\" for=\"ug\">Додаткові групи (через кому)</label><input type=\"text\" id=\"ug\" name=\"groups\" maxlength=\"200\" value=\"{3}\"></div></div>\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form></div></section>\n<section data-m=\"edit\"><h2>Пароль</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"password\"><label class=\"f\" for=\"up\">Новий пароль (порожньо — згенерувати)</label><input type=\"password\" id=\"up\" name=\"password\" minlength=\"10\" maxlength=\"256\" autocomplete=\"new-password\">\n<div class=\"row\"><button class=\"btn\" data-tone=\"warn\">Змінити пароль</button></div></form></div></section>\n{4}\n<section data-m=\"edit\"><h2>Ключі WireGuard <small>належать цьому користувачу</small></h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"keys\"><input type=\"hidden\" name=\"cand\" value=\"{6}\"><div class=\"togs\">{7}</div>\n<p class=\"small muted\">VPN-сайти цих ключів з'являються на головній сторінці користувача.</p><div class=\"row\"><button class=\"btn\">Зберегти</button></div></form></div></section>\n<section data-m=\"edit\"><h2>Безпека</h2><div class=\"panel\"><form method=\"post\" class=\"row\">{0}{8}</form><p class=\"small muted\">Скинути другий фактор: TOTP і ключі доступу буде видалено, при наступному вході користувач додасть їх знову. Потрібен код із застосунку.</p><form method=\"post\" class=\"row\">{0}{9}<button class=\"btn\" data-tone=\"warn\" data-variant=\"outline\" name=\"act\" value=\"reset2fa\">Скинути другий фактор</button><button class=\"btn\" data-tone=\"bad\" data-variant=\"destructive\" name=\"act\" value=\"delete\" data-confirm=\"{10}\">Видалити користувача</button></form></div></section>",
-                 cs, e(u["display"]), e(u["email"]), e(", ".join(u["groups"])), sso_card, "", ",".join(c["name"] for c in clients),
+        body = T("<section data-m=\"edit\"><h2>Профіль</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"ud\">Ім'я для показу</label><input type=\"text\" id=\"ud\" name=\"display\" maxlength=\"80\" value=\"{1}\"></div>\n<div><label class=\"f\" for=\"ue\">Email</label><input type=\"email\" id=\"ue\" name=\"email\" maxlength=\"120\" value=\"{2}\"></div>\n<div><label class=\"f\" for=\"ur\">Роль</label><select id=\"ur\" name=\"role\">{11}</select></div>\n<div><label class=\"f\" for=\"ug\">Додаткові групи (через кому)</label><input type=\"text\" id=\"ug\" name=\"groups\" maxlength=\"200\" value=\"{3}\"></div></div>\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form></div></section>\n<section data-m=\"edit\"><h2>Пароль</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"password\"><label class=\"f\" for=\"up\">Новий пароль (порожньо — згенерувати)</label><input type=\"password\" id=\"up\" name=\"password\" minlength=\"10\" maxlength=\"256\" autocomplete=\"new-password\">\n<div class=\"row\"><button class=\"btn\" data-tone=\"warn\">Змінити пароль</button></div></form></div></section>\n{5}\n{4}\n<section data-m=\"edit\"><h2>Ключі WireGuard <small>належать цьому користувачу</small></h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"keys\"><input type=\"hidden\" name=\"cand\" value=\"{6}\"><div class=\"togs\">{7}</div>\n<p class=\"small muted\">VPN-сайти цих ключів з'являються на головній сторінці користувача.</p><div class=\"row\"><button class=\"btn\">Зберегти</button></div></form></div></section>\n<section data-m=\"edit\"><h2>Безпека</h2><div class=\"panel\"><form method=\"post\" class=\"row\">{0}{8}</form><p class=\"small muted\">Скинути другий фактор: TOTP і ключі доступу буде видалено, при наступному вході користувач додасть їх знову. Потрібен код із застосунку.</p><form method=\"post\" class=\"row\">{0}{9}<button class=\"btn\" data-tone=\"warn\" data-variant=\"outline\" name=\"act\" value=\"reset2fa\">Скинути другий фактор</button><button class=\"btn\" data-tone=\"bad\" data-variant=\"destructive\" name=\"act\" value=\"delete\" data-confirm=\"{10}\">Видалити користувача</button></form></div></section>",
+                 cs, e(u["display"]), e(u["email"]), e(", ".join(u["groups"])), sso_card, mfa, ",".join(c["name"] for c in clients),
                  ktogs or T("<p class=\"muted\">Ключів ще немає.</p>"), dis, self.code_field("uc"),
                  e(T("Видалити користувача {0}?", name)), role_options(u["role"]))
         return self.layout(s, u["display"], hero, body, "users")
@@ -3686,7 +3700,19 @@ class H(http.server.BaseHTTPRequestHandler):
     def page_apps(self, s, method, f):
         if method == "POST":
             a = f.get("act")
-            if a == "oidc_on":
+            if a == "look":
+                theme = f.get("theme") if f.get("theme") in dict(SSO_THEMES) else "auto"
+                logo, raw = f.get("logo"), str(f.get("logo_png", ""))
+                args = ["sso", "look", opt("theme", theme)]
+                if logo in ("hub", "none"):
+                    args.append(opt("logo", logo))
+                elif logo == "own" and raw:
+                    args.append(opt("logo", "-"))
+                rc, _, err = wg_in(args, raw) if args[-1] == "--logo=-" else wg(*args)
+                self.flash(s, "ok" if rc == 0 else "bad", T("Вигляд сторінки входу змінено") if rc == 0 else err or T("Помилка"))
+            elif a == "look_reset":
+                self.act(s, ["sso", "look", "--reset"], T("Вигляд сторінки входу як у налаштуваннях Authelia"))
+            elif a == "oidc_on":
                 if not self.need_code(s, f):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
                 else:
@@ -3713,6 +3739,25 @@ class H(http.server.BaseHTTPRequestHandler):
             raise Redirect("/settings#sso")
         raise Redirect("/settings#sso")
 
+    def look_part(self, s):
+        """The sign-in page of Authelia: the theme and the logo are all it lets change."""
+        sso = wgj("sso")
+        look, cs = sso["look"], self.csrf(s)
+        pick = lambda opts, cur: "".join(f'<option value="{v}"{" selected" if v == cur else ""}>{e(x)}</option>' for v, x in opts)
+        logos = [("none", T("без логотипа")), ("hub", T("логотип хаба")), ("own", T("свій файл PNG"))]
+        cur = look["logo"] or ("none" if look["theme"] else "hub")
+        reset = f'<button class="btn" data-variant="outline" name="act" value="look_reset">{T("Як у Authelia")}</button>' if look["theme"] else ""
+        state = T("Тема: {0}. Логотип: {1}.", dict(SSO_THEMES).get(look["theme"], look["theme"]), dict(logos)[cur]) if look["theme"] else T("Стандартний вигляд Authelia.")
+        go = (f'<a class="btn" data-variant="outline" data-size="sm" href="https://{e(sso["portal_site"])}.{e(sso["portal_host"])}/logout?rd=https%3A%2F%2F{e(sso["portal_host"])}%2F" target="_blank" rel="noopener">'
+              f'{T("Вийти з SSO й подивитися")}</a>') if sso["portal_site"] else ""
+        return (f'<section data-m="edit"><h2>{T("Сторінка входу")}</h2><div class="panel"><p class="small muted">{state}</p><form method="post" action="/apps" class="look">{cs}'
+                f'<div class="g2"><div><label class="f" for="lt">{T("Тема")}</label><select id="lt" name="theme">{pick(SSO_THEMES, look["theme"] or "auto")}</select></div>'
+                f'<div><label class="f" for="ll">{T("Логотип")}</label><select id="ll" name="logo">{pick(logos, cur)}</select></div></div>'
+                f'<div class="only-js" data-own{"" if cur == "own" else " hidden"}><label class="f" for="lf">{T("Файл PNG")}</label><input class="input" type="file" id="lf" accept="image/png,image/jpeg,image/webp">'
+                f'<input type="hidden" name="logo_png"><p class="hint">{T("Велике зображення панель зменшить сама. Без нового файлу лишається теперішній логотип.")}</p></div>'
+                + T("<p class=\"small muted\">Кольори, розташування й тексти сторінки входу Authelia змінювати не дає. Зміна перезапускає Authelia: усі користувачі SSO увійдуть заново.</p>")
+                + f'<div class="row"><button class="btn" name="act" value="look">{T("Зберегти")}</button>{reset}{go}</div></form></div></section>')
+
     def apps_parts(self, s):
         """OIDC applications: a part of Settings → SSO. Every form posts to /apps."""
         prefetch(("sso",), ("sso", "oidc"))
@@ -3738,7 +3783,7 @@ class H(http.server.BaseHTTPRequestHandler):
             parts.append(f'<section><div class="keys">{cards or T("<p class=muted>Застосунків ще немає.</p>")}</div></section>')
             parts.append(T("<section><h2>Дані для налаштування застосунку</h2><div class=\"panel\">{0}<p class=\"small muted\">Scopes: openid profile email groups. PKCE (S256) обов'язковий. Застосунок отримує логін (preferred_username), ім'я, email і групи, серед них роль: admin, user або viewer.</p></div></section>", self.endpoints_block(o["endpoints"])))
             parts.append(f'<p class="only-js"><a class="btn" data-tone="add" href="#add">{icon("plus")}{T("Додати застосунок")}</a></p>')
-            parts.append(T("<section data-m=\"add\" id=\"add\"><h2>Додати застосунок</h2><div class=\"panel\"><form method=\"post\" action=\"/apps\">{0}<input type=\"hidden\" name=\"act\" value=\"add\">\n<div class=\"g2\"><div><label class=\"f\" for=\"ai\">ID (client_id)</label><input type=\"text\" id=\"ai\" name=\"id\" required maxlength=\"32\" pattern=\"[a-z0-9][a-z0-9_\\-]*\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\"></div>\n<div><label class=\"f\" for=\"an\">Назва</label><input type=\"text\" id=\"an\" name=\"name\" maxlength=\"80\"></div>\n<div><label class=\"f\" for=\"ak\">Тип</label><select id=\"ak\" name=\"kind\"><option value=\"cloudflare\">Cloudflare Access (Zero Trust)</option><option value=\"secret\">Застосунок із сервером (секрет)</option><option value=\"public\">Застосунок без сервера: SPA, мобільний (без секрету)</option></select></div>\n<div><label class=\"f\" for=\"at\">Команда Cloudflare Zero Trust (для Cloudflare Access)</label><input type=\"text\" id=\"at\" name=\"team\" maxlength=\"63\" placeholder=\"myteam\" autocapitalize=\"none\" spellcheck=\"false\"></div></div>\n<label class=\"f\" for=\"ar\">Адреси повернення (redirect URI), кожна з нового рядка; для Cloudflare не потрібні</label><textarea id=\"ar\" name=\"redirects\" rows=\"3\" maxlength=\"2000\" placeholder=\"https://app.example.com/oauth/callback\"></textarea>\n{3}<label class=\"f\">Власний список</label><div class=\"togs\">{1}</div><p class=\"small muted\">Нічого не позначено: усі користувачі SSO. Адміни завжди входять із другим фактором, решта паролем.</p>\n<p class=\"small muted\">Секрет застосунку покажеться один раз.</p>{2}\n<div class=\"row\"><button class=\"btn\" data-tone=\"add\">Додати</button></div></form></div></section>", cs, self.app_allow_togs(set(), sso), note, self.app_site_field(None, sso)))
+            parts.append(T("<section data-m=\"add\" id=\"add\"><h2>Додати застосунок</h2><div class=\"panel\"><form method=\"post\" action=\"/apps\">{0}<input type=\"hidden\" name=\"act\" value=\"add\">\n<div class=\"g2\"><div><label class=\"f\" for=\"ai\">ID (client_id)</label><input type=\"text\" id=\"ai\" name=\"id\" required maxlength=\"32\" pattern=\"[a-z0-9][a-z0-9_\\-]*\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\"></div>\n<div><label class=\"f\" for=\"an\">Назва</label><input type=\"text\" id=\"an\" name=\"name\" maxlength=\"80\"></div>\n<div><label class=\"f\" for=\"ak\">Тип</label><select id=\"ak\" name=\"kind\"><option value=\"cloudflare\">Cloudflare Access (Zero Trust)</option><option value=\"secret\">Застосунок із сервером (секрет)</option><option value=\"public\">Застосунок без сервера: SPA, мобільний (без секрету)</option></select></div>\n<div><label class=\"f\" for=\"at\">Команда Cloudflare Zero Trust (для Cloudflare Access)</label><input type=\"text\" id=\"at\" name=\"team\" maxlength=\"63\" placeholder=\"myteam\" autocapitalize=\"none\" spellcheck=\"false\"></div></div>\n<label class=\"f\" for=\"ar\">Адреси повернення (redirect URI), кожна з нового рядка; для Cloudflare не потрібні</label><textarea id=\"ar\" name=\"redirects\" rows=\"3\" maxlength=\"2000\" placeholder=\"https://app.example.com/oauth/callback\"></textarea>\n{3}<label class=\"f\">Власний список</label><div class=\"togs\">{1}</div><p class=\"small muted\">Нічого не позначено: усі користувачі SSO. Другий фактор питається в тих, кому його ввімкнено в картці користувача.</p>\n<p class=\"small muted\">Секрет застосунку покажеться один раз.</p>{2}\n<div class=\"row\"><button class=\"btn\" data-tone=\"add\">Додати</button></div></form></div></section>", cs, self.app_allow_togs(set(), sso), note, self.app_site_field(None, sso)))
             parts.append(T("<section data-m=\"edit\"><h2>Вимкнути OIDC</h2><div class=\"panel\"><p class=\"small muted\">Застосунки більше не зможуть входити через Authelia. Налаштування застосунків збережуться.</p><form method=\"post\" action=\"/apps\" class=\"row\">{0}<button class=\"btn\" data-tone=\"bad\" data-variant=\"destructive\" name=\"act\" value=\"oidc_off\" data-confirm=\"{1}\">Вимкнути OIDC</button></form></div></section>", cs, e(T("Вимкнути OIDC для всіх застосунків?"))))
         return parts
 
@@ -3791,7 +3836,7 @@ class H(http.server.BaseHTTPRequestHandler):
         own = (T("<p class=\"small muted\">Щоб задати власний список, виберіть його й збережіть: спершу застосунок лишить тих, хто має доступ зараз.</p>") if c["site"] else
                f'<label class="f">{T("Власний список")}</label><div class="togs">{self.app_allow_togs(set(c["allow"]), sso)}</div>'
                + T("<p class=\"small muted\">Нічого не позначено: усі користувачі SSO.</p>"))
-        body = howto + T("<section data-m=\"edit\"><h2>Налаштування</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<label class=\"f\" for=\"an\">Назва</label><input type=\"text\" id=\"an\" name=\"name\" maxlength=\"80\" value=\"{1}\">\n{2}{3}\n{8}{4}<p class=\"small muted\">Адміни завжди входять із другим фактором, решта паролем. Зміни перезапускають Authelia: усі увійдуть заново.</p>\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form></div></section>\n<section data-m=\"edit\"><h2>Безпека</h2><div class=\"panel\"><p class=\"small muted\">Новий секрет одразу замінює старий: застосунок перестане входити, доки ви не впишете новий. Потрібен код із застосунку.</p><form method=\"post\" class=\"row\">{0}{5}{6}<button class=\"btn\" data-tone=\"bad\" data-variant=\"destructive\" name=\"act\" value=\"delete\" data-confirm=\"{7}\">Видалити застосунок</button></form></div></section>",
+        body = howto + T("<section data-m=\"edit\"><h2>Налаштування</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<label class=\"f\" for=\"an\">Назва</label><input type=\"text\" id=\"an\" name=\"name\" maxlength=\"80\" value=\"{1}\">\n{2}{3}\n{8}{4}<p class=\"small muted\">Другий фактор питається в тих, кому його ввімкнено в картці користувача. Зміни перезапускають Authelia: усі увійдуть заново.</p>\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form></div></section>\n<section data-m=\"edit\"><h2>Безпека</h2><div class=\"panel\"><p class=\"small muted\">Новий секрет одразу замінює старий: застосунок перестане входити, доки ви не впишете новий. Потрібен код із застосунку.</p><form method=\"post\" class=\"row\">{0}{5}{6}<button class=\"btn\" data-tone=\"bad\" data-variant=\"destructive\" name=\"act\" value=\"delete\" data-confirm=\"{7}\">Видалити застосунок</button></form></div></section>",
                          cs, e(c["name"]), where, am, own, self.code_field("ac"), sec,
                          e(T("Видалити застосунок {0}? Він більше не зможе пускати користувачів.", c["id"])), self.app_site_field(c, sso))
         return self.layout(s, c["name"], hero, body, "settings")
@@ -4142,7 +4187,7 @@ class H(http.server.BaseHTTPRequestHandler):
         elif k == "sso":
             prefetch(("sso",), ("sso", "oidc"))
             try:
-                apps = "\n".join(self.apps_parts(s))
+                apps = self.look_part(s) + "\n".join(self.apps_parts(s))
             except (RuntimeError, ValueError, KeyError):
                 apps = ""
             b = self.portal_block(s) + apps

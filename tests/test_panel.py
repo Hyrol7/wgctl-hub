@@ -516,3 +516,22 @@ def test_charts_carry_their_data(panel):
     d = json.loads(raw)
     assert d["kind"] == "bars" and d["fmt"] == "bytes" and [x["k"] for x in d["series"]] == ["tx:phone", "rx:phone"]
     assert "<svg" in t.split("data-chart=", 1)[1][:len(raw) * 6 + 400], "the server's SVG is there for browsers without JS"
+
+
+def test_second_factor_and_sign_in_look(panel):
+    hub, c = panel.hub, panel.c if hasattr(panel, "c") else Client(panel)
+    c.login()
+    hub.run("sso", "user", "add", "anna")
+    d = hub.root / "etc/authelia"
+    (d / "configuration.yml").write_text("access_control:\n  rules:\n    - domain: '*.example.org'\n      subject: 'group:admin'\n"
+                                         "      policy: two_factor\n    - domain: '*.example.org'\n      policy: one_factor\n")
+    t = c.req("GET", "/users/anna")[2]
+    assert 'value="mfa_on"' in t and "every admin is asked" in t
+    c.req("POST", "/users/anna", {"csrf": c.csrf(t), "act": "mfa_on"})
+    assert hub.state()["sso"]["users"]["anna"]["mfa"] is True
+    t = c.req("GET", "/users/anna")[2]
+    assert 'value="mfa_off"' in t and "every admin is asked" not in t
+    c.req("POST", "/users/anna", {"csrf": c.csrf(t), "act": "mfa_off", "code": "000000"})
+    assert hub.state()["sso"]["users"]["anna"]["mfa"] is True, "turning it off needs a code"
+    c.req("POST", "/apps", {"csrf": c.csrf(t), "act": "look", "theme": "dark", "logo": "hub"})
+    assert hub.state()["sso"]["look"] == {"theme": "dark", "logo": "hub"}
