@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -3185,6 +3185,7 @@ def location_view(name, l, peers):
              "warn" if age > LOCATION_WARN_SEC else "ok")
     return {"name": name, "note": l.get("note", ""), "title": l.get("title") or name, "state": state,
             "handshake": hs, "endpoint": (p or {}).get("endpoint", ""), "ip": l.get("ip"),
+            "rx": (p or {}).get("rx", 0), "tx": (p or {}).get("tx", 0),
             "sites": l.get("sites", []), "except": l.get("except", []), "networks": l.get("networks", []), "managed": bool(l.get("managed")),
             "panel": bool(l.get("panel")), "has_conf": os.path.exists(f"{CONF_DIR}/location-{name}.conf")}
 

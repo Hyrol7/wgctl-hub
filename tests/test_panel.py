@@ -1,4 +1,5 @@
 """vpnadmin web panel: authentication, CSRF, sensitive actions, page rendering."""
+import html
 import json
 import re
 import socket
@@ -179,7 +180,7 @@ def test_language_switch_keeps_session(panel):
     end = time.time() + 15
     while time.time() < end:
         try:
-            st, _, t, _ = c.req("GET", "/settings")
+            st, _, t, _ = c.req("GET", "/settings?full=1")
             if st == 200 and "Налаштування" in t:
                 break
         except OSError:
@@ -362,13 +363,13 @@ def test_apps_oidc(panel):
     c, tok = logged_in(panel)
     panel.hub.run("site", "add", "auth", "http://127.0.0.1:9091")
     c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "role": "admin", "password": "correct horse battery"})
-    st, _, t, _ = c.req("GET", "/settings")
+    st, _, t, _ = c.req("GET", "/settings?full=1")
     assert st == 200 and 'value="oidc_on"' in t and 'action="/apps"' in t
     c.req("POST", "/apps", {"csrf": tok, "act": "oidc_on", "code": "000000"})
     assert not panel.hub.state()["sso"].get("oidc", {}).get("enabled")
     c.req("POST", "/apps", {"csrf": tok, "act": "oidc_on", "code": panel.code()})
     assert panel.hub.state()["sso"]["oidc"]["enabled"]
-    st, _, t, _ = c.req("GET", "/settings")
+    st, _, t, _ = c.req("GET", "/settings?full=1")
     assert "https://auth.example.org/jwks.json" in t and 'name="kind"' in t
     c.req("POST", "/apps", {"csrf": tok, "act": "add", "id": "cf", "kind": "cloudflare", "team": "myteam"})
     st, _, t, _ = c.req("GET", "/apps/cf")
@@ -387,7 +388,7 @@ def test_apps_oidc(panel):
     assert panel.hub.state()["sso"]["oidc"]["clients"]["grafana"]["hash"] == old
     c.req("POST", "/apps/grafana", {"csrf": tok, "act": "secret", "code": panel.code()})
     assert panel.hub.state()["sso"]["oidc"]["clients"]["grafana"]["hash"] != old
-    st, _, t, _ = c.req("GET", "/settings")
+    st, _, t, _ = c.req("GET", "/settings?full=1")
     assert "Grafana" in t and "Cloudflare Access" in t
     c.req("POST", "/apps/grafana", {"csrf": tok, "act": "delete", "code": panel.code()})
     assert "grafana" not in panel.hub.state()["sso"]["oidc"]["clients"]
@@ -436,7 +437,7 @@ def test_navigation_and_new_pages(panel):
     assert st == 200 and 'id="add-tcp"' in t and 'action="/t/new"' in t
     st, _, t, _ = c.req("GET", "/access")
     assert st == 200 and 'role="tablist"' in t and 'href="/access?tab=check"' in t
-    st, _, t, _ = c.req("GET", "/settings")
+    st, _, t, _ = c.req("GET", "/settings?full=1")
     for anchor in ("panel", "vps", "sso", "notify", "keys", "lang"):
         assert f'id="{anchor}"' in t, anchor
     assert "<h2>Backups</h2>" in t, "server actions moved to settings"
@@ -463,3 +464,55 @@ def test_static_assets(panel):
     csp = r.getheader("Content-Security-Policy")
     assert "default-src 'self'" in csp and "unsafe-inline" not in csp
     assert "<script>" not in t and " style=" not in t
+
+
+def test_settings_open_as_a_shell(panel):
+    """The page comes at once with the first section; the others are read one by one, or all together without JS."""
+    c, _ = logged_in(panel)
+    st, _, t, _ = c.req("GET", "/settings")
+    assert st == 200 and t.count(" data-lazy>") == 5 and 'value="passwd"' in t and "<h2>Backups</h2>" not in t
+    assert '<noscript><meta http-equiv="refresh" content="0;url=/settings?full=1"></noscript>' in t
+    st, _, t, _ = c.req("GET", "/settings?part=vps")
+    assert st == 200 and 'id="vps"' in t and "<h2>Backups</h2>" in t and 'id="notify"' not in t
+    st, _, t, _ = c.req("GET", "/settings?part=nope")
+    assert st == 200 and t.count(" data-lazy>") == 5
+
+
+def test_background_read_keeps_messages(panel):
+    c, tok = logged_in(panel)
+    c.req("POST", "/s/nas", {"csrf": tok, "act": "save", "backend": "http://192.168.1.10:5000", "note": "x", "log": "full", "home": "1"})
+    st, _, t, _ = c.req("GET", "/s/nas", headers={"X-Background": "1", "X-Refresh": "active"})
+    assert st == 200 and 'class="tst' not in t
+    st, _, t, _ = c.req("GET", "/s/nas")
+    assert 'class="tst ok"' in t
+
+
+def test_idle_page_does_not_prolong_session(panel):
+    m = panel.mod
+    tok = m["new_session"]("10.77.0.10", "ua", 1)
+    s, h = m["SESSIONS"][tok], m["H"].__new__(m["H"])
+
+    def visit(kind):
+        h.headers = {"Cookie": f"{m['COOKIE']}={tok}", "X-Refresh": kind}
+        return h.session()[1]
+    s["seen"] = before = time.time() - 600
+    assert visit("idle") is s and s["seen"] == before
+    assert visit("active") is s and s["seen"] > before
+    s["seen"] = time.time() - m["IDLE_SEC"] - 5
+    assert visit("idle") is None, "an idle page is signed out in time"
+
+
+def test_locations_table(panel):
+    c, _ = logged_in(panel)
+    st, _, t, _ = c.req("GET", "/locations")
+    row = t.split('<tr data-href="/l/home">', 1)[1].split("</tr>", 1)[0]
+    assert "192.168.1.0/24" in row and 'href="/s/nas"' in row and 'class="mini"' in row and "↓" in row
+
+
+def test_charts_carry_their_data(panel):
+    c, _ = logged_in(panel)
+    st, _, t, _ = c.req("GET", "/c/phone")
+    raw = html.unescape(re.search(r'data-chart="([^"]*)"', t).group(1))
+    d = json.loads(raw)
+    assert d["kind"] == "bars" and d["fmt"] == "bytes" and [x["k"] for x in d["series"]] == ["tx:phone", "rx:phone"]
+    assert "<svg" in t.split("data-chart=", 1)[1][:len(raw) * 6 + 400], "the server's SVG is there for browsers without JS"

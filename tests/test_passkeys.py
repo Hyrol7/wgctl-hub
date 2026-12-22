@@ -189,7 +189,7 @@ def test_passkey_register_login_and_remove(panel):
     assert c.req("POST", "/wa/options", {"csrf": tok, "kind": "reg"})[0] == 403, "adding a key needs a code"
     key = add_key(panel, c, tok)
     wait_log(panel, "sign-in key «MacBook»")
-    st, _, t, _ = c.req("GET", "/settings")
+    st, _, t, _ = c.req("GET", "/settings?full=1")
     assert "MacBook" in t and "data-wa-reg" in t and "data-wa-confirm" in t
     st, _, t, _ = Client(panel).req("GET", "/login")
     assert "data-wa-login" in t
@@ -251,7 +251,7 @@ def test_trusted_device_sign_in(panel):
     st, loc, _, _ = c.req("POST", "/login", {"password": "correct horse battery", "code": panel.code(), "remember": "1"})
     assert st == 303 and c.cookie and c.dev
     wait_log(panel, "password and code")
-    c.req("POST", "/logout", {"csrf": c.csrf(c.req("GET", "/settings")[2])})
+    c.req("POST", "/logout", {"csrf": c.csrf(c.req("GET", "/settings?full=1")[2])})
     assert not c.cookie and c.dev
     st, _, t, _ = c.req("GET", "/login")
     assert 'name="password"' not in t and "trusted" in t
@@ -260,7 +260,7 @@ def test_trusted_device_sign_in(panel):
     st, loc, _, _ = c.req("POST", "/login", {"code": panel.code()})
     assert st == 303 and c.cookie, "a trusted device needs only the code"
     wait_log(panel, "trusted device and code")
-    st, _, t, _ = c.req("GET", "/settings")
+    st, _, t, _ = c.req("GET", "/settings?full=1")
     assert "(this device)" in t
 
     # the same cookie from another WG address is worth nothing
@@ -272,7 +272,7 @@ def test_trusted_device_sign_in(panel):
     assert st == 401 and not other.cookie
 
     # sign out everywhere: all sessions end, the device is forgotten
-    tok = c.csrf(c.req("GET", "/settings")[2])
+    tok = c.csrf(c.req("GET", "/settings?full=1")[2])
     st, loc, *_ = c.req("POST", "/settings", {"csrf": tok, "act": "logout_everywhere"})
     assert loc == "/login"
     assert c.req("GET", "/")[1] == "/login"
@@ -287,7 +287,7 @@ def test_passkey_login_can_remember_device(panel):
     lc, st, r = passkey_login(panel, key, "10.77.0.50", remember=True)
     assert st == 200 and lc.dev
     assert [d["ip"] for d in auth_json(panel)["trusted"]] == ["10.77.0.50"]
-    tok = lc.csrf(lc.req("GET", "/settings")[2])
+    tok = lc.csrf(lc.req("GET", "/settings?full=1")[2])
     did = auth_json(panel)["trusted"][0]["id"]
     lc.req("POST", "/settings", {"csrf": tok, "act": "dev_forget", "id": did})
     assert auth_json(panel)["trusted"] == []
@@ -295,12 +295,12 @@ def test_passkey_login_can_remember_device(panel):
 
 def test_session_length_setting(panel):
     c, tok = logged_in(panel)
-    st, _, t, _ = c.req("GET", "/settings")
+    st, _, t, _ = c.req("GET", "/settings?full=1")
     assert '<option value="240" selected>' in t and '<option value="7" selected>' in t
     c.req("POST", "/settings", {"csrf": tok, "act": "session_len", "idle": "60", "max": "3"})
     conf = panel.hub.read("/etc/wgctl/config.toml")
     assert 'session_idle_min = "60"' in conf and 'session_max_days = "3"' in conf
-    st, _, t, _ = c.req("GET", "/settings")
+    st, _, t, _ = c.req("GET", "/settings?full=1")
     assert '<option value="60" selected>' in t and '<option value="3" selected>' in t
     c.req("POST", "/settings", {"csrf": tok, "act": "session_len", "idle": "1440", "max": "30"})
     assert 'session_idle_min = "60"' in panel.hub.read("/etc/wgctl/config.toml"), "longer sessions need a code"

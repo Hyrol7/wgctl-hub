@@ -91,6 +91,9 @@ def test_agent_runs_wgctl_for_the_panel(hub_en, agent):
     r = agent.call(["show", "pc", "--json"])
     assert r["rc"] == 0 and json.loads(r["stdout"])["name"] == "pc"
     assert "uid" in agent.journal() and "wgctl add pc" in agent.journal()
+    assert agent.call(["list", "--json"])["rc"] == 0
+    assert "wgctl list" not in agent.journal(), "plain reads repeat every few seconds and stay out of the journal"
+    assert "wgctl show pc" in agent.journal()
 
 
 def test_agent_refuses_and_logs(hub_en, agent):

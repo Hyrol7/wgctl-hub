@@ -163,7 +163,9 @@ def test_check_access(panel):
     assert st == 200 and '<div id="p-check">' in t and 'class="verdict ok"' in t and "Key laptop has access" in t
     assert "Role user on wiki (through “everyone who signed in”)" in t
     st, _, t, _ = c.req("GET", "/access?tab=check&u=anna&k=laptop&s=wiki")
-    assert 'class="verdict ok"' in t and "anna is not an owner of laptop" in t, "a warning, not a block"
+    assert 'class="verdict ok"' in t and "is not an owner" not in t, "with SSO the role decides, not the key's owner"
+    st, _, t, _ = c.req("GET", "/access?tab=check&u=anna&k=laptop&s=nas")
+    assert "anna is not an owner of laptop" in t, "a VPN site without SSO: the home page goes by the key's owners"
     st, _, t, _ = c.req("GET", "/access?tab=check&u=bob&k=&s=wiki")
     assert 'class="verdict no"' in t and "the device has no key" in t
     st, _, t, _ = c.req("GET", "/access?tab=check&u=bob&k=phone&s=wiki")
