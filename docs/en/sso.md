@@ -141,7 +141,7 @@ wgctl writes the `identity_providers.oidc` section to its own file `/etc/autheli
 
 **Your own application.** `sudo wgctl sso oidc client add grafana --name Grafana --redirect https://grafana.example.org/login/generic_oauth`. Configure the application with the discovery address `https://auth.example.com/.well-known/openid-configuration`, the client_id and the secret; scopes `openid profile email groups`, PKCE S256 is required. An application without a server (SPA, mobile): `--public`, no secret. The secret is sent with `client_secret_basic`; if the application can only POST it, `--auth-method client_secret_post`.
 
-**Who may sign in.** `--allow "anna,group:ops"` when adding, or `sudo wgctl sso oidc client set ID --allow ...`; without a list, every SSO user. Everyone else is refused by Authelia and never reaches the application. A new secret: `client set ID --new-secret` (the old one stops working at once). The same in the panel: Users → Applications (OIDC); turning on, a new secret and deleting need a code.
+**Who may sign in.** `--site SITE` lets in the same people as that SSO site, and the Access page then gives both with one cell. Or a list of its own: `--allow "anna,group:ops"` when adding, or `sudo wgctl sso oidc client set ID --allow ...`; without a list, every SSO user. Everyone else is refused by Authelia and never reaches the application. A new secret: `client set ID --new-secret` (the old one stops working at once). The same in the panel: Users → Applications (OIDC); turning on, a new secret and deleting need a code.
 
 The application gets `preferred_username` (the login), `name`, `email` and `groups`, including the role, in the ID token. Tie the account in the application to `sub` or `preferred_username`.
 

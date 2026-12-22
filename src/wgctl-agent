@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 
-VERSION = "1.14.0"
+VERSION = "1.15.0"
 
 SOCK = os.environ.get("WGCTL_AGENT_SOCKET", "/run/wgctl/agent.sock")
 WGCTL = shlex.split(os.environ.get("WGCTL_AGENT_WGCTL", "/usr/local/sbin/wgctl"))
@@ -128,9 +128,9 @@ ALLOW = {
     ("sso", "user", "reset-2fa"): Spec(NAME),
     ("sso", "oidc", "on"): Spec(),
     ("sso", "oidc", "off"): Spec(),
-    ("sso", "oidc", "client", "add"): Spec(NAME, {"--name": V, "--allow": V, "--cloudflare": V, "--public": B,
+    ("sso", "oidc", "client", "add"): Spec(NAME, {"--name": V, "--allow": V, "--site": V, "--cloudflare": V, "--public": B,
                                                   "--redirect": M}),
-    ("sso", "oidc", "client", "set"): Spec(NAME, {"--name": V, "--allow": V, "--cloudflare": V, "--redirect": M,
+    ("sso", "oidc", "client", "set"): Spec(NAME, {"--name": V, "--allow": V, "--site": V, "--cloudflare": V, "--redirect": M,
                                                   "--auth-method": V, "--new-secret": B}),
     ("sso", "oidc", "client", "rm"): Spec(NAME),
     # notifications and backups
