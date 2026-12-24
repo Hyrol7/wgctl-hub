@@ -126,7 +126,7 @@ access_control:
 
 **Ключі користувача.** Ключ може мати кількох власників, а користувач кілька ключів: `sudo wgctl set LAPTOP --owners anna,bob`, `--owner-add bob`, `--owner-rm bob` (`--owner anna` замінює всіх, як у 1.x). VPN-сайти цього ключа з'являються на головній сторінці кожного власника.
 
-**Головна сторінка.** `sudo wgctl sso portal on` робить сам домен (`https://example.com`) публічним через Cloudflare. Після входу через SSO кожен бачить свої сайти: публічні, сайти з SSO, на які йому можна, і VPN-сайти його ключів. Щоб Authelia після входу вела сюди, у `configuration.yml` задайте `default_redirection_url: 'https://example.com'` у `session.cookies`. Сторінка входу теж має бути публічною: `sudo wgctl site set auth --public on`. Технічні сайти (API, прийом даних) прибирає з головної `sudo wgctl site set NAME --home off` або галочка в налаштуваннях сайту; сайти через VPN мають на головній зелені картки.
+**Головна сторінка.** `sudo wgctl sso portal on` робить сам домен (`https://example.com`) публічним через Cloudflare. Після входу через SSO кожен бачить свої сайти: публічні, сайти з SSO, на які йому можна, і VPN-сайти його ключів. Щоб Authelia після входу вела сюди, у `configuration.yml` задайте `default_redirection_url: 'https://example.com'` у `session.cookies`. Сторінка входу теж має бути публічною: `sudo wgctl site set auth --public on`. Технічні сайти (API, прийом даних) прибирає з головної `sudo wgctl site set NAME --home off` або галочка в налаштуваннях сайту; сайти через VPN мають на головній зелені картки. З 24 грудня до 7 січня сторінка святкова (сніг, гірлянда, привітання); вимкнути: `sudo wgctl sso portal --festive off`.
 
 ## Вхід для застосунків поза VPN (OIDC)
 
