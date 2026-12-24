@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.16.1
+
+- **Festive home page**, from 24 December to 7 January in the hub's time zone: falling snow, a blue and yellow garland, snow on the cards, an embroidered star for a logo, a winter village, a greeting for the day and the days left to the New Year. `wgctl monitor` puts it on, changes it at midnight and takes it off by itself. Still no scripts and nothing from other hosts, light and dark, no motion when the device asks for less. `wgctl sso portal --festive off` turns it off.
+
 ## 1.16.0
 
 - **Second factor per user.** `wgctl sso user set NAME --2fa on|off`, or the button in the user's card. It is off for new users, whatever their role, and covers sites and OIDC applications alike. Nothing changes on upgrade: until the first use every admin is asked for a second factor, as before. The first change moves the `two_factor` rule in `/etc/authelia/configuration.yml` from `group:admin` to the service group `group:2fa` (a copy is kept, the result is validated, a refused configuration is rolled back), today's admins keep their second factor, and Authelia restarts once. After that a switch only rewrites the users file. Turning it off in the panel needs a code. Rules that wgctl does not recognise are not touched: it says what to change by hand.

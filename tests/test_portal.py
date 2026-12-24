@@ -2,6 +2,7 @@
 import re
 import subprocess
 import sys
+from datetime import datetime
 
 from conftest import WGCTL
 
@@ -99,3 +100,39 @@ def test_portal_page_is_self_contained_and_escaped(hub_en):
     assert list(cards(hub_en, "nobody")) == ["blog"], "a user with nothing still sees the public sites"
     hub_en.run("site", "set", "blog", "--home", "off")
     assert "No site has been opened to you yet." in page(hub_en, "nobody")
+
+
+def at(hub, day):
+    """wgctl sees this day, noon in Kyiv (the hub's time zone)."""
+    hub.env["WGCTL_NOW"] = str(int(datetime.fromisoformat(f"{day}T12:00:00+02:00").timestamp()))
+    hub.run("monitor")
+    return page(hub, "ira")
+
+
+def test_festive_look_follows_the_date(hub_en):
+    hub_en.env["WGCTL_NOW"] = str(int(datetime.fromisoformat("2026-12-23T23:59:00+02:00").timestamp()))
+    setup(hub_en)
+    plain = page(hub_en, "ira")
+    assert "Welcome, ira" in plain and 'class="fl"' not in plain and "@keyframes" not in plain
+    for day, hello, count in (("2026-12-24", "Happy holidays, ira!", "8 days to the New Year"),
+                              ("2026-12-25", "Merry Christmas, ira!", "7 days to the New Year"),
+                              ("2026-12-28", "Happy holidays, ira!", "4 days to the New Year"),
+                              ("2026-12-31", "Happy New Year’s Eve, ira!", "New Year is tomorrow"),
+                              ("2027-01-01", "Happy New Year, ira!", None), ("2027-01-07", "Happy holidays, ira!", None)):
+        p = at(hub_en, day)
+        assert f"<h1>{hello}</h1>" in p and 'class="fl"' in p and 'class="vil"' in p, day
+        assert (f'<p class="count">{count}</p>' in p) if count else 'class="count"' not in p, day
+        assert not re.search(r'<(script|link)\b|src="http|url\(http', p), "still no scripts and nothing from other hosts"
+        assert list(cards(hub_en, "ira")) == ["blog", "grafana", "nas", "wiki"]
+        assert not set(re.findall(r"var\((--[\w-]+)\)", p)) - set(re.findall(r"(--[\w-]+):", p)), "every CSS variable is defined"
+    assert at(hub_en, "2027-01-08") == plain, "gone by itself"
+
+
+def test_festive_look_can_be_turned_off(hub_en):
+    setup(hub_en)
+    assert 'class="fl"' in at(hub_en, "2026-12-25")
+    hub_en.run("sso", "portal", "--festive", "off")
+    assert 'class="fl"' not in page(hub_en, "ira") and 'class="fl"' not in at(hub_en, "2026-12-26")
+    hub_en.run("sso", "portal", "--festive", "on")
+    assert 'class="fl"' in page(hub_en, "ira")
+    assert hub_en.run("sso", "portal", ok=False).returncode != 0

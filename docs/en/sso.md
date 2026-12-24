@@ -126,7 +126,7 @@ access_control:
 
 **A user's keys.** A key can have several owners and a user several keys: `sudo wgctl set LAPTOP --owners anna,bob`, `--owner-add bob`, `--owner-rm bob` (`--owner anna` replaces them all, as in 1.x). VPN sites of that key appear on every owner's home page.
 
-**Home page.** `sudo wgctl sso portal on` makes the domain itself (`https://example.com`) public through Cloudflare. After signing in through SSO everyone sees their sites: public ones, SSO sites they may enter and VPN sites of their keys. To have Authelia send users there after sign-in, set `default_redirection_url: 'https://example.com'` under `session.cookies` in `configuration.yml`. The sign-in page must be public too: `sudo wgctl site set auth --public on`. Keep technical sites (APIs, data intake) off it with `sudo wgctl site set NAME --home off` or the checkbox in the site settings; sites reached through the VPN get green cards there.
+**Home page.** `sudo wgctl sso portal on` makes the domain itself (`https://example.com`) public through Cloudflare. After signing in through SSO everyone sees their sites: public ones, SSO sites they may enter and VPN sites of their keys. To have Authelia send users there after sign-in, set `default_redirection_url: 'https://example.com'` under `session.cookies` in `configuration.yml`. The sign-in page must be public too: `sudo wgctl site set auth --public on`. Keep technical sites (APIs, data intake) off it with `sudo wgctl site set NAME --home off` or the checkbox in the site settings; sites reached through the VPN get green cards there. From 24 December to 7 January the page is festive (snow, a garland, a greeting); to turn that off: `sudo wgctl sso portal --festive off`.
 
 ## Sign-in for applications outside the VPN (OIDC)
 

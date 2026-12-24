@@ -32,7 +32,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.16.0"
+VERSION = "1.16.1"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -2727,6 +2727,90 @@ PORTAL_LOGO = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
                'M14 12a2 2 0 1 0-4 0a2 2 0 0 0 4 0M22 12a2 2 0 1 0-4 0a2 2 0 0 0 4 0M6 12h4M14 12h4M15 7l-2 3M9 7l2 3M11 14l-2 3M13 14l2 3"/></svg>')
 
 
+# Festive home page, 24 December to 7 January: snow, a garland, snow on the cards, an embroidered star for a logo, a
+# village, a greeting for the day and the days left to the New Year. CSS and inline SVG only, as the rest of the page.
+FESTIVE_CSS = """
+:root{--page:#dce8f4;--soft:#5f6670;--capline:#a9c1d9;--cap:#fff;--far:#c3d6e9;--mid:#d8e5f1;--near:#fff;--wall:#fbf6ea;--wall2:#e4dccb;
+--roof:#8fa9c4;--tree:#3f6f62;--tree2:#2f5a50;--win:#f3b43f;--wood:#6b4a34;--blue:#1f6fd1;--gold:#ffd21f}
+@media (prefers-color-scheme:dark){:root{--page:#0c1526;--soft:#a9afb8;--capline:#a9c0d8;--cap:#dbe7f4;--far:#16233a;--mid:#1e2f4a;--near:#31465f;
+--wall:#56606f;--wall2:#414b5a;--roof:#22304a;--tree:#17342f;--tree2:#112925;--win:#ffc85a;--wood:#2a2019}}
+body{min-height:100vh;display:flex;flex-direction:column;overflow-x:clip}
+.top,.gar{position:relative;z-index:2}main{width:100%;position:relative;z-index:1;padding-top:46px}
+.logo{width:40px;height:40px;margin:-5px;background:none;border-radius:0}.logo svg{width:40px;height:40px}
+.gar{height:26px;margin:-1px 0 -25px;pointer-events:none}.gar svg{display:block;width:100%;height:26px}.gar rect{width:100%;height:26px}
+.g1,.g2{animation:glow 2.6s ease-in-out infinite alternate}.g2{animation-delay:-2.6s}
+@keyframes glow{from,20%{opacity:.72}to{opacity:1}}
+.count{margin:12px 0 0;width:fit-content;padding:5px 13px;border-radius:99px;background:#1559b0;color:#ffe04a;font-weight:500;font-size:14px}
+.fl{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+.fl i{position:absolute;left:-40px;right:-40px;top:calc(-1*var(--h));bottom:0;background:var(--t) 0 0/var(--w) var(--h);animation:fall var(--d) linear infinite,sway 7s ease-in-out infinite alternate}
+.fl i:nth-child(1){--w:260px;--h:340px;--d:26s;opacity:.7;--t:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 260 340' fill='%23fff'%3E%3Ccircle cx='22' cy='40' r='1.6'/%3E%3Ccircle cx='96' cy='12' r='1.3'/%3E%3Ccircle cx='170' cy='70' r='1.7'/%3E%3Ccircle cx='236' cy='130' r='1.4'/%3E%3Ccircle cx='60' cy='150' r='1.6'/%3E%3Ccircle cx='132' cy='196' r='1.3'/%3E%3Ccircle cx='206' cy='236' r='1.7'/%3E%3Ccircle cx='30' cy='262' r='1.4'/%3E%3Ccircle cx='104' cy='306' r='1.6'/%3E%3C/svg%3E")}
+.fl i:nth-child(2){--w:370px;--h:470px;--d:19s;animation-delay:0s,-3s;--t:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 370 470' fill='%23fff'%3E%3Ccircle cx='50' cy='70' r='2.6'/%3E%3Ccircle cx='190' cy='30' r='2.3'/%3E%3Ccircle cx='318' cy='120' r='2.8'/%3E%3Ccircle cx='112' cy='210' r='2.4'/%3E%3Ccircle cx='250' cy='266' r='2.7'/%3E%3Ccircle cx='28' cy='350' r='2.4'/%3E%3Ccircle cx='172' cy='408' r='2.8'/%3E%3Ccircle cx='336' cy='388' r='2.3'/%3E%3C/svg%3E")}
+.fl i:nth-child(3){--w:530px;--h:610px;--d:14s;animation-delay:0s,-5s;--t:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 530 610' fill='%23fff'%3E%3Ccircle cx='80' cy='110' r='4'/%3E%3Ccircle cx='340' cy='60' r='3.6'/%3E%3Ccircle cx='470' cy='290' r='4.3'/%3E%3Ccircle cx='210' cy='330' r='3.7'/%3E%3Ccircle cx='60' cy='500' r='4.2'/%3E%3Ccircle cx='390' cy='520' r='3.8'/%3E%3C/svg%3E")}
+@keyframes fall{to{transform:translate3d(0,var(--h),0)}}
+@keyframes sway{from{translate:-18px 0}to{translate:18px 0}}
+.card{position:relative}.card::before{content:"";position:absolute;left:-3px;right:-3px;top:-8px;height:17px;pointer-events:none;background:linear-gradient(#fff 35%,var(--capline) 95%);
+-webkit-mask:var(--m) 0 0/100% 100% no-repeat;mask:var(--m) 0 0/100% 100% no-repeat;
+--m:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 17' preserveAspectRatio='none'%3E%3Cpath d='M1 11C2 4 12 3 26 3C60 0 90 2 130 1C180 0 230 3 274 2C290 2 298 5 299 11C298 16 290 16 284 12C276 8 268 9 262 13C254 18 246 15 240 11C220 7 200 8 184 10C176 16 164 17 156 11C130 7 110 8 92 9C84 14 74 14 68 10C54 8 44 9 36 13C28 18 20 16 16 13C10 16 2 16 1 11Z'/%3E%3C/svg%3E")}
+.card{filter:drop-shadow(0 0 .6px var(--capline)) drop-shadow(0 1px 1px rgb(60 95 130/.22))}
+.grid{gap:24px 16px;margin-top:20px}
+.vil{display:block;flex:none;margin-top:auto;height:clamp(170px,22vw,280px);width:100%;position:relative;z-index:0;pointer-events:none}
+@media (prefers-reduced-motion:reduce){.fl i,.g1,.g2{animation:none}}
+"""
+FESTIVE_LOGO = ('<svg viewBox="0 0 40 40" aria-hidden="true"><path fill="#f7c600" d="M20 20L20 10.1L27 3.09V13ZM20 20L29.9 20L36.91 27H27ZM20 20V29.9L13 36.91V27ZM20 20H10.1L3.09 13H13Z"/>'
+                '<path fill="#1f6fd1" d="M20 20L27 13H36.91L29.9 20ZM20 20L27 27V36.91L20 29.9ZM20 20L13 27H3.09L10.1 20ZM20 20L13 13V3.09L20 10.1Z"/></svg>')
+FESTIVE_TOP = """<div class="gar" aria-hidden="true"><svg><defs><pattern id="gl0" width="240" height="26" patternUnits="userSpaceOnUse"><path d="M0 1Q120 27 240 1" fill="none" stroke="#3c5a80" stroke-width="1.6"/></pattern>
+<pattern id="gl1" width="240" height="26" patternUnits="userSpaceOnUse"><ellipse cx="19" cy="10" rx="4" ry="5.5" fill="var(--blue)"/><ellipse cx="101" cy="19" rx="4" ry="5.5" fill="var(--blue)"/><ellipse cx="180" cy="16" rx="4" ry="5.5" fill="var(--blue)"/></pattern>
+<pattern id="gl2" width="240" height="26" patternUnits="userSpaceOnUse"><ellipse cx="60" cy="16" rx="4" ry="5.5" fill="var(--gold)"/><ellipse cx="139" cy="19" rx="4" ry="5.5" fill="var(--gold)"/><ellipse cx="221" cy="10" rx="4" ry="5.5" fill="var(--gold)"/></pattern>
+</defs>
+<rect fill="url(#gl0)"/><rect class="g1" fill="url(#gl1)"/><rect class="g2" fill="url(#gl2)"/></svg></div>
+<div class="fl" aria-hidden="true"><i></i><i></i><i></i></div>
+"""
+FESTIVE_END = """<svg class="vil" viewBox="0 0 1440 280" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+<defs>
+<g id="tree"><path d="M-5 0h10v14h-10z" fill="var(--wood)"/><path d="M0-92C10-66 20-58 27-50C20-49 16-49 13-50C22-34 32-26 39-19C31-17 25-18 20-20C28-6 38 0 46 4C18 10-18 10-46 4C-38 0-28-6-20-20C-25-18-31-17-39-19C-32-26-22-34-13-50C-16-49-20-49-27-50C-20-58-10-66 0-92Z" fill="var(--tree)"/><path d="M0-92C10-66 20-58 27-50C20-49 16-49 13-50C22-34 32-26 39-19C31-17 25-18 20-20C28-6 38 0 46 4C30 8 14 8.5 4 8.500C10-30 6-60 0-92Z" fill="var(--tree2)"/><path d="M0-92C5-79 10-71 15-64C8-68 4-66 0-62C-4-66-8-65-13-63C-9-71-5-79 0-92Z" fill="var(--cap)"/></g>
+<g id="house"><path d="M52-100h14v34h-14z" fill="var(--wall2)"/><path d="M49-106q10-6 20 0v7h-20z" fill="var(--cap)"/><path d="M-76-44H84V24H-76Z" fill="var(--wall)"/><path d="M50-44H84V24H50Z" fill="var(--wall2)"/>
+<path d="M-94-38C-80-62-64-82-48-92H56C74-82 90-62 102-38C60-32-54-32-94-38Z" fill="var(--roof)"/><path d="M-94-38C-80-62-64-82-48-95C-10-101 20-101 56-95C74-82 90-62 102-38C92-46 86-46 78-52C66-60 56-52 44-58C30-66 18-56 4-60C-12-66-24-54-40-58C-56-60-72-46-94-38Z" fill="var(--cap)"/>
+<path d="M-58-20h30v24h-30zM10-20h30v24h-30z" fill="var(--win)"/><path d="M-43-20v24M-58-8h30M25-20v24M10-8h30" stroke="var(--wood)" stroke-width="2.5"/><path d="M-60-22h34v28h-34zM8-22h34v28h-34z" fill="none" stroke="#2a63ad" stroke-width="3"/><path d="M-18-22h20v46h-20z" fill="var(--wood)"/></g>
+</defs>
+<path d="M0 150C180 70 330 110 520 140C740 170 860 60 1080 96C1240 122 1340 90 1440 110V280H0Z" fill="var(--far)"/>
+<g transform="translate(880 122) scale(.5)"><use href="#house"/></g><use href="#tree" transform="translate(800 130) scale(.5)"/><use href="#tree" transform="translate(965 116) scale(.6)"/><use href="#tree" transform="translate(300 120) scale(.55)"/><use href="#tree" transform="translate(340 126) scale(.42)"/>
+<path d="M0 190C220 130 420 200 640 178C880 150 1060 200 1440 150V280H0Z" fill="var(--mid)"/>
+<use href="#house" transform="translate(560 186) scale(.85)"/><use href="#tree" transform="translate(440 192) scale(.95)"/><use href="#tree" transform="translate(1130 184) scale(.9)"/><use href="#house" transform="translate(1270 176) scale(.8)"/><use href="#house" transform="translate(170 178) scale(.75)"/>
+<path d="M0 240C240 190 460 214 720 226C960 236 1200 196 1440 226V280H0Z" fill="var(--near)"/>
+<use href="#tree" transform="translate(680 236) scale(1.25)"/><use href="#tree" transform="translate(766 238) scale(.8)"/><use href="#tree" transform="translate(60 236) scale(1.2)"/><use href="#tree" transform="translate(1390 232) scale(1.3)"/>
+<path d="M0 262C300 236 520 246 760 250C1000 254 1200 232 1440 250V280H0Z" fill="var(--near)"/>
+</svg>
+"""
+
+
+def festive_day(st):
+    """Today when the home page is dressed up, else None. On by default: `wgctl sso portal --festive off`."""
+    if ((st.get("sso") or {}).get("portal") or {}).get("festive") is False:
+        return None
+    d = dt.datetime.fromtimestamp(now(), TZ).date()
+    return d if (d.month, d.day) >= (12, 24) or (d.month, d.day) <= (1, 7) else None
+
+
+def festive_greeting(d, name):
+    if d.month == 12 and d.day in (25, 26):
+        return T("З Різдвом, {0}!", name)
+    if d.month == 12 and d.day == 31:
+        return T("З прийдешнім Новим роком, {0}!", name)
+    if d.month == 1 and d.day <= 2:
+        return T("З Новим роком, {0}!", name)
+    return T("Веселих свят, {0}!", name)
+
+
+def festive_count(d):
+    """Days left to the New Year; nothing in January."""
+    if d.month != 12:
+        return ""
+    n = (dt.date(d.year + 1, 1, 1) - d).days
+    if n == 1:
+        return T("Новий рік уже завтра")
+    return T("До Нового року {0} дні", n) if n < 5 else T("До Нового року {0} днів", n)
+
+
 def portal_html(st, user):
     import html as _h
     e = _h.escape
@@ -2747,20 +2831,26 @@ def portal_html(st, user):
             body += f'<h2>{e(title)}</h2><p>{e(hint)}</p><div class="grid">{"".join(part)}</div>'
     body = body or f'<p class="empty">{e(T("Вам ще не відкрито жодного сайту."))}</p>'
     auth = f"https://{sso_portal_site(st) or 'auth'}.{DOMAIN}"
+    day = festive_day(st)
+    css, logo, top, end = (PORTAL_CSS + FESTIVE_CSS, FESTIVE_LOGO, FESTIVE_TOP, FESTIVE_END) if day else (PORTAL_CSS, PORTAL_LOGO, "", "")
+    hello = festive_greeting(day, name) if day else T("Вітаємо, {0}", name)
+    count = festive_count(day) if day else ""
+    count = f'<p class="count">{e(count)}</p>\n' if count else ""
     return f"""<!doctype html>
 <html lang="{LANG}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="light dark">
 <title>{e(DOMAIN)} · {e(BRAND)}</title>
-<style>{PORTAL_CSS}</style></head><body>
-<header class="top"><div class="bar"><span class="brand"><span class="logo">{PORTAL_LOGO}</span>{e(BRAND)}</span>
+<style>{css}</style></head><body>
+<header class="top"><div class="bar"><span class="brand"><span class="logo">{logo}</span>{e(BRAND)}</span>
 <span class="who">{e(name)}</span><a class="btn" href="{auth}/settings">{e(T("Мій вхід"))}</a>
 <a class="btn" href="{auth}/logout?rd=https%3A%2F%2F{DOMAIN}%2F">{e(T("Вийти"))}</a></div></header>
-<main><h1>{e(T("Вітаємо, {0}", name))}</h1>
+{top}<main><h1>{e(hello)}</h1>
 <p class="lead">{e(T("Ваші сайти: усі, куди вам відкрито доступ."))}</p>
-{body}
-</main></body></html>
+{count}{body}
+</main>
+{end}</body></html>
 """
 
 
@@ -2786,6 +2876,15 @@ def cmd_sso_portal(a):
         st = load()
         sso = st.setdefault("sso", {})
         pt = sso.setdefault("portal", {})
+        if a.festive:
+            pt["festive"] = onoff(a.festive)
+        if not a.state:
+            if not a.festive:
+                die(T("Вкажіть on, off або --festive on|off"))
+            save(st)
+            write_portal(st)
+            print(T("Святковий вигляд головної (24 грудня – 7 січня): {0}", T("увімкнено") if pt["festive"] else T("вимкнено")))
+            return
         on = onoff(a.state)
         if on and not pt.get("enabled"):
             if not (st.get("cloudflare") or {}).get("zone"):
@@ -3871,6 +3970,8 @@ def cmd_monitor(a):
         save(st)
         if wg_changed or caddy_changed:
             apply(st, wg=wg_changed, caddy=caddy_changed)
+        elif portal_on(st):
+            write_portal(st)                   # the festive look comes, changes and goes by date; writes only what differs
     notify_events(events)
     try:
         hist_record(st, peers, server_info(slow=False))
@@ -6492,7 +6593,8 @@ def main():
     q.add_argument("--reset", action="store_true", help=T("як у configuration.yml"))
     q.set_defaults(uf=cmd_sso_look)
     q = ssp.add_parser("portal", help=T("головна сторінка домену з особистим списком сайтів (публічна, після входу)"))
-    q.add_argument("state", choices=("on", "off"))
+    q.add_argument("state", nargs="?", choices=("on", "off"))
+    q.add_argument("--festive", choices=("on", "off"), help=T("святковий вигляд з 24 грудня до 7 січня (типово on)"))
     q.set_defaults(uf=cmd_sso_portal)
     us = ssp.add_parser("user", help=T("користувачі SSO")).add_subparsers(dest="ucmd", required=True)
     q = us.add_parser("list", help=T("список"))
