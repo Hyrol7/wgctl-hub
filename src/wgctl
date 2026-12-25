@@ -32,7 +32,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.16.1"
+VERSION = "1.16.2"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -594,11 +594,57 @@ def render_wg(st):
     return "\n".join(lines) + "\n"
 
 
+def allowed_nets(text):
+    """IPv4 networks of every AllowedIPs line, without the VPN itself."""
+    out = set()
+    for v in re.findall(r"(?mi)^\s*AllowedIPs\s*=\s*([^#\n]*)", text):
+        for x in v.split(","):
+            try:
+                n = ipaddress.ip_network(x.strip(), strict=False)
+            except ValueError:
+                continue
+            if n.version == 4 and not n.subnet_of(_NETW):
+                out.add(n)
+    return out
+
+
+def managed_conf(text):
+    return text.split(BEGIN, 1)[1].split(END, 1)[0] if BEGIN in text else ""
+
+
+def sync_routes(old, new):
+    """Kernel routes to the networks behind locations. wg-quick adds them only when the interface goes up and
+    `wg syncconf` never does, so without this the hub would send packets for a new location to the internet.
+    old and new are the texts of wg0.conf; only routes of the part managed by wgctl are touched."""
+    if re.search(r"(?mi)^\s*Table\s*=\s*(?!auto\b)\S", base_conf(new)):
+        return                                              # the routes are the administrator's own business
+    r = run(["ip", "-4", "route", "show", "dev", IFACE], check=False)
+    if r.returncode != 0:
+        return                                              # the interface is down: wg-quick adds them when it starts
+    have = set()
+    for ln in r.stdout.splitlines():
+        try:
+            have.add(ipaddress.ip_network(ln.split()[0]))
+        except (IndexError, ValueError):
+            continue
+    for n in sorted((allowed_nets(managed_conf(old)) - allowed_nets(new)) & have):
+        if run(["ip", "-4", "route", "del", str(n), "dev", IFACE], check=False).returncode == 0:
+            have.discard(n)
+    for n in sorted(allowed_nets(managed_conf(new))):
+        if any(n.subnet_of(h) for h in have):
+            continue
+        r = run(["ip", "-4", "route", "add", str(n), "dev", IFACE], check=False)
+        if r.returncode != 0:
+            print(T("Увага: не вдалося додати маршрут до {0} через {1}: {2}", n, IFACE, r.stderr.strip()), file=sys.stderr)
+
+
 def apply_wg(st):
     with open(WG_CONF) as f:
         text = f.read()
     new = base_conf(text) + "\n" + render_wg(st)
     if new == text:
+        if not DRY:
+            sync_routes(text, new)
         return
     backup(WG_CONF)
     write_file(WG_CONF, new)
@@ -608,6 +654,7 @@ def apply_wg(st):
                        capture_output=True, text=True)
     if r.returncode != 0:
         die(T("Помилка застосування WireGuard: ") + r.stderr.strip())
+    sync_routes(text, new)
 
 
 def dump():
