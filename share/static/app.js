@@ -120,7 +120,7 @@ var agos=[],clock=function(){agos=[];if(bare||!AGO.length)return;var w=d.createT
 setInterval(function(){if(d.hidden)return;var now=Date.now();agos.forEach(function(n){if(n._at===undefined||n._was!==n.data){n._at=undefined;AGO.some(function(a){var m=a.re.exec(n.data);if(m){n._at=now-m[1]*a.k*1000;return true}});if(n._at===undefined)n._at=null}
 if(n._at!==null){var s=Math.floor((now-n._at)/1000),t=s<60?AGO[0]:s<3600?AGO[1]:AGO[2];if(t&&s<86400){AGO.some(function(a){if(a.re.test(n.data)){var v=n.data.replace(a.re,Math.floor(s/t.k)+t.end);if(v!==n.data)n.data=v;return true}})}}n._was=n.data})},1000);
 var after=function(){sites();if(WG.charts)WG.charts();tabs();lists();WG.show();clock();d.dispatchEvent(new Event('wg:live'))};
-var menu=function(doc){['.net','.nav','.tabbar'].forEach(function(q){var a=$(q),b=$(q,doc);if(a&&b)morph(a,b)})};
+var menu=function(doc){['.side .brand','.mobilebar .brand','.net','.nav','.tabbar'].forEach(function(q){var a=$(q),b=$(q,doc);if(a&&b)morph(a,b)})};
 var apply=function(doc){takeToasts(doc).forEach(function(t){toast(t)});var m=$('.main'),n=$('.main',doc);if(!m||!n||going)return;menu(doc);
 var tb=$('.toasts',n);if(tb)tb.remove();enhance(n);morph(m,n);d.title=doc.title;body.className=doc.body.className;after()};
 
@@ -129,7 +129,7 @@ var secs=function(){return $$('.set-sec')},active=null;
 var tabs=function(){var all=secs();if(!all.length)return;var id=location.hash.slice(1),t=id&&d.getElementById(id);
 var on=t&&t.closest('.set-sec')||(active&&all.filter(function(s){return s.id===active})[0])||all[0];active=on.id;
 all.forEach(function(s){s.classList.toggle('on',s===on)});
-$$('.subnav a').forEach(function(a){a.classList.toggle('on',a.hash==='#'+on.id)});
+$$('.subnav a').forEach(function(a){var c=a.hash==='#'+on.id;a.classList.toggle('on',c);if(c)a.parentNode.scrollLeft=a.offsetLeft-60});
 if(on.hasAttribute('data-lazy')&&!on._loaded)part(on)};
 var part=function(s,bg){if(s._busy)return Promise.resolve();s._busy=true;var u=new URL(location.href);u.searchParams.set('part',s.id);u.hash='';
 return read(u,bg?BG():{}).then(function(x){takeToasts(x.doc).forEach(function(t){toast(t)});var n=$('.set-sec',x.doc);if(n){enhance(x.doc.body);s._loaded=true;morph(s,n);s.classList.add('on');sites();WG.charts()}})
@@ -278,7 +278,7 @@ if(u.hash&&$('.set-sec')){ev.preventDefault();history.pushState(null,'',u);tabs(
 return}
 if(a.target==='_blank'||a.hasAttribute('download'))return;ev.preventDefault();go(u,true)});
 /* a click on the backdrop closes a dialog, unless something was typed in it */
-d.addEventListener('pointerdown',function(ev){var g=ev.target;if(g.nodeName==='DIALOG'&&g.classList.contains('mdl')&&!$('[data-dirty]',g)&&!g.hasAttribute('data-once')){
+d.addEventListener('pointerdown',function(ev){var g=ev.target;if(g.nodeName==='DIALOG'&&g.classList.contains('mdl')&&!$('[data-dirty]',g)&&(!g.hasAttribute('data-once')||g.id==='m-notes')){
 var r=g.getBoundingClientRect();if(ev.clientX<r.left||ev.clientX>r.right||ev.clientY<r.top||ev.clientY>r.bottom)shut(g)}});
 addEventListener('hashchange',function(){tabs();fromHash()});
 
@@ -334,12 +334,15 @@ if(side)tips();
 d.addEventListener('click',function(ev){var t=ev.target;
 if(t.closest('.theme')){var on=!h.classList.contains('dark'),dev=matchMedia('(prefers-color-scheme:dark)').matches;
 h.classList.toggle('dark',on);h.classList.toggle('light',!on);save('vpnadmin-theme',on===dev?'':on?'dark':'light');return}
-if(t.closest('.fold')){save('vpnadmin-rail',h.classList.toggle('rail')?'1':'');tips();return}
+if(t.closest('.fold')){$('.me').open=false;save('vpnadmin-rail',h.classList.toggle('rail')?'1':'');tips();return}
 if(!side)return;
+/* the user's menu closes on a click anywhere else */
+var me=$('.me[open]');if(me&&!t.closest('.me'))me.open=false;
 /* without JS the link opens the menu through :target */
 if(t.closest('[data-burger]')){ev.preventDefault();side.classList.toggle('open');return}
 if(t.closest('.side-close')){ev.preventDefault();side.classList.remove('open');if(location.hash==='#side')history.replaceState(null,'',location.pathname+location.search);return}
 if(side.classList.contains('open')&&!side.contains(t))side.classList.remove('open')},true);
+d.addEventListener('keydown',function(ev){var me=ev.key==='Escape'&&$('.me[open]');if(me){me.open=false;$('summary',me).focus()}});
 /* quick search: pages, keys, sites, services, locations, users from /api/search (session cookie) */
 var dlg=$('dialog.cmd');if(!dlg||!dlg.showModal)return;var q=$('.cmd-q',dlg),ul=$('.cmd-l',dlg),none=$('.cmd-e',dlg),data=null,cur=0,shown=[];
 var open1=function(x){dlg.close();WG.go(new URL(x.u,location.href))};
@@ -378,8 +381,8 @@ if(o.allowCredentials)pk.allowCredentials=ids(o.allowCredentials);return navigat
 var asr=function(c){var r=c.response;return {id:c.id,cdj:b2u(r.clientDataJSON),ad:b2u(r.authenticatorData),sig:b2u(r.signature),
 uh:r.userHandle&&r.userHandle.byteLength?b2u(r.userHandle):''}};
 var say=function(box,msg){if(box){box.textContent=msg||'';box.hidden=!msg}};
-/* a cancelled or timed-out browser prompt is not an error worth a message */
-var oops=function(box){return function(e){say(box,e&&e.name==='NotAllowedError'?'':(e&&(e.error||e.message))||'Error')}};
+/* a cancelled or timed-out browser prompt is not an error worth a message; InvalidStateError: this device already holds one of the listed keys */
+var oops=function(box){return function(e){var n=e&&e.name,l=WG.L||{};say(box,n==='NotAllowedError'?'':n==='InvalidStateError'&&l.wahave||(e&&(e.error||e.message))||'Error')}};
 var wl=d.querySelector('[data-wa-login]'),nx=d.querySelector('input[name=next]');
 if(wl){wl.hidden=false;var lb=wl.querySelector('[data-wa-login-btn]'),lbox=wl.querySelector('.wa-err');
 /* "full": the key is the second factor, login and password go with it */

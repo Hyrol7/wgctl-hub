@@ -79,7 +79,7 @@ ALLOW = {
     ("server",): Spec(opts=J),
     ("history",): Spec(NAME, {"--range": V, **J}),
     ("visits",): Spec(opts={"--site": V, "--client": V, **J}),
-    ("config",): Spec(opts={"--language": V, "--rotate-days": V, "--panel-idle": V, "--panel-max": V, **J}),
+    ("config",): Spec(opts={"--brand": V, "--language": V, "--rotate-days": V, "--panel-idle": V, "--panel-max": V, **J}),
     ("site", "list"): Spec(opts=J),
     ("location", "list"): Spec(opts=J),
     ("location", "conf"): Spec(NAME, {"--format": V}),

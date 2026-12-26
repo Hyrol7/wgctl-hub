@@ -2,10 +2,22 @@
 
 ## Unreleased
 
-- **Overview**: the map, four tiles of the server, "Needs attention" with a link to each problem and the latest events.
-  The uneven tables are gone: sites and SSO users are on their own pages.
+- **Overview** keeps general facts at the top: devices, locations, sites, the certificate and four tiles of the server.
+  Everything that needs a person is in one wide block, "Needs attention": what happened, what it means, how to fix it and
+  a link there. It covers services of the VPS, locations, sites, keys, the disk, memory, updates, backups, the certificate,
+  notifications and recovery codes. Several sites down in one place are one line; advice is listed apart.
+- A phone gets a simpler map instead of a list; the list opens under it.
+- The menu says "failure", not "attention", when a site does not respond.
 - **Network map**: a lane per direction (to the hub, from the hub), wider and quicker with more traffic. Pointing at the
   hub, a location or a device shows its live speed, the last minute and the total.
+- **The name of the hub** is set in Settings → Name and language, or with `wgctl config --brand "My VPN"`. It is in the menu,
+  on the browser tab, on the sign-in page, on the SSO home page and in notifications.
+- The bottom of the menu is one button with your login; theme, folding and sign-out are in its menu. The bell moved to the top.
+- "Recent notifications" closes on a click outside it, and every card has the colour of its kind.
+- Adding a sign-in key on a device that already has one (iCloud Keychain shares it between a Mac and an iPhone) says so,
+  instead of "The object is in an invalid state".
+- On a phone the tabs of Settings are one row that scrolls and no longer cover the page.
+- Filters and tabs are separate buttons with a border; the chosen one is solid.
 - **The log is a page of its own** in the menu, with the same filters. Old links to it on the overview lead there.
 
 ## 1.18.0
