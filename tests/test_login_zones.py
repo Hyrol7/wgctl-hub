@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -141,3 +142,63 @@ def test_login_over_ssh(panel):
     r = cli("Oleh")
     assert r.returncode == 0, r.stderr
     assert auth_json(panel)["user"] == "oleh" and c.req("GET", "/")[1] == "/login", "all sessions end"
+
+
+# ---- attacks found in the audit of 1.17.0 ----
+def js(client, path, data):
+    return client.req("POST", path, raw=json.dumps(data), headers={"Content-Type": "application/json"})
+
+
+def test_right_password_is_not_revealed(panel):
+    """Digits of another script passed the TOTP pattern and broke the comparison: 500 only when the password was right."""
+    c = Client(panel, "10.77.0.60")
+    assert c.req("POST", "/login", {"user": "admin", "password": PASSWORD, "code": "١٢٣٤٥٦"})[0] == 401
+    assert "the password was right" in wait_log(panel, "the password was right"), "but the admins know"
+
+
+def test_challenge_flood_does_not_block_others(panel, key):
+    opts = json.loads(js(Client(panel, KEY), "/login/wa/options", {})[2])
+    for _ in range(70):
+        assert js(Client(panel, ROUTER), "/login/wa/options", {})[0] == 200
+    c = Client(panel, KEY)
+    assert js(c, "/login/wa", {**key.get(opts["challenge"]), "cid": opts["cid"]})[0] == 200
+
+
+def test_key_only_session_ends_with_the_admin_right(panel, key):
+    c, st, _ = passkey_login(panel, key, DEVICE)
+    assert st == 200 and c.req("GET", "/")[0] == 200
+    panel.hub.run("location", "device-set", "home", "laptop", "--admin", "off")
+    for _ in range(25):
+        if c.req("GET", "/")[1] == "/login":
+            break
+        time.sleep(1)
+    assert c.req("GET", "/")[1] == "/login"
+
+
+def test_parallel_code_guesses_obey_the_limit(panel):
+    c, tok = logged_in(panel)
+
+    def guess(i):
+        x = Client(panel, KEY)
+        x.cookie = c.cookie
+        return js(x, "/wa/options", {"csrf": tok, "kind": "reg", "code": f"{i:06d}"})[0]
+    with ThreadPoolExecutor(30) as ex:
+        assert list(ex.map(guess, range(60))).count(403) <= 5
+    assert c.req("GET", "/")[1] == "/login"
+
+
+def test_removing_a_key_ends_other_sessions(panel, key):
+    c, tok = logged_in(panel)
+    thief, st, _ = passkey_login(panel, key, KEY)
+    assert st == 200
+    c.req("POST", "/settings", {"act": "wa_rm", "csrf": tok, "id": key.id, "code": panel.code()})
+    assert thief.req("GET", "/")[1] == "/login" and c.req("GET", "/")[0] == 200
+
+
+def test_guessing_the_current_password_ends_the_session(panel):
+    c, tok = logged_in(panel)
+    d = {"act": "passwd", "csrf": tok, "new": "another password 1", "new2": "another password 1"}
+    c.req("POST", "/settings", {**d, "old": "guess", "code": panel.code()})
+    for i in range(4):
+        r = c.req("POST", "/settings", {**d, "old": f"guess {i}"})
+    assert r[1] == "/login" and c.req("GET", "/")[1] == "/login"
