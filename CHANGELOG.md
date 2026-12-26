@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Overview**: the map, four tiles of the server, "Needs attention" with a link to each problem and the latest events.
+  The uneven tables are gone: sites and SSO users are on their own pages.
+- **Network map**: a lane per direction (to the hub, from the hub), wider and quicker with more traffic. Pointing at the
+  hub, a location or a device shows its live speed, the last minute and the total.
+- **The log is a page of its own** in the menu, with the same filters. Old links to it on the overview lead there.
+
 ## 1.18.0
 
 - **A new look of the panel.** One menu in groups (Network, Access, System) with counters and failures, which folds to icons; a bar at the bottom of a phone. One kind of button, its colour says what it does: green adds, blue extends, shows or downloads, orange changes, red disables or deletes, black is the main action.

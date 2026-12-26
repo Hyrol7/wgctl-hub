@@ -1466,7 +1466,10 @@ class H(http.server.BaseHTTPRequestHandler):
             if path == "/":
                 if qs.get("f"):                                   # 1.x: key filters lived on the overview
                     raise Redirect("/keys?f=" + urllib.parse.quote(qs["f"][0]))
-                body = self.page_overview(s, qs.get("cat", [""])[0], qs.get("client", [""])[0], qs.get("n", [""])[0])
+                q = {k: qs[k][0] for k in ("client", "cat") if qs.get(k)}
+                if q:                                             # up to 1.18 the log was on the overview
+                    raise Redirect("/log?" + urllib.parse.urlencode(q))
+                body = self.page_overview(s)
             elif path in ("/wa/options", "/wa/register", "/wa/confirm") and method == "POST":
                 return self.wa_api(s, path, f)
             elif path == "/api/live" and method == "GET":
@@ -1534,9 +1537,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 body = self.page_apps(s, method, f)
             elif ma:
                 body = self.page_app(s, ma.group(1), method, f)
-            elif path == "/log":                                  # 1.x address: the log is on the overview now
-                q = {k: qs[k][0] for k in ("client", "cat") if qs.get(k)}
-                raise Redirect("/" + ("?" + urllib.parse.urlencode(q) if q else "") + "#log")
+            elif path == "/log":
+                body = self.page_log(s, *(qs.get(k, [""])[0] for k in ("cat", "client", "n")))
             elif path == "/settings":
                 body = self.page_settings(s, tok, method, f)
             elif path == "/server":
@@ -1599,7 +1601,7 @@ class H(http.server.BaseHTTPRequestHandler):
            ("keys", "/keys", "key", T("Ключі WG")),
            T("Доступ"), ("sites", "/sites", "world", T("Сайти")), ("services", "/services", "plug-connected", T("Сервіси")),
            ("users", "/users", "users", T("Користувачі SSO")), ("access", "/access", "lock-access", T("Доступи")),
-           T("Система"), ("settings", "/settings", "settings", T("Налаштування")))
+           T("Система"), ("log", "/log", "history", T("Журнал")), ("settings", "/settings", "settings", T("Налаштування")))
     # the bar at the bottom of a phone; the rest is in the menu
     TABS = (("home", "/", "layout-dashboard", T("Огляд")), ("sites", "/sites", "world", T("Сайти")), ("keys", "/keys", "key", T("Ключі")),
             ("access", "/access", "lock-access", T("Доступи")))
@@ -1607,7 +1609,7 @@ class H(http.server.BaseHTTPRequestHandler):
     # words app.js needs
     JS_WORDS = {"close": T("Закрити"), "save": T("Зберегти"), "edit": T("Змінити"), "open": T("Відкрити"), "codes": T("Нові резервні коди"),
                 "sure": T("Підтвердіть дію"), "go": T("Продовжити"), "cancel": T("Скасувати"), "ago": T("тому"), "ms": T("мс"),
-                "now": T("зараз"), "min": T("мін."), "avg": T("середнє"), "max": T("макс."), "total": T("разом"),
+                "now": T("зараз"), "min": T("мін."), "avg": T("середнє"), "max": T("макс."), "total": T("разом"), "tohub": T("до хаба"), "fromhub": T("від хаба"),
                 "nodata": T("немає даних"), "reset": T("Весь період"), "fail": T("Не вдалося зв'язатися з панеллю"),
                 "s": T("{0} с тому", "{0}"), "m": T("{0} хв тому", "{0}"), "h": T("{0} год тому", "{0}"), "ps": T("/с"), "nohit": T("Нічого не знайдено."), "checked": T("Збережено й перевірено. Змін: {0}", "{0}"), "differs": T("Збереглося не все. Перевірте: {0}", "{0}"),
                 "unchecked": T("Збережено, але перевірити не вдалося: немає зв'язку з панеллю"), "notes": T("Останні сповіщення"), "nonotes": T("Сповіщень ще не було."), "working": T("Виконується…"),
@@ -2184,7 +2186,7 @@ class H(http.server.BaseHTTPRequestHandler):
             ts = x["ts"]
             when = ts[11:16] if ts[:10] == today else f"{ts[8:10]}.{ts[5:7]} {ts[11:16]}"
             cat = x.get("cat", "info")
-            rows.append(f'<div class="ev"><time>{when}</time><div><span class="tag {e(cat)}">{e(CAT.get(cat, cat))}</span>'
+            rows.append(f'<div class="ev"><time>{when}</time><div title="{e(x["text"])}"><span class="tag {e(cat)}">{e(CAT.get(cat, cat))}</span>'
                         f'{e(x["text"])}</div></div>')
         return '<div class="evs">' + "".join(rows) + "</div>"
 
@@ -2453,6 +2455,21 @@ class H(http.server.BaseHTTPRequestHandler):
             return f'<rect class="dt {cls}" x="{x - r:.0f}" y="{y - r:.0f}" width="{2 * r}" height="{2 * r}" rx="4"/>'
         return f'<circle class="dt {cls}" cx="{x:.0f}" cy="{y:.0f}" r="{r}"/>'
 
+    @staticmethod
+    def tip(title, sub, key=""):
+        """Attributes of a place on the map: app.js shows them, and the live numbers of `key`, when it is pointed at."""
+        return f'data-t="{e(title)}" data-s="{e(sub)}"' + (f' data-k="{e(key)}"' if key else "") + f' aria-label="{e(title + ": " + sub)}"'
+
+    @staticmethod
+    def flows(key, hx, hy, x, y):
+        """Two lanes of a link, each drawn the way its traffic runs: 0 to the hub, 1 from the hub (the indexes of a speed)."""
+        n = ((x - hx) ** 2 + (y - hy) ** 2) ** .5 or 1
+        ux, uy = (x - hx) / n, (y - hy) / n
+        ax, ay, bx, by = hx + ux * 66, hy + uy * 66, x - ux * 16, y - uy * 16
+        return "".join(f'<line class="flow f{i}" data-flow="{e(key)}" data-i="{i}" x1="{p[0] + s * uy:.1f}" y1="{p[1] - s * ux:.1f}" '
+                       f'x2="{q[0] + s * uy:.1f}" y2="{q[1] - s * ux:.1f}"/>'
+                       for i, s, p, q in ((0, 5, (bx, by), (ax, ay)), (1, -5, (ax, ay), (bx, by))))
+
     def netmap(self, st):
         import math
         planets, devs = self.map_model(st)
@@ -2488,7 +2505,8 @@ class H(http.server.BaseHTTPRequestHandler):
             else:
                 angs, rad = spread(-30, 40), 76
             line = f'x1="{hx}" y1="{hy}" x2="{x:.0f}" y2="{y:.0f}"'
-            flow = f'<line class="flow" data-flow="l/{pl["href"][3:]}" {line}/>' if pl["href"].startswith("/l/") else ""
+            key = f'l/{pl["href"][3:]}' if pl["href"].startswith("/l/") else ""
+            flow = self.flows(key, hx, hy, x, y) if key else ""
             g = [f'<g class="nd"><line class="spoke {pl["cls"]}" {line}/>{flow}']
             for j, (it, ad) in enumerate(zip(items, angs)):
                 a = math.radians(ad)
@@ -2506,7 +2524,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 boxes.append((lx, my + dy - 14, lx + lw, my + dy + 4))
                 boxes.append((mx - 10, my - 10, mx + 10, my + 10))
                 g.append(f'<line class="tether" x1="{x:.0f}" y1="{y:.0f}" x2="{mx:.0f}" y2="{my:.0f}"/>'
-                         f'<a href="{item_href(it)}"><title>{e(it["name"] + ": " + (self.item_info(it) or T("ще не перевірено")))}</title>{self.item_mark(it, mx, my)}'
+                         f'<a href="{item_href(it)}" {self.tip(it["name"], self.item_info(it) or T("ще не перевірено"))}>{self.item_mark(it, mx, my)}'
                          f'<text class="mn" x="{mx + dx:.0f}" y="{my + dy:.0f}" text-anchor="{anc}">{e(cut(it["name"], 14))}'
                          + (f' <tspan class="mi">{e(info)}</tspan>' if info else "") + "</text></a>")
             if len(pl["items"]) > 6:
@@ -2514,7 +2532,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 gy = y + (62 if up else 104)
                 for j, it in enumerate(pl["items"]):
                     lx, ly = x + (-128 if j < rows else 8), gy + 20 * (j % rows)
-                    g.append(f'<a href="{item_href(it)}"><title>{e(it["name"] + ": " + (self.item_info(it) or T("ще не перевірено")))}</title>'
+                    g.append(f'<a href="{item_href(it)}" {self.tip(it["name"], self.item_info(it) or T("ще не перевірено"))}>'
                              f'{self.item_mark(it, lx, ly - 5, 6)}<text class="mn" x="{lx + 13:.0f}" y="{ly:.0f}">{e(cut(it["name"], 14))}</text></a>')
                 boxes.append((x - 138, gy - 16, x + 134, gy + 20 * (rows - 1) + 6))
                 low = max(low, gy + 20 * rows)
@@ -2522,7 +2540,7 @@ class H(http.server.BaseHTTPRequestHandler):
             boxes.append((x - 40, y - 40, x + 40, y + 40))
             pw = max(len(pl["t"]) * 9, len(pl["s"]) * 7)
             boxes.append((x - pw / 2, ty - 16, x + pw / 2, ty + 22))
-            g.append(f'<a href="{pl["href"]}"><title>{e(pl["t"])}</title><circle class="pl {pl["cls"]}" cx="{x:.0f}" cy="{y:.0f}" r="38"/>'
+            g.append(f'<a href="{pl["href"]}" {self.tip(pl["t"], pl["s"], key)}><circle class="pl {pl["cls"]}" cx="{x:.0f}" cy="{y:.0f}" r="38"/>'
                      f'<circle class="dt {pl["cls"]}" cx="{x:.0f}" cy="{y:.0f}" r="7"/>'
                      f'<text class="pt" x="{x:.0f}" y="{ty:.0f}" text-anchor="middle">{e(pl["t"])}</text>'
                      f'<text class="ps" x="{x:.0f}" y="{ty + 18:.0f}" text-anchor="middle">{e(pl["s"])}</text></a></g>')
@@ -2539,6 +2557,7 @@ class H(http.server.BaseHTTPRequestHandler):
             return [lo + (hi - lo) * i / (k - 1) for i in range(k)]
         angs = arc(-52, 52, len(right)) + arc(128, 232, len(left))
         labels = n <= 24
+        under = []                                  # devices go below the planets: their links pass behind them
         for d, ang in zip(right + left, angs):
             a = math.radians(ang)
             x, y = hx + ORX * math.cos(a), hy + ORY * math.sin(a)
@@ -2571,13 +2590,15 @@ class H(http.server.BaseHTTPRequestHandler):
             lab = (f'<text class="dn" x="{tx:.0f}" y="{ty:.0f}" text-anchor="{anc}">{e(name)}</text>'
                    if labels or lines or cls in ("bad", "warn") else "")
             role = d.get("role", "client")
-            g = [f'<g class="nd"><line class="flow" data-flow="c/{d["name"]}" x1="{hx}" y1="{hy}" x2="{x:.0f}" y2="{y:.0f}"/><a href="/c/{d["name"]}"><title>{e(d["name"] + " · " + ROLE_NAME.get(role, role))}</title>{halo}<circle class="dt dv {cls} r-{role}" cx="{x:.0f}" cy="{y:.0f}" r="9"/>{lab}</a>']
+            sub = ROLE_NAME.get(role, role) + " · " + (T("онлайн") if d["online"] else T("не в мережі"))
+            g = [f'<g class="nd">{self.flows("c/" + d["name"], hx, hy, x, y)}<a href="/c/{d["name"]}" {self.tip(d["name"], sub, "c/" + d["name"])}>{halo}<circle class="dt dv {cls} r-{role}" cx="{x:.0f}" cy="{y:.0f}" r="9"/>{lab}</a>']
             # sites living on a device: a second line under the name
             for k, ln in enumerate(lines if lab else []):
                 g.append(f'<text class="mi" x="{tx:.0f}" y="{ty + 17 + 16 * k:.0f}" text-anchor="{anc}">' + ", ".join(
-                    f'<a href="{item_href(it)}"><title>{e(it["name"] + ": " + (self.item_info(it) or T("ще не перевірено")))}</title>'
+                    f'<a href="{item_href(it)}" {self.tip(it["name"], self.item_info(it) or T("ще не перевірено"))}>'
                     f'<tspan class="ds {self.item_cls(it)}">{e(nm)}</tspan></a>' for it, nm in ln) + "</text>")
-            out.append("".join(g) + "</g>")
+            under.append("".join(g) + "</g>")
+        out[3:3] = under
         on = sum(d["online"] for d in devs)
         out.append(T("<text class=\"ol\" x=\"{0}\" y=\"{1}\" text-anchor=\"end\">зовнішня орбіта: пристрої з ключами, {2}, онлайн {3}</text>", W - 24, H - 17, n, on))
         roles = [r for r in ROLE_ORDER if any(d.get("role") == r for d in devs)]
@@ -2588,8 +2609,9 @@ class H(http.server.BaseHTTPRequestHandler):
                        f'<text class="ol" x="{lx + 24}" y="{H - 17}">{e(ROLE_NAME[r])} · {k}</text>')
             lx += 24 + (len(ROLE_NAME[r]) + 5) * 8
         ok = st["wg0"] == "ok" and st["caddy"] == "ok"
+        out.append(f'<g class="hub"><a href="/settings#vps" {self.tip(T("VPS хаб"), T("разом усі пристрої"), "*")}>')
         out.append(T("<circle class=\"hubr\" cx=\"{0}\" cy=\"{1}\" r=\"64\"/><circle class=\"hubc\" cx=\"{2}\" cy=\"{3}\" r=\"52\"/><text class=\"ht\" x=\"{4}\" y=\"{5}\" text-anchor=\"middle\">VPS хаб</text><text class=\"hs\" x=\"{6}\" y=\"{7}\" text-anchor=\"middle\">{8}</text>", hx, hy, hx, hy, hx, hy + 2, hx, hy + 20, T("wg0 і Caddy") if ok else T("є збій")))
-        out.append("</svg>")
+        out.append("</a></g></svg>")
         out[0] = T("<svg viewBox=\"0 0 {0} {1}\" role=\"img\" aria-label=\"Схема мережі: хаб, локації і пристрої\">", W, H)
         return "".join(out)
 
@@ -2600,6 +2622,7 @@ class H(http.server.BaseHTTPRequestHandler):
         for pl in planets:
             mm = "".join(f'<a class="mm {self.item_cls(it)}{" svc" if it.get("svc") else ""}" href="{item_href(it)}">{e(it["name"])}</a>' for it in pl["items"])
             rows.append(f'<div class="sy {pl["cls"]}"><span class="dot"></span><div><b><a href="{pl["href"]}">{e(pl["t"])}</a></b><small>{e(pl["s"])}</small>'
+                        + (f'<small class="lv" data-lv="l/{pl["href"][3:]}"></small>' if pl["href"].startswith("/l/") else "") +
                         f'<div class="mms">{mm}</div></div></div>')
         hosted = [(d, it) for d in devs for it in d["sites"]]
         on = sum(d["online"] for d in devs)
@@ -2617,18 +2640,10 @@ class H(http.server.BaseHTTPRequestHandler):
     # -- overview: read only, everything else lives on its own page
     LOG_STEP = 30
 
-    def page_overview(self, s, cat="", client="", n=""):
-        cat = cat if cat in CAT else ""
-        client = client if client and KEY_RE.match(client) else ""
-        try:
-            n = max(self.LOG_STEP, min(300, int(n)))
-        except ValueError:
-            n = self.LOG_STEP
-        largs = ("log", "-n", str(n + 1)) + (("--client", client) if client else ()) + (("--cat", cat) if cat else ())
-        prefetch(("status",), ("list",), largs, ("server",), ("site", "list"), ("sso", "user", "list"))
+    def page_overview(self, s):
+        prefetch(("status",), ("list",), ("log", "-n", "6"), ("server",))
         st = wgj("status")
         clients = wgj("list")
-        log = wgj(*largs)
         cls, title, issues = self.sys_state(st)
         topo = st["topology"]
         devs = topo["devices"]
@@ -2647,7 +2662,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 T(". Решта працює.")
             first = (st["suspects"] or st["expiring"] or [None])[0]
             acts = ((f'<a class="btn" href="/c/{first}">{T("Переглянути {0}", e(first))}</a>' if first else
-                     f'<a class="btn" href="#log">{T("Відкрити журнал")}</a>'))
+                     f'<a class="btn" href="/log">{T("Відкрити журнал")}</a>'))
         facts = [(T("{0} з {1}", on, len(devs)), T("пристроїв онлайн")),
                  (T("{0} з {1}", locs_ok, len(locs)) if locs else "0", T("локацій на зв'язку")),
                  (T("{0} з {1}", okn, nsites), T("сайти й сервіси відповідають")),
@@ -2658,19 +2673,11 @@ class H(http.server.BaseHTTPRequestHandler):
             v = wgj("server")
         except (RuntimeError, ValueError):
             v = None
-        try:
-            sites = wgj("site", "list")
-        except (RuntimeError, ValueError):
-            sites = []
-        try:
-            users = wgj("sso", "user", "list")
-        except (RuntimeError, ValueError):
-            users = []
         net = self.card(T("Схема мережі"), T("Хаб, локації і пристрої з ключами"),
-                        f'<div class="map">{self.netmap(st)}</div><div class="msys">{self.netlist(st)}</div>', cls="map-card")
+                        f'<div class="map">{self.netmap(st)}</div><div class="msys">{self.netlist(st)}</div>',
+                        f'<div class="lgs only-js"><div class="way">{T("до хаба")}</div><div class="way f1">{T("від хаба")}</div></div>', cls="map-card")
         body = (self.first_steps(locs, nsites, live)
-                + net + f'<div class="grid g83">{self.sites_card(sites)}{self.users_card(users)}</div>'
-                + f'<div class="grid g75">{self.log_card(log, n, cat, client)}{self.server_card(v)}</div>')
+                + net + self.vitals(v) + f'<div class="grid even">{self.attention(st, v)}{self.recent(wgj("log", "-n", "6"))}</div>')
         return self.layout(s, T("Огляд"), hero, body, "home", cls)
 
     @staticmethod
@@ -2680,88 +2687,79 @@ class H(http.server.BaseHTTPRequestHandler):
                 + (f"<p>{sub}</p>" if sub else "") + (f'<div class="card-action">{action}</div>' if action else "")
                 + f"</header><section>{body}</section></section>")
 
-    def server_card(self, v):
-        more = f'<a class="btn" data-variant="ghost" data-size="sm" href="/settings#vps">{T("Керувати")}</a>'
-        if not v:
-            return self.card(T("Сервер"), "", f'<p class="muted">{T("Немає даних про сервер.")}</p>', more)
-        days = v["uptime"] // 86400
-        sub = T("{0}, ядро {1}. Працює без перезавантаження {2} дн.", e(v['os']), e(v['kernel']), days) if days else \
-            T("{0}, ядро {1}. Перезавантажено сьогодні.", e(v['os']), e(v['kernel']))
-        meters = [(T("Диск"), T("вільно {0}", human(v['disk_total'] - v['disk_used'])), v["disk_pct"]),
-                  (T("Пам'ять"), T("з {0}", human(v['mem_total'])), v["mem_pct"]),
-                  (T("Навантаження"), f"{v['load'][0]:.2f} · " + T("ядер {0}", v['cpus']),
-                   min(100, v["load"][0] / max(1, v["cpus"]) * 100))]
-        out = ["".join(f'<div class="meter"><div><span>{e(a)}</span><span>{e(b)}</span></div>'
-                       f'<progress class="bar{" hot" if p >= 85 else ""}" max="100" value="{p:.0f}">{p:.0f}%</progress></div>'
-                       for a, b, p in meters)]
-        svc = "".join(f'<span class="pill {"ok" if st_ == "active" else "bad"}" title="{e(n)}">{e(self.SVC_NAMES.get(n, n))}</span>'
-                      for n, st_ in v.get("services", {}).items())
-        out.append(f'<div class="pills svc">{svc}</div>')
-        b = v.get("backup") or {}
-        upd = v.get("updates")
-        rows = [(T("Остання копія"), (fmt_ts(b["last_ok"]) if b.get("last_ok") else T("ще не було")) if b.get("configured")
-                 else T("не налаштовано"), "" if b.get("configured") and not b.get("last_error") else "warn"),
-                (T("Оновлення"), T("не вдалося перевірити") if upd is None else
-                 T("доступно {0}, з них безпеки {1}", upd, v['security']) if upd else T("система оновлена"),
-                 "warn" if upd and v.get("security") else ""),
-                (T("Перезавантаження"), T("потрібне з {0}", fmt_ts(v['reboot_since'])[:10]) if v["reboot"] else T("не потрібне"),
-                 "warn" if v["reboot"] else "")]
-        out.append('<dl class="kv">' + "".join(f'<dt class="{w}">{e(k)}</dt><dd class="{w}">{e(x)}</dd>' for k, x, w in rows) + "</dl>")
-        out += [f'<div class="note {"bad" if i["level"] == "bad" else "warn" if i["level"] == "warn" else ""}">{e(i["text"])}</div>'
-                for i in v.get("issues", [])]
-        out.insert(0, f'<div class="now only-js" data-now hidden><span>{T("Трафік зараз")}</span><b class="lv" data-lv="*"></b>'
-                      '<svg viewBox="0 0 300 44" preserveAspectRatio="none" aria-hidden="true"><path class="cl c1"/><path class="cl c2"/></svg></div>')
-        return self.card(T("Сервер ") + e(v["host"]), sub, "".join(out), more)
+    def vitals(self, v):
+        """Four equal tiles under the map: the traffic of the last minute and the server."""
+        out = [f'<a class="vit only-js" href="/keys"><span>{T("Трафік зараз")}</span><b class="lv" data-lv="*"></b><span class="now" data-now>'
+               '<svg viewBox="0 0 300 34" preserveAspectRatio="none" aria-hidden="true"><path class="cl c1"/><path class="cl c2"/></svg></span></a>']
+        if v:
+            load = min(100, v["load"][0] / max(1, v["cpus"]) * 100)
+            for name, val, sub, p in (
+                    (T("Диск"), f"{v['disk_pct']:.0f}%", T("вільно {0}", human(v["disk_total"] - v["disk_used"])), v["disk_pct"]),
+                    (T("Пам'ять"), f"{v['mem_pct']:.0f}%", T("з {0}", human(v["mem_total"])), v["mem_pct"]),
+                    (T("Навантаження"), f"{v['load'][0]:.2f}", T("ядер {0}", v["cpus"]), load)):
+                out.append(f'<a class="vit" href="/settings#vps"><span>{name}</span><b>{val}</b><span>{e(sub)}</span>'
+                           f'<progress class="bar{" hot" if p >= 85 else ""}" max="100" value="{p:.0f}">{p:.0f}%</progress></a>')
+        return f'<div class="vits">{"".join(out)}</div>'
 
-    def sites_card(self, sites):
-        if not sites:
-            return self.card(T("Сайти"), "", T("<p class=\"muted\">Сайтів ще немає. <a href=\"/sites#add\">Додати сайт</a></p>"))
-        rows = []
-        for x in sites:
-            h = x.get("health") or {}
-            st_ = (f'{dot("ok")}{T("{0} мс", h.get("ms"))}' if h.get("ok") else
-                   f'{dot("bad")}{T("не відповідає")}' if h else f'{dot("idle")}{T("ще не перевірено")}')
-            acc = (T("<span class=\"pill warn\">публічний</span>") if x.get("public") else '<span class="pill vpn">VPN</span>') + \
-                (' <span class="pill sso">SSO</span>' if x.get("sso") else "")
-            rows.append(f'<tr><td><a href="/s/{x["name"]}">{e(x["name"])}</a></td><td>{acc}</td><td data-s="{h.get("ms") or 0 if h.get("ok") else 1e6 if h else 1e7:.0f}">{st_}</td>'
-                        f'<td class="muted">{e(self.where(x))}</td></tr>')
-        return self.card(T("Сайти"), T("Стан і де розміщено"),
-                         f'<div class="table-container"><table class="table" data-sort><thead><tr><th>{T("Сайт")}</th><th>{T("Доступ")}</th>'
-                         f'<th>{T("Відповідь")}</th><th>{T("Де")}</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>',
-                         f'<a class="btn" data-variant="ghost" data-size="sm" href="/sites">{T("Усі сайти")}</a>')
-
-    def users_card(self, users):
-        if not users:
-            body = T("<p class=\"muted\">Користувачів ще немає. <a href=\"/users#add\">Додати</a></p>")
+    def attention(self, st, v):
+        """What needs a person, the worst first, each line leading to where it is fixed."""
+        topo, out = st["topology"], []
+        if st["wg0"] != "ok":
+            out.append(("bad", T("WireGuard на VPS не працює"), "/settings#vps"))
+        if st["caddy"] != "ok":
+            out.append(("bad", T("Caddy не працює"), "/settings#vps"))
+        out += [("bad", T("{0} без зв'язку", l.get("title") or l["name"]), f'/l/{l["name"]}') for l in st["locations"] if l["state"] == "down"]
+        own = [x for g in topo["locations"].values() for x in g] + topo["vps"] + topo["other"] + [x for d in topo["devices"] if d["online"] for x in d["sites"]]
+        out += [("warn", T("{0}: підозріла активність", n), f"/c/{n}") for n in st["suspects"]]
+        out += [("bad", T("{0} не відповідає", x["name"]), item_href(x)) for x in own if x["ok"] is False]
+        out += [("warn", T("{0}: скоро автовідкликання", n), f"/c/{n}") for n in st["expiring"]]
+        if st.get("cert_days") is not None and st["cert_days"] <= 14:
+            out.append(("warn", T("сертифікат закінчується через {0} дн", st["cert_days"]), "/settings#vps"))
+        if v:
+            out += [("bad" if i["level"] == "bad" else "warn", i["text"], "/settings#vps") for i in v.get("issues", []) if i["level"] in ("bad", "warn")]
         else:
-            body = '<div class="rows">' + "".join(
-                f'<a class="row" href="/users/{e(u["name"])}"><span class="ava">{e(u["display"][:1].upper())}</span>'
-                f'<span><b>{e(u["display"])}</b><br><span class="muted small">{e(u["name"])} · {e(SSO_ROLE_SHORT[u["role"]])}</span></span>'
-                f'<span class="end muted small">' + (T("вимкнено") if u["disabled"] else T("ключів: {0}", len(u["keys"]))) + "</span></a>"
-                for u in users) + "</div>"
-        return self.card(T("Користувачі SSO"), T("Роль і прив'язані ключі"), body,
-                         f'<a class="btn" data-variant="ghost" data-size="sm" href="/users">{T("Усі")}</a>')
+            out.append(("warn", T("Немає даних про сервер."), "/settings#vps"))
+        out.sort(key=lambda x: x[0] != "bad")
+        more = len(out) - 6
+        body = ('<div class="att">' + "".join(f'<a class="{k}" href="{h}"><span class="dot {k}"></span><span>{e(x[:1].upper() + x[1:])}</span>{icon("arrow-right")}</a>'
+                                              for k, x, h in out[:6]) + "</div>" + (T("<p class=\"hint\">і ще {0}</p>", more) if more > 0 else "") if out else
+                f'<div class="calm">{icon("circle-check")}<b>{T("Усе гаразд")}</b><span>{T("Збоїв, підозрілих ключів і термінових оновлень немає.")}</span></div>')
+        return self.card(T("Потребує уваги"), "", body)
 
-    def log_card(self, items, n, cat, client):
+    def recent(self, items):
+        return self.card(T("Останні події"), "", self.events(items[-6:]),
+                         f'<a class="btn" data-variant="ghost" data-size="sm" href="/log">{T("Увесь журнал")}</a>')
+
+    def page_log(self, s, cat="", client="", n=""):
+        cat = cat if cat in CAT else ""
+        client = client if client and KEY_RE.match(client) else ""
+        try:
+            n = max(self.LOG_STEP, min(300, int(n)))
+        except ValueError:
+            n = self.LOG_STEP
+        largs = ("log", "-n", str(n + 1)) + (("--client", client) if client else ()) + (("--cat", cat) if cat else ())
+        prefetch(("status",), largs)
+        items = wgj(*largs)
         more = len(items) > n
         items = items[-n:] if more else items
         base = {"client": client} if client else {}
 
         def href(**kw):
             q = {k: v for k, v in {**base, **kw}.items() if v}
-            return "/" + ("?" + urllib.parse.urlencode(q) if q else "") + "#log"
+            return "/log" + ("?" + urllib.parse.urlencode(q) if q else "")
         fl = (f'<a class="{"on" if not cat else ""}" href="{href()}">{T("Усі")}</a>'
               + "".join(f'<a class="{"on" if cat == k else ""}" href="{href(cat=k)}">{e(v)}</a>' for k, v in CAT.items()))
-        sub = (T("Події ключа {0}", e(client)) + f' · <a href="{"/" + ("?cat=" + cat if cat else "")}#log">{T("усі ключі")}</a>'
+        sub = (T("Події ключа {0}", e(client)) + f' · <a href="{"/log" + ("?cat=" + cat if cat else "")}">{T("усі ключі")}</a>'
                if client else T("Події ключів, сайтів, SSO і сервера"))
         tail = (f'<p class="more"><a class="btn" data-variant="outline" href="{href(cat=cat, n=str(n + 50))}">{T("Показати ще")}</a></p>'
                 if more and n < 300 else "")
         kn = T("ім'я ключа")
-        flt = ('<form method="get" action="/" class="logf">' + (f'<input type="hidden" name="cat" value="{cat}">' if cat else "")
+        flt = ('<form method="get" action="/log" class="logf">' + (f'<input type="hidden" name="cat" value="{cat}">' if cat else "")
                + f'<input class="input" type="search" name="client" placeholder="{kn}" value="{e(client)}" '
                f'aria-label="{kn}"><button class="btn" data-variant="outline">{T("Показати")}</button></form>')
-        return self.card(T("Журнал"), sub, f'<div class="filters">{fl}</div>{flt}'
-                         + self.events(items, T("Подій за цим фільтром немає.")) + tail, cid="log")
+        hero = self.hero(T("Журнал"), sub, small=True)
+        return self.layout(s, T("Журнал"), hero, f'<div class="bar"><div class="filters">{fl}</div>{flt}</div><section>'
+                           + self.events(items, T("Подій за цим фільтром немає.")) + "</section>" + tail, "log", self.sys_state()[0])
 
     # -- keys
     def page_keys(self, s, flt=""):
@@ -3439,7 +3437,7 @@ class H(http.server.BaseHTTPRequestHandler):
                            f'<span class="muted">{e(" ".join(v for v in (x.get("cc", ""), x.get("city", "")) if v) or T("невідомо"))}'
                            f'{(", " + e(x["org"])) if x.get("org") else ""}</span></div>' for x in reversed(hist[-15:]))
             parts.append(T("<section><h2>Історія адрес</h2><div class=\"lines\">{0}</div></section>", rows))
-        parts.append(T("<section><h2>Події <a href=\"/?client={0}#log\">усі</a></h2>{1}</section>", name, self.events(log)))
+        parts.append(T("<section><h2>Події <a href=\"/log?client={0}\">усі</a></h2>{1}</section>", name, self.events(log)))
         if live and not c.get("guest"):
             parts.append(self.role_block(s, name, c, cs))
         if live and not c.get("guest"):

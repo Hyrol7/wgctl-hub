@@ -155,8 +155,9 @@ d.addEventListener('visibilitychange',function(){if(bare||!body.hasAttribute('da
 var src=null,live=0,ver=null,heard=0,tries=0,due=0,P={};WG.live=P;
 var unit=function(v){var u=['B','KiB','MiB','GiB','TiB'],i=0;while(v>=1000&&i<4){v/=1024;i++}return (i?v.toFixed(v<10?1:0):Math.round(v))+' '+u[i]+L.ps};
 var speed=function(k){if(k!=='*')return P[k]&&[P[k][3],P[k][4]];var a=0,b=0,n=0;Object.keys(P).forEach(function(x){if(x[0]!=='c')return;n++;a+=P[x][3];b+=P[x][4]});return n?[a,b]:null};WG.speed=speed;WG.unit=unit;
+var glue=function(n){return unit(n).replace(' ','\u00a0').replace('/','/\u2060')};
 /* ↓ what the hub receives, ↑ what it sends, as in the tables */
-WG.show=function(){$$('[data-lv]').forEach(function(e){var k=e.getAttribute('data-lv'),v=live===1&&speed(k),t=v&&(k==='*'||v[0]+v[1]>0)?'↓ '+unit(v[0])+'  ↑ '+unit(v[1]):'';if(e.textContent!==t)e.textContent=t})};
+WG.show=function(){$$('[data-lv]').forEach(function(e){var k=e.getAttribute('data-lv'),v=live===1&&speed(k),t=v&&(k==='*'||v[0]+v[1]>0)?'↓\u00a0'+glue(v[0])+'  ↑\u00a0'+glue(v[1]):'';if(e.textContent!==t)e.textContent=t})};
 var unplug=function(){if(src){src.close();src=null}clearTimeout(due);due=0};
 var plug=function(){if(src||bare||d.hidden||!window.EventSource||!body.hasAttribute('data-live'))return;src=new EventSource('/api/live');heard=Date.now();
 src.onmessage=function(ev){var j=JSON.parse(ev.data);heard=Date.now();tries=0;if(j.off){if(live!==-1){live=-1;WG.show();next()}return}
@@ -166,13 +167,31 @@ if(j.v){if(ver&&ver!==j.v&&!due)due=setTimeout(function(){due=0;refresh()},400);
 src.addEventListener('bye',function(){unplug();d.dispatchEvent(new Event('wg:bye'))});
 src.onerror=function(){unplug();if(live!==-1){live=-1;WG.show();next()}setTimeout(plug,Math.min(60000,2000*Math.pow(2,tries++)))}};
 d.addEventListener('wg:lost',function(){bare=true;unplug()});
-/* the last minute of traffic on the overview, and the links of the map that carry some right now */
-var H=[],MIN=60;
-var now=function(){var on=live===1,v=on&&speed('*');
-$$('.flow').forEach(function(l){var s=on&&speed(l.getAttribute('data-flow')),x=s&&s[0]+s[1]>=1000;l.classList.toggle('on',!!x);l.classList.toggle('fast',!!x&&s[0]+s[1]>5e5)});
-$$('[data-now]').forEach(function(b){b.hidden=!v;if(!v)return;var top=Math.max.apply(0,H.map(function(p){return Math.max(p[0],p[1])}).concat(2000));
-$$('path',b).forEach(function(p,i){p.setAttribute('d',H.map(function(q,j){return (j?'L':'M')+((MIN-H.length+j)*300/(MIN-1)).toFixed(1)+' '+(42-40*q[i]/top).toFixed(1)}).join(''))})})};
-d.addEventListener('wg:tick',function(){var v=speed('*');H.push(v||[0,0]);if(H.length>MIN)H.shift();now()});d.addEventListener('wg:live',now);
+/* the last minute of traffic, and the links of the map: a lane per direction, wider and quicker with more traffic */
+var H={},MIN=60,calm=matchMedia('(prefers-reduced-motion:reduce)');
+var spark=function(box,q){var top=Math.max.apply(0,q.map(function(p){return Math.max(p[0],p[1])}).concat(2000));
+$$('path',box).forEach(function(p,i){p.setAttribute('d',q.map(function(v,j){return (j?'L':'M')+((MIN-q.length+j)*300/(MIN-1)).toFixed(1)+' '+(32-30*v[i]/top).toFixed(1)}).join(''))})};
+var lanes=function(tick){$$('.flow').forEach(function(l){var s=live===1&&speed(l.getAttribute('data-flow')),v=s?s[+l.getAttribute('data-i')]:0;
+if(v>=1000)l._n=3;else if(tick||!s)l._n=s?(l._n||0)-1:0;l.classList.toggle('on',l._n>0);if(v<1000)return;
+var k=Math.min(4,Math.log(v/1000)/Math.LN10);l.style.strokeWidth=(2.4+1.4*k).toFixed(1);
+if(!calm.matches&&l.getAnimations)l.getAnimations().forEach(function(a){if(a.animationName==='flow')a.updatePlaybackRate(.8+.5*k)})})};
+var now=function(tick){lanes(tick===true);$$('[data-now]').forEach(function(b){spark(b,H['*']||[])});tip()};
+d.addEventListener('wg:tick',function(){Object.keys(P).concat('*').forEach(function(k){var q=H[k]||(H[k]=[]);q.push(speed(k)||[0,0]);if(q.length>MIN)q.shift()});now(true)});
+d.addEventListener('wg:live',now);
+
+/* a place on the map that is pointed at: its name, state and live numbers */
+var spot=null;
+var tip=function(){var m=$('.map'),b=m&&$('.map-tip',m);if(spot&&!spot.isConnected)spot=null;if(!spot||!m){if(b)b.classList.remove('on');return}
+if(!b){b=el(d,'div','map-tip');b.setAttribute('aria-hidden','true');b.innerHTML='<b></b><span></span><dl><dt class="t0"></dt><dd></dd><dt class="t1"></dt><dd></dd></dl><svg viewBox="0 0 300 34" preserveAspectRatio="none"><path class="cl c1"/><path class="cl c2"/></svg><small></small>';
+$$('dt',b)[0].textContent=L.tohub;$$('dt',b)[1].textContent=L.fromhub;m.appendChild(b)}
+var k=spot.getAttribute('data-k'),v=k&&live===1&&speed(k),q=P[k],dd=$$('dd',b),size=function(n){return unit(n).replace(L.ps,'')};
+$('b',b).textContent=spot.getAttribute('data-t');$('span',b).textContent=spot.getAttribute('data-s');$('dl',b).hidden=!v;$('svg',b).toggleAttribute('hidden',!v);
+if(v){dd[0].textContent=unit(v[0]);dd[1].textContent=unit(v[1]);spark(b,H[k]||[])}
+$('small',b).textContent=v&&q?L.total+': ↓ '+size(q[1])+'  ↑ '+size(q[2]):'';
+var c=($('.pl,.hubr,.dv,.dt',spot)||spot).getBoundingClientRect(),o=m.getBoundingClientRect(),x=c.left+c.width/2-o.left,y=c.top-o.top-b.offsetHeight-10;
+if(c.top-b.offsetHeight<10)y=c.bottom-o.top+10;b.style.left=Math.max(4,Math.min(o.width-b.offsetWidth-4,x-b.offsetWidth/2))+'px';b.style.top=y+'px';b.classList.add('on')};
+var point=function(ev){var a=ev.target.closest&&ev.target.closest('.map a[data-t]');if(a!==spot){spot=a;tip()}};
+d.addEventListener('pointerover',point);d.addEventListener('focusin',point);d.documentElement.addEventListener('pointerleave',function(){spot=null;tip()});
 
 /* ---- lists: search as you type, tables sorted by a click on a heading; both survive the background refresh ---- */
 var ORD={};

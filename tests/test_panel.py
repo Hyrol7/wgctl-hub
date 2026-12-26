@@ -123,7 +123,7 @@ def test_negative_content_length(panel):
 
 def test_pages_render_in_english(panel):
     c, _ = logged_in(panel)
-    for p in ("/", "/?cat=security", "/keys", "/keys?f=online", "/keys?f=server", "/keys/new", "/sites", "/s/nas",
+    for p in ("/", "/log", "/log?cat=security", "/keys", "/keys?f=online", "/keys?f=server", "/keys/new", "/sites", "/s/nas",
               "/services", "/c/phone", "/settings", "/locations", "/l/home", "/users", "/access", "/access?tab=users",
               "/access?tab=check&k=phone&s=nas"):
         st, _, t, _ = c.req("GET", p)
@@ -250,7 +250,7 @@ def test_underscore_key_on_site_and_log_pages(panel):
     c, tok = logged_in(panel)
     c.req("POST", "/access/apply", {"csrf": tok, "tab": "keys", "on": ["key|phone|s|nas", "key|macbook_m2|s|nas"]})
     assert "nas" in panel.hub.state()["clients"]["macbook_m2"]["sites"]
-    st, _, t, _ = c.req("GET", "/?client=macbook_m2")
+    st, _, t, _ = c.req("GET", "/log?client=macbook_m2")
     assert st == 200 and "Traceback" not in t
 
 
@@ -395,9 +395,9 @@ def test_apps_oidc(panel):
 
 
 def test_old_addresses_redirect(panel):
-    """1.x addresses keep working: the log is on the overview, server and OIDC apps are in the settings."""
+    """Old addresses keep working: the log is a page again, server and OIDC apps are in the settings."""
     c, tok = logged_in(panel)
-    for old, new in (("/log", "/#log"), ("/log?client=phone&cat=security", "/?client=phone&cat=security#log"),
+    for old, new in (("/?client=phone&cat=security", "/log?client=phone&cat=security"),
                      ("/server", "/settings#vps"), ("/apps", "/settings#sso"), ("/new", "/keys/new"),
                      ("/?f=server", "/keys?f=server"), ("/c/phone/conf", "/c/phone")):
         st, loc, _, _ = c.req("GET", old)
@@ -408,15 +408,30 @@ def test_old_addresses_redirect(panel):
 
 
 def test_overview_is_read_only(panel):
-    """The overview shows state, server, sites, users and the log, and has no form that changes anything."""
+    """The overview: the map, the server, what needs attention and the latest events, and no form that changes anything."""
     c, _ = logged_in(panel)
     st, _, t, _ = c.req("GET", "/")
     main = t.split('<main class="main">', 1)[1].split("</main>", 1)[0]
-    assert st == 200 and 'id="log"' in main and "Network map" in main and "<table" in main
+    assert st == 200 and all(x in main for x in ("Network map", "Needs attention", "Latest events")) and "<table" not in main
     assert not re.search(r'<form[^>]*method="post"', main, re.I), "no POST forms on the overview"
     assert 'action="/logout"' in t, "only the sidebar has the sign-out form"
-    st, _, t, _ = c.req("GET", "/?cat=security&n=999")
-    assert st == 200 and 'class="on" href="/?cat=security#log"' in t
+    st, _, t, _ = c.req("GET", "/log?cat=security&n=999")
+    assert st == 200 and 'class="on" href="/log?cat=security"' in t
+
+
+def test_overview_attention_and_map_links(panel):
+    """A site that does not answer is named with a link; a link of the map has a lane per direction."""
+    hub = panel.hub
+    c, _ = logged_in(panel)
+    hub.run("site", "add", "wiki", "http://127.0.0.1:8800")
+    st = hub.state()
+    st["sites"]["wiki"]["health"] = {"ok": False, "ts": int(time.time())}
+    (hub.root / "etc/wgctl/state.json").write_text(json.dumps(st))
+    main = c.req("GET", "/")[2].split('<main class="main">', 1)[1]
+    for k in hub.state()["clients"]:
+        assert re.findall(rf'data-flow="c/{k}" data-i="(\d)"', main) == ["0", "1"], "to the hub and from it"
+        assert f'data-k="c/{k}"' in main
+    assert re.search(r'<a class="bad" href="/s/wiki">.*?Wiki ', main)
 
 
 def test_navigation_and_new_pages(panel):

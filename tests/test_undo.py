@@ -97,4 +97,4 @@ def test_lists_can_be_sorted_and_searched(panel, hub_en):
     c = Client(panel)
     c.login()
     assert "data-find" in c.req("GET", "/sites")[2]
-    assert "<table class=\"table\" data-sort>" in c.req("GET", "/")[2]
+    assert "<table class=\"table locs\" data-sort>" in c.req("GET", "/locations")[2]
