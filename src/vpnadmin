@@ -5,7 +5,7 @@
   vpnadmin passwd        change the password (over SSH, without the old password)
   vpnadmin reset-totp    new TOTP secret and new backup codes (if the phone is lost)
   vpnadmin backup-codes  new backup codes
-  vpnadmin reset-keys    remove all passkeys and trusted devices (if a key is lost), ends all sessions
+  vpnadmin reset-keys    remove all passkeys (if a key is lost), ends all sessions
   vpnadmin serve         run the panel on 127.0.0.1:8090 (systemd service)
 
 All VPN logic lives in wgctl; the panel has no sudo and asks wgctl-agent (root, unix socket) to run
@@ -126,8 +126,7 @@ def session_limits(conf=None):
 
 
 IDLE_SEC, MAX_SEC = session_limits()
-TRUST_DAYS = 30                          # "remember this device"
-DEV_COOKIE = COOKIE + "-dev"
+DEV_COOKIE = COOKIE + "-dev"             # "remember this device" of 1.10-1.16: only removed now
 INACTIVE_DAYS = int(cfg("policy", "inactive_days", 60))      # as in wgctl
 FAIL_LIMIT, FAIL_WINDOW = 5, 15 * 60
 FRESH_SEC = 5 * 60                       # after a TOTP code, critical actions need no repeat for this long
@@ -435,46 +434,23 @@ def wa_ready(auth):
     return HAVE_CRYPTO and bool(auth.get("webauthn"))
 
 
-# ---- trusted devices: an HMAC-signed cookie, bound to the WG admin address and to the auth epoch ----
-def dev_key(auth):
-    if not auth.get("device_key"):
-        auth["device_key"] = secrets.token_hex(32)
-    return bytes.fromhex(auth["device_key"])
+def drop_trusted(auth):
+    """1.10-1.16 could remember a device for 30 days and then skip the password. Where one signs in from decides now."""
+    auth.pop("trusted", None)
+    auth.pop("device_key", None)
 
 
-def dev_sign(auth, payload):
-    raw = b64u(json.dumps(payload, separators=(",", ":")).encode())
-    return raw + "." + b64u(hmac.new(dev_key(auth), raw.encode(), hashlib.sha256).digest())
+KNOWN_MAX = 50
 
 
-def dev_cookie(auth, ip, ua, now=None):
-    """Remembers this device: a record in auth.json (to list and forget it) and the signed cookie value."""
-    now = int(now or time.time())
-    auth["trusted"] = [d for d in auth.get("trusted", []) if d.get("until", 0) > now][-19:]
-    did = secrets.token_urlsafe(9)
-    auth["trusted"].append({"id": did, "ip": ip, "ua": ua[:120], "added": now, "until": now + TRUST_DAYS * 86400, "used": now})
-    return dev_sign(auth, {"d": did, "ip": ip, "e": auth.get("epoch", 1), "x": now + TRUST_DAYS * 86400})
-
-
-def dev_check(auth, value, ip, now=None):
-    """The trusted-device record for a cookie value, or None (forged, expired, another IP, older epoch, forgotten)."""
-    now = now or time.time()
-    if not value or "." not in value or not auth.get("device_key"):
-        return None
-    raw, sig = value.rsplit(".", 1)
-    good = b64u(hmac.new(dev_key(auth), raw.encode(), hashlib.sha256).digest())
-    if not same(sig, good):
-        return None
-    try:
-        p = json.loads(unb64u(raw))
-    except (WebAuthnError, ValueError):
-        return None
-    if not isinstance(p, dict) or p.get("x", 0) < now or p.get("ip") != ip or p.get("e") != auth.get("epoch", 1):
-        return None
-    d = next((d for d in auth.get("trusted", []) if d.get("id") == p.get("d")), None)
-    if not d or d.get("until", 0) < now or d.get("ip") != ip:
-        return None
-    return d
+def new_place(auth, who, ip):
+    """Remembers where a sign-in came from; True the first time (a stronger notification)."""
+    key, known = f"{who}|{ip}", auth.setdefault("known", {})
+    first = key not in known
+    known[key] = int(time.time())
+    for k in sorted(known, key=known.get)[:-KNOWN_MAX]:
+        known.pop(k)
+    return first
 
 
 _auth_lock = threading.Lock()
@@ -572,12 +548,13 @@ def cli_reset_totp():
 
 def cli_reset_keys():
     auth = load_auth()
-    n, d = len(auth.get("webauthn", [])), len(auth.get("trusted", []))
-    auth["webauthn"], auth["trusted"] = [], []
+    n = len(auth.get("webauthn", []))
+    auth["webauthn"] = []
+    drop_trusted(auth)
     auth["epoch"] = auth.get("epoch", 1) + 1
     save_auth(auth)
-    event(T("Через SSH видалено всі ключі входу ({0}) і довірені пристрої ({1})", n, d), "critical", "🔑")
-    print(T("Видалено ключів входу: {0}, довірених пристроїв: {1}. Усі сесії завершено.", n, d))
+    event(T("Через SSH видалено всі ключі входу ({0})", n), "critical", "🔑")
+    print(T("Видалено ключів входу: {0}. Усі сесії завершено.", n))
     print(T("Вхід: пароль і код із застосунку. Новий ключ додайте в Налаштуваннях → Панель."))
 
 
@@ -935,7 +912,10 @@ for _fn in sorted(os.listdir(f"{SHARE}/static/fonts")):
 
 # ---- sessions and protection -----------------------------------------------
 SESSIONS = {}
-FAILS = {}
+FAILS = {}                               # address -> times of failed sign-ins
+LOCKS = {}                               # address -> [lockouts in a row, locked until]
+SHARED_FAILS = []                        # failures from addresses without a key or a pinned device behind them
+LOCK_STEPS = (15 * 60, 3600, 4 * 3600)   # each lockout in a row is longer; a sign-in or a quiet day starts over
 _lock = threading.Lock()
 
 
@@ -957,23 +937,69 @@ def new_session(ip, ua, epoch, how=""):
     return tok
 
 
-def failed(ip):
-    """Records a failure; returns the number of failures from this IP within the window."""
+def failed(ip, shared=False):
+    """Records a failed sign-in -> (failures from this address, seconds it is locked for now or 0).
+    shared: nobody in particular stands behind the address (a location's router)."""
     t = time.time()
     with _lock:
         for k in [k for k, v in FAILS.items() if not v or v[-1] < t - FAIL_WINDOW]:
             FAILS.pop(k, None)
-        FAILS.setdefault(ip, []).append(t)
-        FAILS[ip] = [x for x in FAILS[ip] if x > t - FAIL_WINDOW]
-        return len(FAILS[ip])
+        for k in [k for k, v in LOCKS.items() if v[1] < t - 86400]:
+            LOCKS.pop(k, None)
+        if shared:
+            SHARED_FAILS[:] = [x for x in SHARED_FAILS if x > t - FAIL_WINDOW] + [t]
+        mine = FAILS[ip] = [x for x in FAILS.get(ip, []) if x > t - FAIL_WINDOW] + [t]
+        if len(mine) < FAIL_LIMIT:
+            return len(mine), 0
+        FAILS.pop(ip)
+        n = LOCKS.get(ip, [0, 0])[0]
+        sec = LOCK_STEPS[min(n, len(LOCK_STEPS) - 1)]
+        LOCKS[ip] = [n + 1, t + sec]
+        return FAIL_LIMIT, sec
 
 
-def locked(ip):
+def locked(ip, shared=False):
+    """Seconds until sign-in is possible from this address again (0: now). Many failures from shared addresses close
+    them all for a while, but never the sign-in with an admin key or from a pinned device."""
     t = time.time()
     with _lock:
-        mine = [x for x in FAILS.get(ip, []) if x > t - FAIL_WINDOW]
-        total = sum(1 for v in FAILS.values() for x in v if x > t - FAIL_WINDOW)
-    return len(mine) >= FAIL_LIMIT or total >= FAIL_LIMIT * 4
+        left = LOCKS.get(ip, [0, 0])[1] - t
+        if shared:
+            recent = [x for x in SHARED_FAILS if x > t - FAIL_WINDOW]
+            if len(recent) >= FAIL_LIMIT * 4:
+                left = max(left, recent[-FAIL_LIMIT * 4] + FAIL_WINDOW - t)
+    return max(0, int(left + 0.999)) if left > 0 else 0
+
+
+def lock_text(sec):
+    m = (sec + 59) // 60
+    return T("Забагато невдалих спроб. Спробуйте через {0}.", T("{0} хв", m) if m < 60 else T("{0} год", (m + 59) // 60))
+
+
+def signed_in_ok(ip):
+    with _lock:
+        FAILS.pop(ip, None)
+        LOCKS.pop(ip, None)
+
+
+def login_zone(ip):
+    """Who stands behind an address that opened the panel -> (kind, name).
+    "key": a WireGuard key with admin rights, "device": a pinned admin device of a location: a passkey alone signs in.
+    "shared": anything else that wgctl lets in (a whole location): login, password and a second factor.
+    If wgctl does not answer, the address counts as shared: the stricter sign-in."""
+    try:
+        c = next((c for c in wgj("list") if c["ip"] == ip and c["status"] == "active" and c["admin"]), None)
+        if c:
+            return "key", c["name"]
+        for l in wgj("location", "list"):
+            d = next((d for d in l.get("devices") or [] if d["ip"] == ip), None)
+            if d:
+                return ("device" if d["admin"] and d["verified"] else "shared"), f"{l['name']}/{d['name']}"
+            if l.get("ip") == ip:
+                return "shared", l["name"]
+    except (RuntimeError, ValueError, KeyError, TypeError):
+        pass
+    return "shared", ""
 
 
 # ---- HTTP ------------------------------------------------------------------
@@ -1023,6 +1049,11 @@ class H(http.server.BaseHTTPRequestHandler):
             epoch = -1
         if t - s["seen"] > IDLE_SEC or t - s["created"] > MAX_SEC or s["epoch"] != epoch:
             SESSIONS.pop(tok, None)
+            return None, None
+        if s["ip"] != self.ip():                           # the cookie works only where the sign-in was made
+            if not s.get("moved"):
+                s["moved"] = True
+                event(T("Сесію панелі з {0} відкрито з іншої адреси {1}: доступ не надано", s["ip"], self.ip()), "warning", "🛡")
             return None, None
         if self.headers.get("X-Refresh") != "idle":       # an open page nobody touches does not keep the session alive
             s["seen"] = t
@@ -1356,31 +1387,52 @@ class H(http.server.BaseHTTPRequestHandler):
     def send_json(self, obj, code=200, headers=None):
         self.send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", headers)
 
-    def signed_in(self, auth, ip, how, dev_val=None, flash=None):
-        """A new session after a full sign-in -> Set-Cookie headers (session, and the trusted device if asked)."""
+    def signed_in(self, auth, ip, how, flash=None):
+        """A new session after a full sign-in -> Set-Cookie headers."""
+        signed_in_ok(ip)
         tok = new_session(ip, self.headers.get("User-Agent", ""), auth.get("epoch", 1), how)
         if flash:
             self.flash(SESSIONS[tok], *flash)
         hdr = [("Set-Cookie", f"{COOKIE}={tok}; Path=/; Secure; HttpOnly; SameSite=Strict")]
-        if dev_val:
-            hdr.append(("Set-Cookie", f"{DEV_COOKIE}={dev_val}; Path=/; Max-Age={TRUST_DAYS * 86400}; Secure; HttpOnly; SameSite=Strict"))
+        if self.cookie_val(DEV_COOKIE):
+            hdr.append(("Set-Cookie", f"{DEV_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"))
         return hdr
 
-    def login_failed(self, n, ip):
+    @staticmethod
+    def login_event(who, ip, what, first, critical=False):
+        """Every sign-in is reported; the first one from a new place, and a way around the keys, as critical."""
+        text = T("Вхід у панель: {0} ({1}), {2}", who or T("невідомий пристрій"), ip, what)
+        if first:
+            text += ". " + T("Звідси входять уперше. Якщо це не ви, натисніть «Вийти скрізь» і змініть пароль")
+        event(text, "critical" if first or critical else "warning", "🔓")
+
+    @staticmethod
+    def login_failed(n, sec, ip, who):
         # only the first failure and the lockout go to Signal, no spam during brute force
-        if n == 1:
-            event(T("Невдала спроба входу в панель з {0}", ip), "warning", "🔐")
-        elif n == FAIL_LIMIT:
-            event(T("Вхід із {0} заблоковано на 15 хв: {1} невдалих спроб", ip, n), "critical", "⛔")
+        if sec:
+            event(T("Вхід із {0} заблоковано на {1}: {2} невдалих спроб", f"{who} ({ip})" if who else ip,
+                    T("{0} хв", sec // 60) if sec < 3600 else T("{0} год", sec // 3600), n), "critical", "⛔")
+        elif n == 1:
+            event(T("Невдала спроба входу в панель з {0}", f"{who} ({ip})" if who else ip), "warning", "🔐")
+
+    @staticmethod
+    def pw_ok(auth, f):
+        """Login and password; scrypt always runs, so the response time does not reveal which one was wrong."""
+        ok = check_pw(auth["pw"], str(f.get("password", ""))[:1024])
+        return same(str(f.get("user", "")).strip().lower()[:64], auth.get("user", "admin").lower()) and ok
 
     def login_wa(self, path):
-        """Passkey sign-in: /login/wa/options gives a challenge, /login/wa checks the assertion."""
+        """Passkey sign-in: /login/wa/options gives a challenge, /login/wa checks the assertion. With an admin key or
+        from a pinned admin device the passkey is enough, elsewhere it is the second factor after login and password."""
         ip = self.ip()
         if not self.same_origin():
             return self.send_json({"error": T("Запит відхилено")}, 403)
         f = self.form()
-        if locked(ip):
-            return self.send_json({"error": T("Забагато невдалих спроб. Спробуйте через 15 хвилин.")}, 429)
+        kind, who = login_zone(ip)
+        shared = kind == "shared"
+        wait = locked(ip, shared)
+        if wait:
+            return self.send_json({"error": lock_text(wait)}, 429)
         try:
             auth = load_auth()
         except OSError:
@@ -1402,9 +1454,14 @@ class H(http.server.BaseHTTPRequestHandler):
             ent = LOGIN_CH.pop(str(f.get("cid", "")), None)
         if not ent or t - ent[1] > CH_SEC or ent[2] != ip:
             return self.send_json({"error": T("Час вийшов, спробуйте ще раз")}, 400)
-        dev_val, name = None, ""
+        name, first, n, sec = "", False, 0, 0
         with _auth_lock:
+            # the lockout check is inside the lock: parallel requests cannot bypass the limit
+            wait = locked(ip, shared)
+            if wait:
+                return self.send_json({"error": lock_text(wait)}, 429)
             auth = load_auth()
+            ok = not shared or self.pw_ok(auth, f)
             cred = find_cred(auth, f.get("id", ""))
             try:
                 if not cred:
@@ -1412,98 +1469,88 @@ class H(http.server.BaseHTTPRequestHandler):
                 uh = str(f.get("uh", ""))
                 if uh and not same(uh, auth.get("user_handle", "")):
                     raise WebAuthnError("user handle does not match")
-                cred["count"] = wa_assert(cred, ent[0], unb64u(f.get("cdj")), unb64u(f.get("ad")), unb64u(f.get("sig")))
-                ok = True
+                count = wa_assert(cred, ent[0], unb64u(f.get("cdj")), unb64u(f.get("ad")), unb64u(f.get("sig")))
             except WebAuthnError as ex:
                 sys.stderr.write(f"passkey sign-in from {ip} refused: {ex}\n")
                 ok = False
             if ok:
-                cred["used"] = int(t)
+                cred["count"], cred["used"] = count, int(t)
                 name = cred.get("name", "")
-                dev = dev_check(auth, self.cookie_val(DEV_COOKIE), ip)
-                if dev:
-                    dev["used"] = int(t)
-                elif f.get("remember"):
-                    dev_val = dev_cookie(auth, ip, self.headers.get("User-Agent", ""))
+                first = new_place(auth, who, ip)
+                drop_trusted(auth)
                 save_auth(auth)
             else:
-                n = failed(ip)
+                n, sec = failed(ip, shared)
         if not ok:
-            self.login_failed(n, ip)
-            return self.send_json({"error": T("Ключ не підійшов. Спробуйте ще раз або увійдіть паролем і кодом.")}, 401)
-        event(T("Вхід у панель з {0}: ключ «{1}»", ip, name), "warning", "🔓")
-        return self.send_json({"ok": True, "to": "/"}, 200, self.signed_in(auth, ip, "passkey", dev_val))
+            self.login_failed(n, sec, ip, who)
+            return self.send_json({"error": T("Невірний логін, пароль або ключ.") if shared else
+                                   T("Ключ не підійшов. Спробуйте ще раз або увійдіть паролем і кодом.")}, 401)
+        self.login_event(who, ip, T("пароль і ключ «{0}»", name) if shared else T("ключ «{0}»", name), first)
+        return self.send_json({"ok": True, "to": "/"}, 200, self.signed_in(auth, ip, "pwkey" if shared else "passkey"))
 
     def login(self, method):
+        """The password form: login, password and a code (or a backup code). The only way in from a shared address and
+        the spare way with an admin key or from a pinned admin device, where a passkey alone is offered first."""
         ip = self.ip()
         err = ""
         try:
             auth = load_auth()
         except OSError:
             return self.send(503, T("Обліковий запис не створено: vpnadmin setup"), "text/plain; charset=utf-8")
-        dev = dev_check(auth, self.cookie_val(DEV_COOKIE), ip)
+        kind, who = login_zone(ip)
+        shared = kind == "shared"
         if method == "POST":
             f = self.form()
             if not self.same_origin():
                 return self.send(403, T("Запит відхилено"), "text/plain; charset=utf-8")
-            how, dev_val, used_backup = "", None, False
+            ok, how, first, n, sec = False, "totp", False, 0, 0
             # the lockout check is inside the lock: parallel requests cannot bypass the limit
             with _auth_lock:
-                if locked(ip):
-                    err = T("Забагато невдалих спроб. Спробуйте через 15 хвилин.")
-                    ok = None
-                else:
+                wait = locked(ip, shared)
+                if not wait:
                     auth = load_auth()
-                    dev = dev_check(auth, self.cookie_val(DEV_COOKIE), ip)
-                    pw = str(f.get("password", ""))[:1024]
                     code = str(f.get("code", ""))
-                    if dev and not pw:
-                        # a trusted device: the code from the app is enough (backup codes still need the password)
-                        ok, how = totp_check(auth, code), "device"
-                    else:
-                        # scrypt always runs: response time does not reveal whether the login was right
-                        ok, how = check_pw(auth["pw"], pw), "totp"
-                        if ok and not totp_check(auth, code):
-                            used_backup = backup_check(auth, code)
-                            ok, how = used_backup, "backup"
+                    ok = self.pw_ok(auth, f)
+                    if ok and not totp_check(auth, code):
+                        ok, how = backup_check(auth, code), "backup"
                     if ok:
-                        if dev:
-                            dev["used"] = int(time.time())
-                        elif f.get("remember"):
-                            dev_val = dev_cookie(auth, ip, self.headers.get("User-Agent", ""))
+                        first = new_place(auth, who, ip)
+                        drop_trusted(auth)
                         save_auth(auth)
                     else:
-                        n = failed(ip)
-            if ok is None:
-                pass                                   # locked out, nothing is computed
+                        n, sec = failed(ip, shared)
+            if wait:
+                err = lock_text(wait)
             elif ok:
                 left = sum(1 for r in auth["backup"] if not r["used"])
-                fl = ("warn", T("Вхід за резервним кодом. Лишилось кодів: {0}. Якщо телефон втрачено, скиньте TOTP: vpnadmin reset-totp (через SSH).", left)) if used_backup else None
-                word = {"device": T("довірений пристрій і код"), "totp": T("пароль і код"), "backup": T("пароль і резервний код")}[how]
-                event(T("Вхід у панель з {0}: {1}", ip, word), "critical" if used_backup else "warning", "🔓")
-                return self.redirect("/", self.signed_in(auth, ip, how, dev_val, fl))
+                fl = ("warn", T("Вхід за резервним кодом. Лишилось кодів: {0}. Якщо телефон втрачено, скиньте TOTP: vpnadmin reset-totp (через SSH).", left)) if how == "backup" else None
+                word = T("пароль і резервний код") if how == "backup" else T("пароль і код")
+                around = not shared and wa_ready(auth)        # a passkey was expected here
+                if around:
+                    word += T(", без ключа входу")
+                self.login_event(who, ip, word, first, how == "backup" or around)
+                return self.redirect("/", self.signed_in(auth, ip, how, fl))
             else:
-                self.login_failed(n, ip)
-                err = T("Невірний код.") if dev and not f.get("password") else T("Невірний пароль або код.")
-        quick = bool(dev) and not self.qs_login.get("pw")
-        wa = ""
-        if wa_ready(auth):
-            wa = T("<div class=\"wa-login\" data-wa-login hidden><button type=\"button\" class=\"btn wa-btn\" data-wa-login-btn>{0}Увійти з ключем</button>\n<p class=\"small muted\">Touch ID, passkey з iCloud Keychain або YubiKey.</p><p class=\"note bad wa-err\" hidden></p><div class=\"or\"><span>або</span></div></div>", icon("fingerprint"))
+                self.login_failed(n, sec, ip, who)
+                err = lock_text(sec) if sec else T("Невірний логін, пароль або код.")
+        keys = wa_ready(auth)
+        quick = keys and not shared and method != "POST" and not self.qs_login.get("pw")
+        keybtn = lambda label: (f'<button type="button" class="btn wa-btn"{"" if quick else " data-variant=outline"} data-wa-login-btn>{icon("fingerprint")}{label}</button>'
+                                '<p class="note bad wa-err" hidden></p>')
         if quick:
-            pwf = T("<p class=\"note ok\">Цей пристрій довірений: вистачає коду з застосунку.</p>")
-            codef = T("<label class=\"f\" for=\"c\">Код із застосунку</label>\n<input type=\"text\" id=\"c\" name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"123456\" required autofocus>")
-            rem = ""
-            foot = T("<p class=\"small muted\">Немає телефона під рукою? <a href=\"/login?pw=1\">Увійти з паролем і резервним кодом</a>.</p>")
+            what = T("Адмін-ключ WireGuard «{0}»", e(who)) if kind == "key" else T("Адмін-пристрій «{0}»", e(who))
+            main = (f'<p class="note ok">{what}</p><div class="wa-login" data-wa-login hidden>{keybtn(T("Увійти з ключем"))}'
+                    f'<p class="small muted">{T("Touch ID, passkey з iCloud Keychain або YubiKey.")}</p></div>'
+                    f'<p class="small muted"><a class="ln-a" href="/login?pw=1">{T("Увійти з логіном, паролем і кодом")}</a></p>')
         else:
-            pwf = T("<label class=\"f\" for=\"p\">Пароль</label><input type=\"password\" id=\"p\" name=\"password\" autocomplete=\"current-password\" required autofocus>")
-            codef = T("<label class=\"f\" for=\"c\">Код із застосунку або резервний код</label>\n<input type=\"text\" id=\"c\" name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"123456\" required>")
-            rem = "" if dev else T("<label class=\"check\"><input type=\"checkbox\" name=\"remember\" value=\"1\" data-wa-remember>Запам'ятати цей пристрій на {0} днів</label>", TRUST_DAYS)
-            foot = T("<p class=\"small muted\">Телефону з кодами немає під рукою? Введіть резервний код (xxxx-xxxx) або скиньте TOTP через SSH: vpnadmin reset-totp. Загубили ключ: vpnadmin reset-keys.</p>")
+            alt = (f'<div class="wa-login" data-wa-login="{"full" if shared else ""}" hidden><div class="or"><span>{T("або")}</span></div>'
+                   f'{keybtn(T("Логін, пароль і ключ замість коду") if shared else T("Увійти з ключем"))}</div>') if keys else ""
+            main = (T("<form method=\"post\" action=\"/login\" autocomplete=\"on\"><label class=\"f\" for=\"u\">Логін</label>\n<input type=\"text\" id=\"u\" name=\"user\" autocomplete=\"username\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"64\" required autofocus>\n<label class=\"f\" for=\"p\">Пароль</label><input type=\"password\" id=\"p\" name=\"password\" autocomplete=\"current-password\" required>\n<label class=\"f\" for=\"c\">Код із застосунку або резервний код</label>\n<input type=\"text\" id=\"c\" name=\"code\" autocomplete=\"one-time-code\" placeholder=\"123456\" required>\n<div class=\"row\"><button class=\"btn\">Увійти</button></div></form>")
+                    + alt + T("<p class=\"small muted\">Телефону з кодами немає під рукою? Введіть резервний код (xxxx-xxxx) або скиньте TOTP через SSH: vpnadmin reset-totp. Загубили ключ: vpnadmin reset-keys.</p>"))
+        host = urllib.parse.urlsplit(ORIGIN).netloc
         body = (f'<div class="login"><span class="logo">{e(BRAND)}</span><div class="panel"><h2>{T("Вхід у панель")}</h2>'
-                + (f'<div class="note bad">{e(err)}</div>' if err else "") + wa
-                + '<form method="post" action="/login" autocomplete="on">'
-                + '<input type="text" name="user" value="admin" autocomplete="username webauthn" hidden>'
-                + pwf + codef + rem + f'<div class="row"><button class="btn">{T("Увійти")}</button></div></form>' + foot + "</div></div>")
+                + (f'<div class="note bad">{e(err)}</div>' if err else "") + main
+                + f'<p class="small muted addr">{icon("shield-lock")}<span>{T("Перевірте адресу в браузері: лише {0}. На іншій адресі нічого не вводьте.", f"<b>{e(host)}</b>")}</span></p></div></div>')
         page = (self.head(T("Вхід")) + f'<body class="bare">{body}'
                 f'<script src="/static/app.js?v={ASSET_V["/static/app.js"]}"></script></body></html>')
         self.send(200 if not err else 401, page)
@@ -4131,10 +4178,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.code_field("pc") + f'<button class="btn" data-tone="add" name="act" value="portal_on">{T("Увімкнути")}</button>'
         return T("<section data-m=\"edit\"><h2>Головна сторінка</h2><div class=\"panel\"><p>{0}</p><form method=\"post\" class=\"row\">{1}{2}</form></div></section>", ptxt, self.csrf(s), pbtn)
 
-    HOW = {"passkey": T(" ключем"), "totp": T(" паролем і кодом"), "backup": T(" резервним кодом"), "device": T(" кодом на довіреному пристрої")}
+    HOW = {"passkey": T(" ключем"), "totp": T(" паролем і кодом"), "backup": T(" резервним кодом"), "pwkey": T(" паролем і ключем")}
 
     def login_blocks(self, s, auth):
-        """Settings → Panel: sign-in keys, trusted devices, session length."""
+        """Settings → Panel: sign-in keys, where one can sign in from, session length."""
         cs = self.csrf(s)
         creds = auth.get("webauthn", [])
         if not HAVE_CRYPTO:
@@ -4151,16 +4198,24 @@ class H(http.server.BaseHTTPRequestHandler):
             keys = (f'<div class="lines">{rows}</div>'
                     + T("<form method=\"post\" class=\"wa-reg\" data-m=\"edit\" data-wa-reg>{0}<input type=\"hidden\" name=\"act\" value=\"wa_add\">\n<div class=\"g2\"><div><label class=\"f\" for=\"wan\">Назва ключа</label><input type=\"text\" id=\"wan\" name=\"name\" maxlength=\"40\" placeholder=\"MacBook Touch ID, YubiKey 5C\" autocomplete=\"off\"></div>\n{1}</div>\n<p class=\"note bad wa-err\" hidden></p><div class=\"row\"><button class=\"btn\" data-tone=\"add\">Додати ключ</button></div></form>\n<p class=\"small muted\">Passkey (Touch ID, iCloud Keychain) або YubiKey з PIN. Ключ працює лише на {2}. Загубили ключ: видаліть його тут або через SSH виконайте vpnadmin reset-keys.</p>", cs, self.code_field("cd3"), e(RP_ID)))
         keys = f'<section><h2>{T("Ключі входу")}</h2><div class="panel">{keys}</div></section>'
-        now = time.time()
-        mine = dev_check(auth, self.cookie_val(DEV_COOKIE), self.ip())
-        devs = "".join(
-            f'<div class="ln"><span class="when">{e(d["ip"])}{T(" (цей пристрій)") if mine and mine["id"] == d["id"] else ""}</span>'
-            f'<span class="muted">{T("додано {0}, діє до {1}, вхід {2}", fmt_ts(d.get("added")), fmt_ts(d.get("until")), ago(d.get("used")))}'
-            f'<br><small>{e(d.get("ua", "")[:60])}</small></span>'
-            f'<form method="post">{cs}<input type="hidden" name="act" value="dev_forget"><input type="hidden" name="id" value="{e(d["id"])}">'
-            f'<button class="btn" data-tone="bad" data-variant="outline" data-size="sm">{T("Забути")}</button></form></div>'
-            for d in auth.get("trusted", []) if d.get("until", 0) > now) or f'<p class="muted">{T("Довірених пристроїв немає.")}</p>'
-        devs = T("<section><h2>Довірені пристрої</h2><div class=\"panel\"><p class=\"muted small\">Після повного входу з галочкою «Запам'ятати» пристрій {0} днів входить дотиком ключа або кодом із застосунку, без пароля. Довіра прив'язана до адреси WG цього пристрою.</p>\n<div class=\"lines\">{1}</div>\n<form method=\"post\" class=\"row\" data-confirm=\"Завершити всі сесії, включно з цією, і забути всі пристрої?\">{2}<input type=\"hidden\" name=\"act\" value=\"logout_everywhere\"><button class=\"btn\" data-tone=\"bad\" data-variant=\"outline\">Вийти скрізь</button></form></div></section>", TRUST_DAYS, devs, cs)
+        rows = []
+        try:
+            rows += [("key", f'/c/{c["name"]}', c["name"], c["ip"], True) for c in wgj("list") if c["status"] == "active" and c["admin"]]
+            for l in wgj("location", "list"):
+                rows += [("devices", f'/l/{l["name"]}/{d["name"]}', d["title"], d["ip"], d["admin"] and d["verified"])
+                         for d in l.get("devices") or [] if d["admin"] or l["panel"]]
+                if l["panel"]:
+                    rows.append(("router", f'/l/{l["name"]}', l["title"], l["ip"], False))
+        except (RuntimeError, ValueError, KeyError):
+            pass
+        here = self.ip()
+        zones = "".join(f'<div class="ln"><span class="when">{icon(ic)} <a href="{href}">{e(name)}</a>{T(" (ви тут)") if ip == here else ""}</span>'
+                        f'<span class="muted">{T("ключ входу; запасний спосіб: логін, пароль і код") if fast else T("логін, пароль і код або ключ входу")}</span>'
+                        f'<span class="muted mono">{e(ip)}</span></div>' for ic, href, name, ip, fast in rows)
+        devs = (f'<section><h2>{T("Звідки можна увійти")}</h2><div class="panel"><p class="muted small">'
+                f'{T("Адмін-ключ WireGuard і закріплений адмін-пристрій локації входять самим Touch ID, passkey або YubiKey. З решти адрес потрібні логін, пароль і другий фактор. Сесія діє лише з тієї адреси, де ви увійшли.")}</p>'
+                f'<div class="lines">{zones}</div><form method="post" class="row" data-confirm="{e(T("Завершити всі сесії, включно з цією?"))}">{cs}'
+                f'<input type="hidden" name="act" value="logout_everywhere"><button class="btn" data-tone="bad" data-variant="outline">{T("Вийти скрізь")}</button></form></div></section>')
         idle_opts = "".join(f'<option value="{m}"{" selected" if m * 60 == IDLE_SEC else ""}>{T("{0} хв", m) if m < 60 else T("{0} год", m // 60)}</option>' for m in IDLE_CHOICES)
         max_opts = "".join(f'<option value="{d}"{" selected" if d * 86400 == MAX_SEC else ""}>{T("{0} дн", d)}</option>' for d in MAX_CHOICES)
         sess = T("<section data-m=\"edit\"><h2>Тривалість сесії</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"session_len\">\n<div class=\"g2\"><div><label class=\"f\" for=\"si\">Вихід після бездіяльності</label><select id=\"si\" name=\"idle\">{1}</select></div>\n<div><label class=\"f\" for=\"sm\">Найдовше від входу</label><select id=\"sm\" name=\"max\">{2}</select></div>\n{3}</div>\n<p class=\"hint\">Довші сесії потребують коду або дотику ключа. Значення зберігаються в config.toml ([panel]).</p>\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form></div></section>", cs, idle_opts, max_opts, self.code_field("cd4"))
@@ -4184,24 +4239,15 @@ class H(http.server.BaseHTTPRequestHandler):
             if cred:
                 event(T("Видалено ключ входу в панель «{0}»", cred.get("name", "")), "critical", "🔑")
                 self.flash(s, "ok", T("Ключ «{0}» видалено", cred.get("name", "")))
-        elif a == "dev_forget":
-            with _auth_lock:
-                auth = load_auth()
-                n = len(auth.get("trusted", []))
-                auth["trusted"] = [d for d in auth.get("trusted", []) if d.get("id") != f.get("id")]
-                save_auth(auth)
-            if len(auth["trusted"]) < n:
-                event(T("Забуто довірений пристрій панелі"), "warning", "🔑")
-                self.flash(s, "ok", T("Пристрій забуто: наступний вхід з нього повний"))
         elif a == "logout_everywhere":
             with _auth_lock:
                 auth = load_auth()
-                auth["trusted"] = []
+                drop_trusted(auth)
                 auth["epoch"] = auth.get("epoch", 1) + 1
                 save_auth(auth)
             with _lock:
                 SESSIONS.clear()
-            event(T("Вихід скрізь: усі сесії завершено, довірені пристрої забуто"), "critical", "🔑")
+            event(T("Вихід скрізь: усі сесії завершено"), "critical", "🔑")
             raise Redirect("/login")
         elif a == "session_len":
             try:

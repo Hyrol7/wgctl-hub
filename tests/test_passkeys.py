@@ -5,6 +5,7 @@ import re
 import runpy
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -123,26 +124,6 @@ def test_registration_needs_uv_and_none_unknown_keys(va):
         va["wa_register"](b"c" * 32, va["unb64u"](r["cdj"]), va["unb64u"](r["ao"]))
 
 
-# ---- trusted-device cookie ----------------------------------------------------
-def test_trusted_device_cookie(va):
-    auth, now = {"epoch": 3}, 1_800_000_000
-    val = va["dev_cookie"](auth, "10.77.0.10", "Safari", now)
-    chk = va["dev_check"]
-    assert chk(auth, val, "10.77.0.10", now + 60)["ip"] == "10.77.0.10"
-    assert chk(auth, val, "10.77.0.11", now + 60) is None, "another WG address"
-    assert chk(auth, val, "10.77.0.10", now + 31 * 86400) is None, "expired"
-    raw, sig = val.rsplit(".", 1)
-    forged = b64u(json.dumps({"d": auth["trusted"][0]["id"], "ip": "10.77.0.10", "e": 3, "x": now + 10 ** 6}).encode())
-    assert chk(auth, forged + "." + sig, "10.77.0.10", now) is None, "payload changed, old signature"
-    assert chk(auth, raw + "." + b64u(b"x" * 32), "10.77.0.10", now) is None, "forged signature"
-    assert chk(auth, "garbage", "10.77.0.10", now) is None
-    auth["epoch"] = 4
-    assert chk(auth, val, "10.77.0.10", now) is None, "sign out everywhere"
-    auth["epoch"] = 3
-    auth["trusted"] = []
-    assert chk(auth, val, "10.77.0.10", now) is None, "forgotten in the settings"
-
-
 def test_session_limits(va):
     lim = va["session_limits"]
     assert lim({}) == (4 * 3600, 7 * 86400)
@@ -150,6 +131,28 @@ def test_session_limits(va):
     assert lim({"panel": {"session_idle_min": 5, "session_max_days": 999}}) == (4 * 3600, 7 * 86400)
     assert lim({"panel": {"session_idle_min": "x"}}) == (4 * 3600, 7 * 86400)
     assert lim({"panel": {"session_idle_min": 1440, "session_max_days": 1}}) == (86400, 86400)
+
+
+# ---- lockouts -----------------------------------------------------------------
+def test_lockouts_grow_and_a_sign_in_starts_over(va):
+    ip, locks = "10.77.0.10", va["LOCKS"]
+    for want in (900, 3600, 4 * 3600, 4 * 3600):
+        assert [va["failed"](ip)[1] for _ in range(5)] == [0, 0, 0, 0, want]
+        assert want - 2 <= va["locked"](ip) <= want
+        locks[ip][1] = time.time() - 1                          # the time has passed
+        assert va["locked"](ip) == 0
+    va["signed_in_ok"](ip)
+    assert [va["failed"](ip)[1] for _ in range(5)][-1] == 900
+
+
+def test_a_location_cannot_lock_out_admin_keys(va):
+    va["SHARED_FAILS"].clear()
+    va["LOCKS"].clear()
+    for n in range(2, 7):
+        for _ in range(4):
+            va["failed"](f"10.77.0.{n}", True)
+    assert va["locked"]("10.77.0.9", True) > 0, "many failures from shared addresses close all of them"
+    assert va["locked"]("10.77.0.10") == 0
 
 
 # ---- in the running panel -------------------------------------------------------
@@ -166,14 +169,12 @@ def add_key(panel, c, tok, alg=-7, name="MacBook", code=None):
     return key
 
 
-def passkey_login(panel, key, ip="10.77.0.20", remember=False, client=None):
+def passkey_login(panel, key, ip="10.77.0.10", client=None, **form):
     c = client or Client(panel, ip)
     st, _, t, _ = c.req("POST", "/login/wa/options", {})
     o = json.loads(t)
     assert st == 200 and o["userVerification"] == "required" and o["rpId"] == "127.0.0.1", o
-    data = {"cid": o["cid"], **key.get(o["challenge"])}
-    if remember:
-        data["remember"] = "1"
+    data = {"cid": o["cid"], **key.get(o["challenge"]), **form}
     st, _, t, _ = c.req("POST", "/login/wa", data)
     return c, st, json.loads(t)
 
@@ -208,7 +209,7 @@ def test_passkey_register_login_and_remove(panel):
     evil.cred_id, evil.priv, evil.cose = key.cred_id, key.priv, key.cose
     _, st, _ = passkey_login(panel, evil)
     assert st == 401
-    c2 = Client(panel, "10.77.0.21")
+    c2 = Client(panel)
     o = json.loads(c2.req("POST", "/login/wa/options", {})[2])
     a = key.get(o["challenge"])
     assert c2.req("POST", "/login/wa", {"cid": o["cid"], **a})[0] == 200
@@ -246,53 +247,6 @@ def test_touch_confirms_critical_action(panel):
     assert c.req("POST", "/wa/confirm", {"csrf": "x", **key.get(o["challenge"])})[0] == 403, "CSRF"
 
 
-def test_trusted_device_sign_in(panel):
-    c = Client(panel, "10.77.0.40")
-    st, loc, _, _ = c.req("POST", "/login", {"password": "correct horse battery", "code": panel.code(), "remember": "1"})
-    assert st == 303 and c.cookie and c.dev
-    wait_log(panel, "password and code")
-    c.req("POST", "/logout", {"csrf": c.csrf(c.req("GET", "/settings?full=1")[2])})
-    assert not c.cookie and c.dev
-    st, _, t, _ = c.req("GET", "/login")
-    assert 'name="password"' not in t and "trusted" in t
-    st, _, t, _ = c.req("POST", "/login", {"code": "000000"})
-    assert st == 401 and not c.cookie
-    st, loc, _, _ = c.req("POST", "/login", {"code": panel.code()})
-    assert st == 303 and c.cookie, "a trusted device needs only the code"
-    wait_log(panel, "trusted device and code")
-    st, _, t, _ = c.req("GET", "/settings?full=1")
-    assert "(this device)" in t
-
-    # the same cookie from another WG address is worth nothing
-    other = Client(panel, "10.77.0.41")
-    other.dev = c.dev
-    st, _, t, _ = other.req("GET", "/login")
-    assert 'name="password"' in t
-    st, *_ = other.req("POST", "/login", {"code": panel.code()})
-    assert st == 401 and not other.cookie
-
-    # sign out everywhere: all sessions end, the device is forgotten
-    tok = c.csrf(c.req("GET", "/settings?full=1")[2])
-    st, loc, *_ = c.req("POST", "/settings", {"csrf": tok, "act": "logout_everywhere"})
-    assert loc == "/login"
-    assert c.req("GET", "/")[1] == "/login"
-    assert auth_json(panel)["trusted"] == []
-    st, _, t, _ = c.req("GET", "/login")
-    assert 'name="password"' in t
-
-
-def test_passkey_login_can_remember_device(panel):
-    c, tok = logged_in(panel)
-    key = add_key(panel, c, tok)
-    lc, st, r = passkey_login(panel, key, "10.77.0.50", remember=True)
-    assert st == 200 and lc.dev
-    assert [d["ip"] for d in auth_json(panel)["trusted"]] == ["10.77.0.50"]
-    tok = lc.csrf(lc.req("GET", "/settings?full=1")[2])
-    did = auth_json(panel)["trusted"][0]["id"]
-    lc.req("POST", "/settings", {"csrf": tok, "act": "dev_forget", "id": did})
-    assert auth_json(panel)["trusted"] == []
-
-
 def test_session_length_setting(panel):
     c, tok = logged_in(panel)
     st, _, t, _ = c.req("GET", "/settings?full=1")
@@ -319,9 +273,9 @@ def test_reset_keys_cli(panel):
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     a = auth_json(panel)
-    assert a["webauthn"] == [] and a["trusted"] == [] and a["epoch"] == epoch + 1
+    assert a["webauthn"] == [] and "trusted" not in a and a["epoch"] == epoch + 1
     assert c.req("GET", "/")[1] == "/login", "all sessions end"
-    wait_log(panel, "All sign-in keys (1)")
+    wait_log(panel, "All sign-in keys were removed over SSH (1)")
 
 
 def test_without_cryptography_panel_keeps_totp(panel, tmp_path):

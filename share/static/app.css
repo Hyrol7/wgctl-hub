@@ -516,3 +516,7 @@ dialog.mdl{width:100vw;max-width:100vw;margin:auto 0 0!important;border-radius:1
 ::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}}
 /* numbered steps (a location's device) */
 .steps{list-style:decimal;margin:0 0 14px;padding-left:22px;display:flex;flex-direction:column;gap:14px}.steps li::marker{font-weight:600}.steps pre.code{margin:8px 0}.steps a{text-decoration:underline}
+/* sign-in page */
+.ln-a{color:var(--ink);text-decoration:underline;text-underline-offset:3px}.login .wa-login{margin-top:14px}.login .wa-btn{width:100%}
+.login .wa-login p,.login .panel>.small{margin-top:10px}.login form>.row{margin-top:14px}
+.login .addr{display:flex;gap:8px;align-items:flex-start;margin:16px 0 0;padding-top:12px;border-top:1px solid var(--border)}.login .addr .ic{flex:none;margin-top:2px}.login .addr b{color:var(--ink);overflow-wrap:anywhere}

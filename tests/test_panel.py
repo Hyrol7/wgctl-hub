@@ -116,7 +116,7 @@ def test_dangerous_backends_rejected_in_panel(panel):
 def test_negative_content_length(panel):
     c, _ = logged_in(panel)
     s = socket.create_connection(("127.0.0.1", panel.port), timeout=10)
-    s.sendall(f"POST /settings HTTP/1.1\r\nHost: x\r\nCookie: {c.cookie}\r\nContent-Length: -1\r\n"
+    s.sendall(f"POST /settings HTTP/1.1\r\nHost: x\r\nCookie: {c.cookie}\r\nX-Forwarded-For: {c.ip}\r\nContent-Length: -1\r\n"
               f"Origin: {panel.origin}\r\n\r\n".encode())
     assert s.recv(100).decode(errors="replace").split(" ")[1] == "400"
 
@@ -201,11 +201,11 @@ def test_location_reissue_and_delete_need_code(panel):
     assert "home" not in panel.hub.state()["locations"]
 
 
-def test_login_is_password_and_code_only(panel):
+def test_login_form_without_passkeys(panel):
     st, _, t, _ = Client(panel).req("GET", "/login")
-    assert 'for="u"' not in t and 'name="password"' in t and 'name="code"' in t
+    assert 'name="user"' in t and 'name="password"' in t and 'name="code"' in t
     c = Client(panel)
-    st, loc, _, _ = c.login()                      # no user field at all
+    st, loc, _, _ = c.login()
     assert st == 303 and loc == "/" and c.cookie
 
 
@@ -491,6 +491,7 @@ def test_idle_page_does_not_prolong_session(panel):
     m = panel.mod
     tok = m["new_session"]("10.77.0.10", "ua", 1)
     s, h = m["SESSIONS"][tok], m["H"].__new__(m["H"])
+    h.client_address = ("10.77.0.10", 0)
 
     def visit(kind):
         h.headers = {"Cookie": f"{m['COOKIE']}={tok}", "X-Refresh": kind}

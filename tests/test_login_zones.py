@@ -1,0 +1,111 @@
+"""Where one signs in from decides how: an admin key or a pinned admin device with a passkey alone, any other address
+with login, password and a second factor. Lockouts, sessions bound to an address, notifications."""
+import json
+import re
+import time
+
+import pytest
+
+from conftest import PASSWORD, Client
+from softkey import SoftKey
+from test_devices import visit
+from test_panel import logged_in, wait_log
+from test_passkeys import add_key, auth_json, passkey_login
+
+KEY, ROUTER, DEVICE = "10.77.0.10", "10.77.0.2", "192.168.1.20"
+
+
+@pytest.fixture
+def key(panel):
+    """A passkey registered in the panel; home is let in as a whole, laptop is its pinned admin device."""
+    c, tok = logged_in(panel)
+    k = add_key(panel, c, tok)
+    h = panel.hub
+    h.run("location", "set", "home", "--panel", "on")
+    h.run("location", "device-add", "home", "laptop", "--ip", DEVICE, "--pinned")
+    visit(h)
+    h.run("location", "device-check", "home", "laptop")
+    h.run("location", "device-set", "home", "laptop", "--admin", "on")
+    time.sleep(3.2)                                             # the panel caches reads for 3 s
+    return k
+
+
+def page(panel, ip, path="/login"):
+    return Client(panel, ip).req("GET", path)[2]
+
+
+def test_admin_key_and_admin_device_need_only_a_passkey(panel, key):
+    for ip in (KEY, DEVICE):
+        t = page(panel, ip)
+        assert "data-wa-login" in t and 'name="password"' not in t and 'name="code"' not in t
+        c, st, r = passkey_login(panel, key, ip)
+        assert st == 200 and c.req("GET", "/")[0] == 200
+    # the spare way: always there, and reported as unusual
+    t = page(panel, KEY, "/login?pw=1")
+    assert all(f'name="{n}"' in t for n in ("user", "password", "code"))
+    c = Client(panel, KEY)
+    assert c.login()[0] == 303 and c.cookie
+    wait_log(panel, "without a sign-in key")
+
+
+def test_a_code_alone_never_signs_in(panel, key):
+    for ip in (KEY, DEVICE, ROUTER):
+        c = Client(panel, ip)
+        assert c.req("POST", "/login", {"user": "admin", "code": panel.code()})[0] == 401 and not c.cookie
+
+
+def test_shared_address_needs_password_and_second_factor(panel, key):
+    t = page(panel, ROUTER)
+    assert 'name="user"' in t and 'name="password"' in t and 'data-wa-login="full"' in t
+    assert passkey_login(panel, key, ROUTER)[1] == 401, "a passkey alone is not enough here"
+    assert passkey_login(panel, key, ROUTER, user="admin", password="wrong")[1] == 401
+    assert passkey_login(panel, key, ROUTER, user="root", password=PASSWORD)[1] == 401
+    c, st, _ = passkey_login(panel, key, ROUTER, user="admin", password=PASSWORD)
+    assert st == 200 and c.req("GET", "/")[0] == 200
+    bad = SoftKey(-7, "127.0.0.1", panel.origin)
+    assert passkey_login(panel, bad, ROUTER, user="admin", password=PASSWORD)[1] == 401, "password without the second factor"
+    c = Client(panel, ROUTER)
+    assert c.login()[0] == 303, "login, password and code"
+
+
+def test_a_device_that_is_not_an_admin_is_shared(panel, key):
+    panel.hub.run("location", "device-set", "home", "laptop", "--admin", "off")
+    time.sleep(3.2)
+    assert passkey_login(panel, key, DEVICE)[1] == 401
+
+
+def test_login_name_is_checked(panel):
+    c = Client(panel)
+    assert c.req("POST", "/login", {"user": "root", "password": PASSWORD, "code": panel.code()})[0] == 401
+    assert c.req("POST", "/login", {"password": PASSWORD, "code": panel.code()})[0] == 401
+    assert c.req("POST", "/login", {"user": " Admin ", "password": PASSWORD, "code": panel.code()})[0] == 303
+
+
+def test_session_works_only_from_its_address(panel):
+    c, _ = logged_in(panel)
+    c.ip = "10.77.0.11"
+    assert c.req("GET", "/")[1] == "/login"
+    wait_log(panel, "from another address")
+    c.ip = KEY
+    assert c.req("GET", "/")[0] == 200, "the owner's session goes on"
+
+
+def test_first_sign_in_from_a_place_is_reported(panel):
+    logged_in(panel)
+    wait_log(panel, "first sign-in from here")
+    known = auth_json(panel)["known"]
+    assert list(known) == [f"phone|{KEY}"]
+
+
+def test_old_trusted_device_is_forgotten(panel):
+    f = panel.hub.root / "etc/vpnadmin/auth.json"
+    a = json.loads(f.read_text())
+    a.update(trusted=[{"id": "x", "ip": KEY, "until": time.time() + 9999}], device_key="00" * 32)
+    f.write_text(json.dumps(a))
+    c = Client(panel)
+    c.dev = "vpnadmin-dev=old.cookie"
+    assert c.req("POST", "/login", {"code": panel.code()})[0] == 401
+    assert c.login()[0] == 303 and not c.dev
+    assert not {"trusted", "device_key"} & set(auth_json(panel))
+    t = c.req("GET", "/settings?full=1")[2]
+    assert "Where you can sign in from" in t and "(you are here)" in t and re.search(r'href="/c/phone"', t)

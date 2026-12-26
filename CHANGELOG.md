@@ -2,6 +2,11 @@
 
 ## 1.17.0
 
+- **Signing in to the panel depends on where you are.** With a WireGuard admin key or from a pinned admin device of a location a passkey (Touch ID, YubiKey) is enough; login, password and a code stay as the spare way. From the rest of a location that may open the panel: login, password and a second factor, which may be a passkey. The login is checked now; it is `admin`.
+- **A TOTP code alone no longer signs in**, and "Remember this device for 30 days" is gone. Critical actions are confirmed as before, with a passkey or a code.
+- **Sessions work only from the address of the sign-in**: a stolen cookie is useless elsewhere. After switching between the VPN key and a location's network you sign in again.
+- **Lockouts** grow from 15 minutes to 1 and 4 hours, and failures from a location's network cannot close the sign-in for admin keys.
+- **Notifications** name the key or device; the first sign-in from a new address and a password sign-in where a key was enough are critical. The sign-in page shows the panel's real address.
 - **Devices of a location.** A device behind a location's router can now have its own sites and panel access without a WireGuard key: the location page, *Location devices*, or `wgctl location device-add|device-set|device-check|device-conf|device-rm`. The hub knows it by its address, so the address must first be pinned to it on the router, and you confirm that when adding it. MikroTik commands are shown: a static lease, a static ARP entry and an exception from NAT.
 - **The address is checked, not assumed.** `https://device-check.<domain>` shows which address the hub sees. A device can be made an admin only after the hub has seen its own address; a new address removes the check and the panel access. A pinned address never opens the hub's SSH.
 - Devices are rows of the Access matrix and appear in "who has access" and visits. Until you add a device nothing changes. The firewall rule for them is in the `wgctl_tcp` chain (`sudo wgctl tcp setup`, once, if it was never run).
