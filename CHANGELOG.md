@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.18.0
 
 - **A new look of the panel.** One menu in groups (Network, Access, System) with counters and failures, which folds to icons; a bar at the bottom of a phone. One kind of button, its colour says what it does: green adds, blue extends, shows or downloads, orange changes, red disables or deletes, black is the main action.
 - **Notifications are cards** at the top right that leave by themselves; errors stay until you close them. They name the object and what happens next, and a saved form lists the fields that changed ("Site nas saved. Changed note: – → The big disk"). A repeated message is one card with a counter. The bell shows the last 50 of this session.
