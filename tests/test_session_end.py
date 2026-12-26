@@ -18,8 +18,8 @@ def hub(va, monkeypatch):
     """The panel module with wgctl's answers under the test's control."""
     g = va["watch_sessions"].__globals__
     t = int(time.time())
-    data = {"list": [{"ip": KEY, "status": "active", "endpoint": "203.0.113.5:4000", "last_seen": t}],
-            "location": [{"ip": ROUTER, "endpoint": "198.51.100.9:13231", "handshake": t, "devices": [{"ip": LAPTOP}]}]}
+    data = {"list": [{"name": "phone", "ip": KEY, "status": "active", "endpoint": "203.0.113.5:4000", "last_seen": t}],
+            "location": [{"name": "home", "ip": ROUTER, "endpoint": "198.51.100.9:13231", "handshake": t, "devices": [{"ip": LAPTOP}]}]}
     monkeypatch.setitem(g, "wgj", lambda *a: data[a[0]])
     g["SESSIONS"].clear()
     g["ENDED"].clear()
@@ -62,6 +62,29 @@ def test_tunnel_is_down(hub):
     g["SESSIONS"][k]["created"] -= g["TUNNEL_SEC"] + 5
     g["watch_sessions"]()
     assert g["ENDED"][k][0] == "tunnel"
+
+
+def test_tunnel_from_the_agents_live_line(hub, monkeypatch):
+    """The agent tells endpoints and handshakes; wgctl is asked again only after the settings changed."""
+    g, data = hub
+    t, calls = int(time.time()), []
+    monkeypatch.setitem(g, "wgj", lambda *a: calls.append(a[0]) or data[a[0]])
+    line = {"v": "1-1-1", "wg": True, "p": {"c/phone": [t, 1, 1], "l/home": [t, 1, 1]},
+            "e": {"c/phone": "203.0.113.5:4000", "l/home": "198.51.100.9:13231"}}
+    monkeypatch.setitem(g, "live_once", lambda: line)
+    g["_known"].update(v=None, ips={})
+    k, d = g["new_session"](KEY, "ua", 1), g["new_session"](LAPTOP, "ua", 1)
+    g["watch_sessions"]()
+    line["v"] = "1-2-3"
+    g["watch_sessions"]()
+    assert calls == ["list", "location"] and len(g["SESSIONS"]) == 2
+    line["e"]["c/phone"] = "203.0.113.5:4001"
+    g["watch_sessions"]()
+    assert list(g["SESSIONS"]) == [d] and g["ENDED"][k][0] == "tunnel"
+    line["v"] = "2-2-3"
+    g["watch_sessions"]()
+    assert len(calls) == 4, "settings changed"
+    g["_known"].update(v=None, ips={})
 
 
 def test_page_asks_and_the_sign_in_page_explains(panel):

@@ -782,6 +782,78 @@ def _read_groups():
             _groups.update(list=got if got is not None else [], ts=time.monotonic(), busy=False)
 
 
+# ---- live data: one stream from the agent for all open pages ----
+# While at least one page is open and visible, the agent reads WireGuard's counters once a second. A page gets only what
+# changed (/api/live, server-sent events) and re-reads itself only when the hub's data changed ("v").
+ONLINE_SEC = 180                         # as in wgctl
+MAX_LIVE_PAGES = 24
+_live = {"pages": 0, "run": False, "n": 0, "ok": False, "v": "", "p": {}}
+_live_cond = threading.Condition()
+
+
+def live_tick(prev, line):
+    """One line of the agent -> {name: [online, received, sent, bytes/s received, bytes/s sent]} and the version of the page's data."""
+    t, out = line["t"], {}
+    old = prev["raw"] if prev else {}
+    dt = t - prev["t"] if prev else 0
+    for k, (hs, rx, tx) in line["p"].items():
+        was, speed = old.get(k), [0, 0]
+        if was and 0 < dt < 10 and rx >= was[1] and tx >= was[2]:
+            speed = [round((rx - was[1]) / dt), round((tx - was[2]) / dt)]
+        out[k] = [int(bool(hs) and t - hs < ONLINE_SEC), rx, tx, *speed]
+    on = ",".join(sorted(k for k, x in out.items() if x[0]))
+    v = hashlib.sha256(f"{line['v']}|{line['wg']}|{on}".encode()).hexdigest()[:12]
+    return out, v
+
+
+def live_once():
+    """One line of the agent's stream, or None."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(5)
+            c.connect(AGENT)
+            c.sendall(b'{"argv": ["live"]}')
+            c.shutdown(socket.SHUT_WR)
+            with c.makefile("rb") as f:
+                line = json.loads(f.readline())
+        return line if line.get("wg") and isinstance(line.get("p"), dict) and isinstance(line.get("e"), dict) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def live_reader():
+    """Runs while somebody looks: stops a few seconds after the last page is gone."""
+    prev, idle = None, 0
+    while True:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                c.settimeout(10)
+                c.connect(AGENT)
+                c.sendall(b'{"argv": ["live"]}')
+                c.shutdown(socket.SHUT_WR)
+                with c.makefile("rb") as f:
+                    for raw in f:
+                        line = json.loads(raw)
+                        out, v = live_tick(prev, line)
+                        prev = {"t": line["t"], "raw": line["p"]}
+                        with _live_cond:
+                            _live.update(n=_live["n"] + 1, ok=True, v=v, p=out)
+                            _live_cond.notify_all()
+                            idle = 0 if _live["pages"] else idle + 1
+                            if idle > 5:
+                                _live["run"] = False
+                                return
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        with _live_cond:
+            _live.update(n=_live["n"] + 1, ok=False)
+            _live_cond.notify_all()
+            if not _live["pages"]:
+                _live["run"] = False
+                return
+        time.sleep(3)
+
+
 def norm_name(v):
     """HP-PC my_work -> hp-pc-my-work: the same as the JS in the form does."""
     return re.sub(r"[\s_.]+", "-", str(v).strip().lower())
@@ -1027,6 +1099,28 @@ def session_left(s, t):
     return s["seen"] + IDLE_SEC - t, s["created"] + MAX_SEC - t
 
 
+_known = {"v": None, "ips": {}}           # tunnel address -> (name of its peer, endpoint and handshake as wgctl tells them)
+
+
+def peers_now():
+    """Tunnel address -> (endpoint, last handshake). The agent reads WireGuard in a few milliseconds; wgctl is asked who
+    has which address only after the hub's settings changed."""
+    line = live_once()
+    v = line["v"].split("-")[0] if line else None
+    if v is None or v != _known["v"]:
+        ips = {c["ip"]: (f'c/{c["name"]}', c.get("endpoint"), c.get("last_seen")) for c in wgj("list") if c["status"] == "active"}
+        for l in wgj("location", "list"):
+            for ip in [l.get("ip")] + [d["ip"] for d in l.get("devices") or []]:
+                ips.setdefault(ip, (f'l/{l["name"]}', l.get("endpoint"), l.get("handshake")))
+        _known.update(v=v, ips=ips)
+    out = {}
+    for ip, (name, ep, last) in _known["ips"].items():
+        if line and name in line["p"]:
+            ep, last = line["e"].get(name) or ep, max(line["p"][name][0], last or 0)
+        out[ip] = (ep, last)
+    return out
+
+
 def watch_sessions():
     """Ends sessions whose time is over and those whose WireGuard tunnel was lost or made again. WireGuard has no
     "connected" state: a new address or port of the peer means a new connection (or another network), and a handshake
@@ -1039,10 +1133,7 @@ def watch_sessions():
             end_session(tok, "time")
     if not SESSIONS:
         return
-    peers = {c["ip"]: (c.get("endpoint"), c.get("last_seen")) for c in wgj("list") if c["status"] == "active"}
-    for l in wgj("location", "list"):
-        for ip in [l.get("ip")] + [d["ip"] for d in l.get("devices") or []]:
-            peers.setdefault(ip, (l.get("endpoint"), l.get("handshake")))
+    peers = peers_now()
     for tok, s in live:
         ep, last = peers.get(s["ip"], ("", 0))
         if not ep or ep == "(none)":                          # not known (yet), e.g. right after wg0 was restarted
@@ -1228,7 +1319,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 s["zone"] = t
             except (RuntimeError, ValueError, KeyError, TypeError):
                 pass
-        if self.headers.get("X-Refresh") != "idle":       # an open page nobody touches does not keep the session alive
+        if self.headers.get("X-Refresh") != "idle" and self.path != "/api/live":       # an open page nobody touches does not keep the session alive
             s["seen"] = t
         return tok, s
 
@@ -1348,6 +1439,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 body = self.page_overview(s, qs.get("cat", [""])[0], qs.get("client", [""])[0], qs.get("n", [""])[0])
             elif path in ("/wa/options", "/wa/register", "/wa/confirm") and method == "POST":
                 return self.wa_api(s, path, f)
+            elif path == "/api/live" and method == "GET":
+                return self.live(tok)
             elif path == "/api/notes" and method == "GET":
                 return self.send_json([{"t": fmt_ts(ts), "k": k, "x": x} for ts, k, x in s["notes"]])
             elif path == "/api/search" and method == "GET":
@@ -1480,7 +1573,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 "sure": T("Підтвердіть дію"), "go": T("Продовжити"), "cancel": T("Скасувати"), "ago": T("тому"), "ms": T("мс"),
                 "now": T("зараз"), "min": T("мін."), "avg": T("середнє"), "max": T("макс."), "total": T("разом"),
                 "nodata": T("немає даних"), "reset": T("Весь період"), "fail": T("Не вдалося зв'язатися з панеллю"),
-                "notes": T("Останні сповіщення"), "nonotes": T("Сповіщень ще не було."), "working": T("Виконується…"),
+                "s": T("{0} с тому", "{0}"), "m": T("{0} хв тому", "{0}"), "h": T("{0} год тому", "{0}"), "ps": T("/с"), "notes": T("Останні сповіщення"), "nonotes": T("Сповіщень ще не було."), "working": T("Виконується…"),
                 "unsaved": T("Зміни доступів не збережено. Вийти зі сторінки?"), "leave": T("Вийти без збереження"), "stay": T("Залишитися"), "soon": T("Сесія завершується"),
                 "idle": T("Вихід через %s с, бо ви давно нічого не робили."), "limit": T("Вихід через %s с: минув найдовший час сесії. Збережіть зміни."),
                 "lost": T("Зв'язок із VPN втрачено"), "lost2": T("Сесію завершено. Сторінка входу відкриється, щойно тунель запрацює.")}
@@ -1514,6 +1607,53 @@ class H(http.server.BaseHTTPRequestHandler):
                 f'<div class="content">{content}</div>'
                 f'<footer>vpnadmin {VERSION} · <a href="https://db-ip.com" rel="noopener">IP Geolocation by DB-IP</a></footer>'
                 f'</main></div>{cmd}<script src="/static/app.js?v={ASSET_V["/static/app.js"]}"></script></body></html>')
+
+    def live(self, tok):
+        """Server-sent events for one open page: {"p": {name: numbers}, "v": version}, only what changed; {"off": 1}: no live
+        data now, the page reads itself as before. Ends with the session and never prolongs it."""
+        with _live_cond:
+            if _live["pages"] >= MAX_LIVE_PAGES:
+                return self.send(503, T("Забагато відкритих сторінок"), "text/plain; charset=utf-8")
+            _live["pages"] += 1
+            if not _live["run"]:
+                _live.update(run=True, ok=False, p={}, v="")
+                threading.Thread(target=live_reader, daemon=True).start()
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            for k, v in (("Content-Type", "text/event-stream; charset=utf-8"), ("Cache-Control", "no-store"),
+                         ("X-Accel-Buffering", "no"), ("X-Content-Type-Options", "nosniff"), ("Connection", "close")):
+                self.send_header(k, v)
+            self.end_headers()
+            n, sent, ver, quiet = _live["n"], {}, None, time.monotonic()
+            while True:
+                with _live_cond:
+                    _live_cond.wait_for(lambda: _live["n"] != n, timeout=5)
+                    n, ok, v, p = _live["n"], _live["ok"], _live["v"], _live["p"]
+                s = SESSIONS.get(tok)
+                if not s or min(session_left(s, time.time())) < 0:
+                    self.wfile.write(b"event: bye\ndata: {}\n\n")
+                    return
+                out = {}
+                if not ok:
+                    ver, out = None, {"off": 1}
+                else:
+                    diff = {k: x for k, x in p.items() if sent.get(k) != x}
+                    diff.update({k: None for k in sent if k not in p})
+                    sent = p
+                    if diff:
+                        out["p"] = diff
+                    if v != ver:
+                        ver = out["v"] = v
+                if out or time.monotonic() - quiet > 15:
+                    self.wfile.write(b"data: " + json.dumps(out, separators=(",", ":")).encode() + b"\n\n")
+                    self.wfile.flush()
+                    quiet = time.monotonic()
+        except OSError:
+            pass                                               # the page was closed
+        finally:
+            with _live_cond:
+                _live["pages"] -= 1
 
     def nav_counts(self, st):
         """Menu counters: {page: (number or words, class)}; a failure is shown instead of the number."""
@@ -1559,7 +1699,7 @@ class H(http.server.BaseHTTPRequestHandler):
         bell = f'<button {small.format("")} type="button" data-bell aria-label="{T("Останні сповіщення")}" title="{T("Останні сповіщення")}">{icon("bell")}</button>'
         brand = f'{LOGO}<span>{e(BRAND)}</span>'
         return (f'<aside class="side" id="side" aria-label="{T("Меню")}"><a class="brand" href="/">{brand}</a>'
-                f'<a class="net {state}" href="/"><b><span class="st-dot" aria-hidden="true"></span><span>{word}</span></b><span>{sub}</span></a>'
+                f'<a class="net {state}" href="/"><b><span class="st-dot" aria-hidden="true"></span><span>{word}</span></b><span>{sub}</span><span class="lv" data-lv="*"></span></a>'
                 f'<button class="btn search" data-variant="outline" type="button" data-cmd aria-label="{T("Пошук")}">{icon("search")}<span>{T("Пошук")}</span>'
                 f'<kbd class="kbd">⌘K</kbd></button><ul class="nav">{nav}</ul>'
                 f'<div class="side-foot"><span class="who">{e(s.get("user") or "admin")}<small>{VERSION}</small></span>{bell}'
@@ -3346,7 +3486,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 f'<td data-t="{T("Мережі")}">{nets}</td>'
                 f'<td data-t="{T("Адреси")}"><span class="mono">{e(l.get("ip") or "")}</span><small>{e(T("ззовні {0}", ep) if ep else T("зовнішня адреса невідома"))}</small></td>'
                 f'<td data-t="{T("Сайти й сервіси")}">{f"""<div class="mms">{links}</div>""" if links else none}</td>'
-                f'<td data-t="{T("Трафік")}" class="num"><span>↓ {human(l.get("rx"))}</span><small>↑ {human(l.get("tx"))}</small></td>'
+                f'<td data-t="{T("Трафік")}" class="num"><span>↓ {human(l.get("rx"))}</span><small>↑ {human(l.get("tx"))}</small><small class="lv" data-lv="l/{l["name"]}"></small></td>'
                 f'<td data-t="{T("24 год")}">{self.mini_strip(h, "loc:" + l["name"])}</td></tr>')
         heads = "".join(f"<th>{x}</th>" for x in (T("Локація"), T("Стан"), T("Мережі"), T("Адреси"), T("Сайти й сервіси"), T("Трафік"), T("24 год")))
         return (f'<div class="panel flush"><div class="table-container"><table class="table locs"><thead><tr>{heads}</tr></thead>'

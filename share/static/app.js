@@ -45,8 +45,8 @@ var leave=function(n){if(n.nodeType!==1||!n.matches(ROW)||!n.offsetParent){n.rem
 var gone=function(n){return n&&n.nodeType===1&&n.classList.contains('gone')};
 var words=function(s){return s.replace(/\d+/g,'')};
 var morph=function(a,b){
-if(a.nodeType!==1){if(a.data!==b.data){var tick=words(a.data)===words(b.data)&&L.ago&&a.data.indexOf(L.ago)>=0;a.data=b.data;if(!tick)flash(a.parentNode)}return}
-if(a.dataset&&a.dataset.dirty)return;
+if(a.nodeType!==1){if(a.data!==b.data){var tick=L.ago&&a.data.indexOf(L.ago)>=0&&b.data.indexOf(L.ago)>=0;a.data=b.data;delete a._at;if(!tick)flash(a.parentNode)}return}
+if(a.dataset&&a.dataset.dirty||a.nodeType===1&&a.hasAttribute('data-lv')&&a.getAttribute('data-lv')===b.getAttribute('data-lv'))return;
 if(a._loaded&&b.hasAttribute('data-lazy'))return;
 if(a.nodeName==='DIALOG'&&a.open&&$('[data-dirty]',a))return;
 var i,at;for(i=a.attributes.length-1;i>=0;i--){at=a.attributes[i].name;if(!KEEP[at]&&!b.hasAttribute(at))a.removeAttribute(at)}
@@ -110,7 +110,12 @@ if(r.ok&&!/^text\/html/.test(r.headers.get('Content-Type')||''))throw new Error(
 return r.text().then(function(t){if(!r.ok)throw new Error(t.length<300?t:'HTTP '+r.status);return {r:r,url:new URL(r.url),doc:parse(t)}})})};
 /* the server keeps messages for the page that waits for them and may answer slow reads from its cache */
 var BG=function(){return {headers:{'X-Background':'1'}}};
-var after=function(){sites();if(WG.charts)WG.charts();tabs();d.dispatchEvent(new Event('wg:live'))};
+/* "5 min ago" goes on by itself between the reads */
+var AGO=[['s',1],['m',60],['h',3600]].map(function(x){var p=String(L[x[0]]||'').split('{0}');return {re:p.length>1&&new RegExp('(\\d+)'+p[1].replace(/[.*+?^$()|[\]\\]/g,'\\$&')),k:x[1],end:p[1]}}).filter(function(x){return x.re});
+var agos=[],clock=function(){agos=[];if(bare||!AGO.length)return;var w=d.createTreeWalker($('.main'),4),n;while(n=w.nextNode())if(n.data.indexOf(L.ago)>=0)agos.push(n)};
+setInterval(function(){if(d.hidden)return;var now=Date.now();agos.forEach(function(n){if(n._at===undefined||n._was!==n.data){n._at=undefined;AGO.some(function(a){var m=a.re.exec(n.data);if(m){n._at=now-m[1]*a.k*1000;return true}});if(n._at===undefined)n._at=null}
+if(n._at!==null){var s=Math.floor((now-n._at)/1000),t=s<60?AGO[0]:s<3600?AGO[1]:AGO[2];if(t&&s<86400){AGO.some(function(a){if(a.re.test(n.data)){var v=n.data.replace(a.re,Math.floor(s/t.k)+t.end);if(v!==n.data)n.data=v;return true}})}}n._was=n.data})},1000);
+var after=function(){sites();if(WG.charts)WG.charts();tabs();WG.show();clock();d.dispatchEvent(new Event('wg:live'))};
 var menu=function(doc){['.net','.nav','.tabbar'].forEach(function(q){var a=$(q),b=$(q,doc);if(a&&b)morph(a,b)})};
 var apply=function(doc){takeToasts(doc).forEach(function(t){toast(t)});var m=$('.main'),n=$('.main',doc);if(!m||!n||going)return;menu(doc);
 var tb=$('.toasts',n);if(tb)tb.remove();enhance(n);morph(m,n);d.title=doc.title;body.className=doc.body.className;after()};
@@ -130,8 +135,8 @@ return read(u,bg?BG():{}).then(function(x){takeToasts(x.doc).forEach(function(t)
 var timer,took=0,run=false,posting=0;
 WG.go=function(u){if(u.pathname===location.pathname&&u.search===location.search){if(u.hash){location.hash=u.hash;tabs();fromHash()}}else go(u,true)};
 var next=function(){clearTimeout(timer);if(bare||!body.hasAttribute('data-live'))return;
-/* a slow hub is asked less often: reading takes at most about an eighth of the time */
-timer=setTimeout(function(){refresh()},Math.max(idle()?30000:5000,took*8))};
+/* with live data the server says when to read; without it a page is read every 15 s, less often on a slow hub */
+timer=setTimeout(function(){refresh()},Math.max(live===1?60000:idle()?60000:15000,took*8))};
 var refresh=function(force){if(going){next();return Promise.resolve()}if(run||(posting&&!force)||(d.hidden&&!force)){next();return Promise.resolve()}
 var pend=$('#acc-pending');if(!force&&pend&&!pend.hidden){next();return Promise.resolve()}
 run=true;h.classList.add('sync');var t0=Date.now(),at=location.href,s=$('.set-sec.on');
@@ -140,7 +145,25 @@ if(at!==location.href||posting)return;apply(x.doc)}))
 .then(function(){h.classList.remove('offline')}).catch(function(){h.classList.add('offline')})
 .finally(function(){took=Date.now()-t0;run=false;setTimeout(function(){h.classList.remove('sync')},300);next()})};
 WG.refresh=refresh;
-d.addEventListener('visibilitychange',function(){if(!d.hidden&&body.hasAttribute('data-live')&&!bare)refresh()});
+d.addEventListener('visibilitychange',function(){if(bare||!body.hasAttribute('data-live'))return;if(d.hidden)unplug();else{plug();refresh()}});
+
+/* ---- live data: one connection for a visible page; numbers change in place, the page is re-read when the hub's data changed ---- */
+var src=null,live=0,ver=null,heard=0,tries=0,due=0,P={};WG.live=P;
+var unit=function(v){var u=['B','KiB','MiB','GiB','TiB'],i=0;while(v>=1000&&i<4){v/=1024;i++}return (i?v.toFixed(v<10?1:0):Math.round(v))+' '+u[i]+L.ps};
+var speed=function(k){if(k!=='*')return P[k]&&[P[k][3],P[k][4]];var a=0,b=0,n=0;Object.keys(P).forEach(function(x){if(x[0]!=='c')return;n++;a+=P[x][3];b+=P[x][4]});return n?[a,b]:null};WG.speed=speed;WG.unit=unit;
+/* ↓ what the hub receives, ↑ what it sends, as in the tables */
+WG.show=function(){$$('[data-lv]').forEach(function(e){var k=e.getAttribute('data-lv'),v=live===1&&speed(k),t=v&&(k==='*'||v[0]+v[1]>0)?'↓ '+unit(v[0])+'  ↑ '+unit(v[1]):'';if(e.textContent!==t)e.textContent=t})};
+var unplug=function(){if(src){src.close();src=null}clearTimeout(due);due=0};
+var plug=function(){if(src||bare||d.hidden||!window.EventSource||!body.hasAttribute('data-live'))return;src=new EventSource('/api/live');heard=Date.now();
+src.onmessage=function(ev){var j=JSON.parse(ev.data);heard=Date.now();tries=0;if(j.off){if(live!==-1){live=-1;WG.show();next()}return}
+var first=live!==1;live=1;h.classList.remove('offline');Object.keys(j.p||{}).forEach(function(k){if(j.p[k])P[k]=j.p[k];else delete P[k]});
+if(j.p||first)WG.show();d.dispatchEvent(new Event('wg:tick'));
+if(j.v){if(ver&&ver!==j.v&&!due)due=setTimeout(function(){due=0;refresh()},400);ver=j.v}if(first)next()};
+src.addEventListener('bye',function(){unplug();d.dispatchEvent(new Event('wg:bye'))});
+src.onerror=function(){unplug();if(live!==-1){live=-1;WG.show();next()}setTimeout(plug,Math.min(60000,2000*Math.pow(2,tries++)))}};
+d.addEventListener('wg:lost',function(){bare=true;unplug()});
+setInterval(function(){if(src&&Date.now()-heard>40000){unplug();plug()}},10000);
+addEventListener('pagehide',unplug);addEventListener('pageshow',function(ev){if(ev.persisted)plug()});
 
 /* a link to the same page with another query (range, filter, "show more"): only the data changes */
 var soft=function(url,push){busy(true);h.classList.add('soft');var s=$('.set-sec.on');if(push)history.pushState(null,'',url);
@@ -250,7 +273,7 @@ if(g&&g.open)shut(g);ts.forEach(function(t){toast(t)});apply(doc);var s=$('.set-
 .finally(function(){posting--;busy(false);done(fine);next()})});
 
 if(!bare){enhance(d.body);tabs();fromHash()}else enhance(d.body);
-sites();addEventListener('load',function(){next()});
+sites();clock();plug();addEventListener('load',function(){next()});
 })();
 /* the frame: theme, folded menu, phone menu, quick search (⌘K) */
 (function(){var d=document,h=d.documentElement,$=function(s,r){return (r||d).querySelector(s)},$$=function(s,r){return [].slice.call((r||d).querySelectorAll(s))};
@@ -512,7 +535,7 @@ var ask=function(url,opt){var c=new AbortController(),t=setTimeout(function(){c.
 return fetch(url,Object.assign({credentials:'same-origin',cache:'no-store',signal:c.signal},opt)).finally(function(){clearTimeout(t)})};
 var out=function(){gone=true;clearTimeout(timer);d.documentElement.classList.add('locked');location.replace(WG.login())};
 /* no hub: the data leaves the page now, the sign-in page opens when the tunnel works again */
-var lost=function(){if(gone)return;gone=true;clearTimeout(timer);var b=d.body;[].slice.call(d.querySelectorAll('dialog[open]')).forEach(function(x){x.close()});
+var lost=function(){if(gone)return;gone=true;d.dispatchEvent(new Event('wg:lost'));clearTimeout(timer);var b=d.body;[].slice.call(d.querySelectorAll('dialog[open]')).forEach(function(x){x.close()});
 b.textContent='';b.className='bare';b.removeAttribute('data-live');d.title=L.lost;d.documentElement.classList.remove('locked');
 var w=d.createElement('div'),p=d.createElement('div'),h=d.createElement('h2'),q=d.createElement('p');w.className='login';p.className='panel';
 h.textContent=L.lost;q.textContent=L.lost2;p.setAttribute('role','alert');p.appendChild(h);p.appendChild(q);w.appendChild(p);b.appendChild(w);
@@ -542,4 +565,4 @@ setInterval(tick,1000);
 var see=function(){if(d.hidden||gone)return;if(end&&Date.now()>end)d.documentElement.classList.add('locked');beat()};
 d.addEventListener('visibilitychange',see);addEventListener('pageshow',function(ev){leaving=false;if(ev.persisted)see()});
 addEventListener('online',function(){beat()});addEventListener('offline',function(){beat()});
-addEventListener('pagehide',function(){leaving=true});beat();})();
+d.addEventListener('wg:bye',function(){beat()});addEventListener('pagehide',function(){leaving=true});beat();})();

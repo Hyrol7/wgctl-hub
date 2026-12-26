@@ -56,6 +56,7 @@ transition:transform .12s var(--ease),background-color var(--t),border-color var
 .logo svg{width:64%;height:64%;fill:none;stroke:currentColor;stroke-width:2.1;stroke-linecap:round;overflow:visible}.logo .f{fill:currentColor;stroke:none}
 .net{display:grid;gap:2px;margin:12px 0 10px;padding:10px 12px;border:1px solid var(--line);border-radius:11px;font-size:13px;color:var(--soft);text-decoration:none;transition:background-color var(--t)}
 .net:hover{background:var(--hover)}.net b{display:flex;align-items:center;gap:9px;font-weight:600;font-size:14px;color:var(--ink)}
+.lv{font-variant-numeric:tabular-nums;white-space:pre;color:var(--soft);font-size:12.5px}.lv:empty{display:none}.net .lv{min-height:19px;display:block}
 .st-dot{width:8px;height:8px;border-radius:50%;background:var(--st,var(--idle));flex:none;position:relative}
 .st-dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:inherit;opacity:0}
 .btn.search{background:none;justify-content:flex-start;color:var(--soft);font-weight:400;padding:0 11px}
@@ -78,7 +79,7 @@ html:not(.js) :is(.theme,.fold,[data-bell]){display:none}
 .fold .ic{transition:rotate .24s var(--ease)}
 .side-close,.mobilebar,.tabbar{display:none}
 @media (min-width:861px){
-.rail .side{width:62px}.rail :is(.brand>span:last-of-type,.nav .t,.who,.kbd,.search>span,.net span:last-child,.net b>span:last-child){display:none}
+.rail .side{width:62px}.rail :is(.brand>span:last-of-type,.nav .t,.who,.kbd,.search>span,.net span:last-child,.net b>span:last-child,.net .lv){display:none}
 .rail .nav-g{font-size:0;padding:9px 0 0;margin:0 10px 8px;border-bottom:1px solid var(--line)}
 .rail .nav .n{position:absolute;right:3px;top:1px;font-size:0;width:8px;height:8px;border-radius:50%}.rail .nav .n.bad{background:var(--bad)}.rail .nav .n.warn{background:var(--warn)}
 .rail .side :is(.net,.btn.search){padding:0;height:38px;min-height:38px;place-content:center;justify-content:center}
@@ -337,8 +338,8 @@ html.js .toasts .tst{box-shadow:0 6px 18px rgb(0 0 0/.08);animation:tst-in .32s 
 @keyframes tst-in{from{opacity:0;transform:translateX(24px)}}
 .tst.out{opacity:0;transform:translateX(24px)}
 /* the log under the bell */
-dialog.notes{margin:0 0 0 auto!important;height:100dvh;max-height:none;width:min(400px,100vw);border-radius:0;border-width:0 0 0 1px}
-dialog.notes[open]{animation:tst-in .24s var(--ease)}
+dialog.mdl.notes{margin:0 0 0 auto!important;height:100dvh;max-height:none;width:min(400px,100vw);border-radius:0;border-width:0 0 0 1px}
+dialog.mdl.notes[open]{animation:tst-in .24s var(--ease)}
 .notes .mdl-b{display:grid;gap:8px;align-content:start}.notes .mdl-b>*+*{margin:0}.notes .tst{background:none;border-color:var(--line)}.notes .tst b{font-weight:500}.notes time{font-size:12.5px}
 
 /* ⌘K palette */

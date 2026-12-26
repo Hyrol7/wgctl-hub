@@ -5,6 +5,8 @@
 - **A new look of the panel.** One menu in groups (Network, Access, System) with counters and failures, which folds to icons; a bar at the bottom of a phone. One kind of button, its colour says what it does: green adds, blue extends, shows or downloads, orange changes, red disables or deletes, black is the main action.
 - **Notifications are cards** at the top right that leave by themselves; errors stay until you close them. The bell shows the last 50 of this session.
 - **Pages open without a reload**, with a skeleton when the hub is slow. A button shows that it works, then a check mark or a shake; new and deleted rows appear and leave softly. All of it respects "reduce motion".
+- **Live data.** Traffic speed of the network, of locations and keys every second. One light stream (about 0.3% of a CPU core, only while the panel is on screen) sends what changed, and a page is read again only when something on the hub changed, not every 5 seconds. Without the stream pages are read every 15 seconds.
+- The check for a broken tunnel costs far less: it no longer starts `wgctl` every 10 seconds.
 - **A new logo** in the menu, the browser tab, on the sign-in page and on the SSO home page. The theme follows the device unless you choose another.
 - **Lighter**: the styles are 12 KB instead of 45 KB, Basecoat is gone.
 - **Sessions end by themselves**, also in a background tab: when the time set in Settings → Panel is over, and when the WireGuard tunnel was lost or connected again (moving to another network counts too). The tab goes to the sign-in page, which says why; without a connection it removes the data from the screen. A minute before the end for inactivity there is a "Stay signed in" button.

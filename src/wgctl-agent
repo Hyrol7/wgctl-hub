@@ -13,6 +13,9 @@ logged, and so is every call except plain successful reads (an open page repeats
 Commands that change the server beyond VPN state (init, tcp setup, ssh, backup init/restore, cloudflare,
 sso --backend, panel on|off, ...) and everything that needs a terminal stay CLI-only, over SSH.
 
+One request is answered by the agent itself: {"argv": ["live"]} keeps the connection open and gets one JSON line a second
+with the handshake time, byte counters and endpoint of every key and location, by name. No keys or settings are in it.
+
     wgctl-agent [serve]          run (systemd passes the socket; without systemd it binds WGCTL_AGENT_SOCKET itself)
     wgctl-agent check ARGV...    say whether the panel may run `wgctl ARGV...` (exit 0 allowed, 1 refused)
     wgctl-agent --version
@@ -20,6 +23,7 @@ sso --backend, panel on|off, ...) and everything that needs a terminal stay CLI-
 import json
 import os
 import pwd
+import re
 import shlex
 import signal
 import socket
@@ -28,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 
 VERSION = "1.17.0"
 
@@ -205,6 +210,78 @@ def check(argv, stdin=""):
     return None
 
 
+# ---- live counters -----------------------------------------------------------------------------------------
+ROOT = os.environ.get("WGCTL_ROOT", "")
+LIVE_SEC = 1.0
+MAX_LIVE = 4                    # the panel needs one stream for all its open pages
+live_slots = threading.BoundedSemaphore(MAX_LIVE)
+STATE, WATCHED = ROOT + "/etc/wgctl/state.json", [ROOT + p for p in ("/etc/wgctl/state.json", "/var/log/wgctl.log", "/var/lib/wgctl/history.db")]
+
+
+def interface():
+    try:
+        with open(os.environ.get("WGCTL_CONFIG") or ROOT + "/etc/wgctl/config.toml", "rb") as f:
+            name = tomllib.load(f).get("network", {}).get("interface", "wg0")
+        return name if re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,14}", str(name)) else "wg0"
+    except (OSError, ValueError):
+        return "wg0"
+
+
+def counters(iface):
+    """public key -> ([handshake, received, sent], endpoint), or None without the interface."""
+    try:
+        if os.environ.get("WGCTL_DUMP"):
+            with open(os.environ["WGCTL_DUMP"]) as f:
+                text = f.read()
+        else:
+            p = subprocess.run(["wg", "show", iface, "dump"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+            if p.returncode:
+                return None
+            text = p.stdout
+        rows = [x.split("\t") for x in text.splitlines()[1:]]
+        return {r[0]: ([int(r[4]), int(r[5]), int(r[6])], r[2]) for r in rows if len(r) >= 7}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def names():
+    """public key -> "c/key" or "l/location"."""
+    with open(STATE) as f:
+        st = json.load(f)
+    out = {c["pubkey"]: f"c/{n}" for n, c in st.get("clients", {}).items() if c.get("pubkey") and c.get("status") != "revoked"}
+    out.update({x["pubkey"]: f"l/{n}" for n, x in st.get("locations", {}).items() if x.get("pubkey")})
+    return out
+
+
+def stamp():
+    """Changes when the hub's data did: settings, a check of the sites, an event, a minute of history."""
+    out = []
+    for p in WATCHED:
+        try:
+            out.append(os.stat(p).st_mtime_ns)
+        except OSError:
+            out.append(0)
+    return out
+
+
+def stream(conn):
+    """One line a second until the panel hangs up; costs one short `wg show`."""
+    iface, who, seen, due = interface(), {}, None, time.monotonic()
+    while True:
+        now = stamp()
+        if now[0] != seen:
+            try:
+                who, seen = names(), now[0]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                pass                                   # being written: the next second
+        got = counters(iface)
+        conn.sendall(json.dumps({"t": round(time.time(), 2), "v": "-".join(map(str, now)), "wg": got is not None,
+                                 "p": {who[k]: v[0] for k, v in (got or {}).items() if k in who},
+                                 "e": {who[k]: v[1] for k, v in (got or {}).items() if k in who}}).encode() + b"\n")
+        due = max(due + LIVE_SEC, time.monotonic() + LIVE_SEC / 2)
+        time.sleep(max(0, due - time.monotonic()))
+
+
 # ---- running wgctl -----------------------------------------------------------------------------------------
 def child_env():
     env = {k: v for k, v in os.environ.items() if k.startswith("WGCTL_") and not k.startswith("WGCTL_AGENT_")}
@@ -293,6 +370,13 @@ def handle(conn, uids):
         except (ValueError, KeyError, TypeError, AttributeError):
             log(f"refused: uid {uid}: malformed request")
             return reply(conn, {"rc": 126, "stdout": "", "stderr": "malformed request"})
+        if argv == ["live"] and not stdin:
+            if not live_slots.acquire(blocking=False):
+                return reply(conn, {"rc": 125, "stdout": "", "stderr": "too many live streams"})
+            try:
+                return stream(conn)
+            finally:
+                live_slots.release()
         why = check(argv, stdin)
         if why:
             log(f"refused: uid {uid}: {why}: wgctl {short(argv) if isinstance(argv, list) and all(isinstance(a, str) for a in argv) else '?'}")
@@ -305,6 +389,8 @@ def handle(conn, uids):
         reply(conn, {"rc": rc, "stdout": out, "stderr": err})
     except socket.timeout:
         log("refused: request not sent in time")
+    except (BrokenPipeError, ConnectionResetError):
+        pass                                           # the panel closed a live stream
     except OSError as ex:
         log(f"connection error: {ex}")
     finally:
