@@ -229,3 +229,24 @@ def test_agent_version_matches_wgctl():
     import re
     v = lambda p: re.search(r'^VERSION = "(.+)"$', p.read_text(), re.M).group(1)
     assert v(AGENT) == v(WGCTL) == v(REPO / "src" / "vpnadmin")
+
+
+def test_compiled_copy_follows_the_script(hub_en, tmp_path):
+    """The agent runs a compiled copy of wgctl; a new version of the script is used at once."""
+    script = tmp_path / "wgctl"
+    script.write_text("#!/usr/bin/env python3\nimport sys\nprint('one', sys.argv[1:], __file__)\n")
+    script.chmod(0o755)
+    a = Agent(hub_en, wgctl=str(script))
+    try:
+        out = a.call(["status", "--json"])
+        assert out["rc"] == 0 and out["stdout"].startswith("one ['status', '--json']")
+        assert str(script) not in out["stdout"], "the compiled copy"
+        script.write_text("#!/usr/bin/env python3\nimport sys\nprint('second', sys.argv[1:])\n")
+        assert a.call(["status", "--json"])["stdout"].startswith("second")
+        script.write_text("#!/usr/bin/env python3\ndef broken(:\n")
+        r = a.call(["status", "--json"])
+        assert r["rc"] != 0 and "SyntaxError" in r["stderr"], "an error is the script's own"
+        script.write_text("#!/bin/sh\necho shell\n")
+        assert a.call(["status", "--json"])["stdout"] == "shell\n"
+    finally:
+        a.stop()

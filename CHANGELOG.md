@@ -3,9 +3,11 @@
 ## Unreleased
 
 - **A new look of the panel.** One menu in groups (Network, Access, System) with counters and failures, which folds to icons; a bar at the bottom of a phone. One kind of button, its colour says what it does: green adds, blue extends, shows or downloads, orange changes, red disables or deletes, black is the main action.
-- **Notifications are cards** at the top right that leave by themselves; errors stay until you close them. The bell shows the last 50 of this session.
+- **Notifications are cards** at the top right that leave by themselves; errors stay until you close them. They name the object and what happens next, and a saved form lists the fields that changed ("Site nas saved. Changed note: – → The big disk"). A repeated message is one card with a counter. The bell shows the last 50 of this session.
 - **Pages open without a reload**, with a skeleton when the hub is slow. A button shows that it works, then a check mark or a shake; new and deleted rows appear and leave softly. All of it respects "reduce motion".
 - **Live data.** Traffic speed of the network, of locations and keys every second. One light stream (about 0.3% of a CPU core, only while the panel is on screen) sends what changed, and a page is read again only when something on the hub changed, not every 5 seconds. Without the stream pages are read every 15 seconds.
+- **Pages open faster.** The agent runs a compiled copy of `wgctl`, so a command it runs takes about half the time. When the hub's data changes the panel forgets what it had read, so a refreshed page never shows old numbers.
+- **History database**: rows live in the primary key, the file is about half the size and the write every minute no longer reads the whole table. An existing file is converted at the first use; an older `wgctl` can still use it after a rollback.
 - The check for a broken tunnel costs far less: it no longer starts `wgctl` every 10 seconds.
 - **A new logo** in the menu, the browser tab, on the sign-in page and on the SSO home page. The theme follows the device unless you choose another.
 - **Undo a deletion.** A deleted site or TCP service has an "Undo" button for 7 seconds instead of a question before it, and `wgctl site restore NAME` / `wgctl tcp restore NAME` work for 10 minutes. It comes back with everybody who had access. Keys and users still ask first.

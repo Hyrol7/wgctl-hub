@@ -356,7 +356,7 @@ dialog.cmd::backdrop{background:rgb(0 0 0/.35)}
 
 @media (max-width:1100px){.g83,.g75{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:860px){
-.app{grid-template-columns:minmax(0,1fr)}
+.app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}
 .side{position:fixed;z-index:50;left:0;top:0;width:276px;transform:translateX(-102%);visibility:hidden;transition:transform .26s var(--ease),visibility 0s .26s;box-shadow:var(--shadow)}
 .side:target,.side.open{transform:none;visibility:visible;transition-delay:0s}.fold{display:none}
 .tabbar{display:flex;position:fixed;inset:auto 0 0;z-index:30;background:var(--card);border-top:1px solid var(--line);padding:4px 6px calc(4px + env(safe-area-inset-bottom));view-transition-name:tabbar}
@@ -570,7 +570,7 @@ a.ln-a:not(.btn){color:var(--info);font-weight:500;text-decoration:underline;tex
 .login .addr{display:flex;gap:8px;align-items:flex-start;margin:16px 0 0;padding-top:12px;border-top:1px solid var(--line)}.login .addr .ic{flex:none;margin-top:2px}.login .addr b{color:var(--ink);overflow-wrap:anywhere}
 .login code{white-space:nowrap;font:12.5px/1.5 var(--mono);color:var(--ink)}.login form .btn{width:100%}
 /* phones: 16px fields, otherwise iOS zooms the page in; room for a finger */
-@media (max-width:640px){:is(input[type=text],input[type=password],input[type=date],input[type=tel],input[type=email],input[type=search],textarea,select){font-size:16px}
+@media (max-width:640px){button.ch-k{min-height:32px}:is(input:not([type]),input[type=text],input[type=password],input[type=date],input[type=tel],input[type=email],input[type=search],textarea,select){font-size:16px}
 .login{margin-top:max(24px,6vh);padding-bottom:calc(24px + env(safe-area-inset-bottom))}.login .btn,.login input{min-height:44px}.login a.ln-a{display:inline-block;padding:8px 0}}
 /* the session's time was over in a background tab: nothing is shown until the server answers */
 html.locked body{visibility:hidden}
@@ -594,3 +594,4 @@ html.js .k .st:has(.lv){flex-wrap:wrap;gap:2px 8px}html.js .k .st .lv{display:bl
 .tst form{margin:-2px 0}
 .ava{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:50%;background:var(--hover);font-weight:600;font-size:13px}
 .kv+.note{margin-top:14px}.basket .note+.diff{margin-top:12px}
+.cnt{font-style:normal;margin-left:7px;padding:0 6px;border-radius:99px;font-size:12px;background:color-mix(in srgb,var(--c) 18%,transparent)}

@@ -538,3 +538,16 @@ def test_second_factor_and_sign_in_look(panel):
     assert hub.state()["sso"]["users"]["anna"]["mfa"] is True, "turning it off needs a code"
     c.req("POST", "/apps", {"csrf": c.csrf(t), "act": "look", "theme": "dark", "logo": "hub"})
     assert hub.state()["sso"]["look"] == {"theme": "dark", "logo": "hub"}
+
+
+def test_messages_say_what_changed(panel):
+    """A saved form names the object and the fields that differ; many keys of a user are one message; nothing waits before the sign-in."""
+    hub = panel.hub
+    c, tok = logged_in(panel)
+    st, _, t, _ = c.req("GET", "/")
+    assert 'class="tst' not in t, "a new session starts without cards"
+    c.req("POST", "/s/nas", {"csrf": tok, "act": "save", "backend": hub.state()["sites"]["nas"]["backend"], "note": "The big disk", "home": "1"})
+    t = html.unescape(c.req("GET", "/s/nas")[2])
+    assert "Site nas saved." in t and "note: – → The big disk" in t and "address:" not in t
+    c.req("POST", "/s/nas", {"csrf": tok, "act": "save", "backend": hub.state()["sites"]["nas"]["backend"], "note": "The big disk", "home": "1"})
+    assert "The values are the same as before" in c.req("GET", "/s/nas")[2]

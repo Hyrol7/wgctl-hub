@@ -25,11 +25,13 @@ import os
 import pwd
 import re
 import shlex
+import shutil
 import signal
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -293,8 +295,36 @@ def child_env():
     return env
 
 
+_fast = {"key": None, "cmd": None, "dir": None}
+_fast_lock = threading.Lock()
+
+
+def command():
+    """Python compiles a script again at every start, half of the time of a short wgctl command. The agent keeps a compiled
+    copy in a directory of its own (root, 0700, gone with the agent) and makes a new one when wgctl or Python changes."""
+    if len(WGCTL) != 1:
+        return WGCTL
+    try:
+        py = os.path.realpath(shutil.which("python3", path=child_env()["PATH"]))
+        key = [(p, s.st_ino, s.st_size, s.st_mtime_ns) for p in (WGCTL[0], py) for s in [os.stat(p)]]
+        with _fast_lock:
+            if key != _fast["key"]:
+                _fast.update(key=key, cmd=None)
+                with open(WGCTL[0], "rb") as f:
+                    if b"python3" not in f.readline(80):
+                        return WGCTL
+                _fast["dir"] = _fast["dir"] or tempfile.TemporaryDirectory(prefix="wgctl-agent-")
+                out = os.path.join(_fast["dir"].name, "wgctl")
+                subprocess.run([py, "-I", "-c", "import py_compile, sys; py_compile.compile(sys.argv[1], sys.argv[2], sys.argv[1], doraise=True)",
+                                WGCTL[0], out], check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+                _fast["cmd"] = [py, out]
+            return _fast["cmd"] if _fast["cmd"] and os.path.exists(_fast["cmd"][1]) else WGCTL
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return WGCTL
+
+
 def run(argv, stdin, timeout):
-    p = subprocess.Popen(WGCTL + argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    p = subprocess.Popen(command() + argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          env=child_env(), start_new_session=True, close_fds=True)
     try:
         out, err = p.communicate(stdin.encode(), timeout=timeout)

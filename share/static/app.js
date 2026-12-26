@@ -74,10 +74,14 @@ var hide=function(t){if(t._out)return;t._out=true;clearTimeout(t._timer);t.class
 /* the clock stops while the pointer is over the cards */
 var run1=function(t){if(!t._left||t._out||over)return;t._from=Date.now();clearTimeout(t._timer);t._timer=setTimeout(function(){hide(t)},t._left)};
 var arm=function(t,ms){var c=t.classList;ms=ms||(c.contains('bad')||c.contains('keep')||c.contains('run')?0:c.contains('undo')?7000:LIFE[c[1]]||LIFE.info);if(!ms)return;t._left=ms;var m=el(d,'i','tm');m.style.setProperty('--d',ms+'ms');t.appendChild(m);run1(t)};
-var toast=function(t,ms){box.prepend(t);while(box.children.length>6)box.lastChild.remove();arm(t,ms);return t};
+/* the same message again: one card with a counter, not a pile */
+var toast=function(t,ms){var b=$('b',t),x=b?b.parentNode.textContent:'';$$('.tst',box).forEach(function(o){if(!x||o._out||o._x!==x||o.className!==t.className)return;
+t._n=(o._n||1)+1;clearTimeout(o._timer);o._out=true;o.remove()});t._x=x;if(t._n)b.appendChild(el(d,'i','cnt','×'+t._n));
+box.prepend(t);/* at most six: those that leave by themselves go first, errors last */
+var all=$$('.tst:not(.out)',box);while(all.length>6){var o=all.filter(function(x){return x!==t&&x._left}).pop()||all[all.length-1];all.splice(all.indexOf(o),1);clearTimeout(o._timer);o.remove()}arm(t,ms);return t};
 box.addEventListener('pointerenter',function(){over=true;$$('.tst',box).forEach(function(t){if(t._left&&!t._out){clearTimeout(t._timer);t._left=Math.max(800,t._left-(Date.now()-t._from))}})});
 box.addEventListener('pointerleave',function(){over=false;$$('.tst',box).forEach(run1)});
-$$('.tst',box).forEach(function(t){arm(t)});
+$$('.tst',box).forEach(function(t){var w=$('span',t);t._x=w?w.textContent:'';arm(t)});
 var ICON={ok:'circle-check',bad:'circle-x',warn:'alert-triangle',info:'info-circle'};
 var card=function(cls,text){var t=el(d,'div','tst '+cls),k=cls.split(' ')[0],m=/^(.{6,90}?[.!?:])\s+(\S[^]*)$/.exec(text),w=el(d,'span');t.appendChild(/\brun\b/.test(cls)?el(d,'i','sp'):glyph(ICON[k]||ICON.info));
 w.appendChild(el(d,'b','',m?m[1]:text));if(m)w.appendChild(d.createTextNode(' '+m[2]));t.appendChild(w);return t};

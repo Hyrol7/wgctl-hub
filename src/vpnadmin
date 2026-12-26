@@ -662,18 +662,26 @@ def _agent(args, inp, timeout):
         return 125, "", T("Агент wgctl недоступний ({0}). На VPS: sudo systemctl status wgctl-agent.socket", ex)
 
 
+_gen = [0]
+
+
+def forget():
+    """The hub's data changed: the next read goes to wgctl."""
+    with _cache_lock:
+        _gen[0] += 1
+        _cache.clear()
+
+
 def wg(*args, timeout=60, inp=""):
     args = [str(a) for a in args]
     write = bool(inp) or not _is_read(args)
     if write:
-        with _cache_lock:
-            _cache.clear()
+        forget()
     try:
         rc, out, err = _agent(args, inp, timeout)
     finally:
         if write:
-            with _cache_lock:
-                _cache.clear()
+            forget()
     return rc, out, (err or out).strip()
 
 
@@ -690,7 +698,7 @@ BG_SLOW = {"server", "sso", "config", "notify", "visits"}
 def wgj(*args, bg=None):
     key = tuple(str(a) for a in args)
     with _cache_lock:
-        hit = _cache.get(key)
+        hit, gen = _cache.get(key), _gen[0]
     bg = getattr(_req, "bg", False) if bg is None else bg
     if hit and time.monotonic() - hit[0] < (BG_CACHE_SEC if bg and key[0] in BG_SLOW else CACHE_SEC):
         return json.loads(hit[1])            # a new copy: pages may modify the data
@@ -699,7 +707,8 @@ def wgj(*args, bg=None):
         raise RuntimeError(err)
     data = json.loads(out)
     with _cache_lock:
-        _cache[key] = (time.monotonic(), out)
+        if gen == _gen[0]:                  # nothing changed while it was read
+            _cache[key] = (time.monotonic(), out)
     if key == ("status",):
         _nav.update(st=data, ts=time.monotonic())
     elif key == ("sso", "user", "list"):
@@ -713,6 +722,11 @@ NAV_SEC = 15
 
 
 def nav_status():
+    if _nav["st"] is None and not _nav["busy"]:         # the first page after a start: wait for it once
+        try:
+            wgj("status")
+        except (RuntimeError, ValueError, OSError):
+            pass
     if time.monotonic() - _nav["ts"] > NAV_SEC and not _nav["busy"]:
         _nav["busy"] = True
 
@@ -835,6 +849,8 @@ def live_reader():
                     for raw in f:
                         line = json.loads(raw)
                         out, v = live_tick(prev, line)
+                        if v != _live["v"]:
+                            forget()                    # before the pages hear about it and read again
                         prev = {"t": line["t"], "raw": line["p"]}
                         with _live_cond:
                             _live.update(n=_live["n"] + 1, ok=True, v=v, p=out)
@@ -1375,8 +1391,17 @@ class H(http.server.BaseHTTPRequestHandler):
 
     def flash(self, s, kind, text, undo=None):
         """undo: ("site" | "tcp", name) of what was just deleted: the message gets an "Undo" button."""
-        s["flash"].append((kind, text, *(undo or ())))
+        s["flash"] = s["flash"][-4:] + [(kind, text, *(undo or ()))]          # never a pile of cards on the next page
         self.note(s, kind, text)
+
+    @staticmethod
+    def changed(what, *fields):
+        """The message of a saved form: what it was about and which fields differ. fields: (name, before, after)."""
+        def show(v):
+            v = ", ".join(map(str, v)) if isinstance(v, (list, tuple)) else T("так") if v is True else T("ні") if v is False else str(v or "").strip()
+            return "–" if not v else v if len(v) <= 40 else v[:39] + "…"
+        diff = [f"{n}: {show(a)} → {show(b)}" for n, a, b in fields if show(a) != show(b)]
+        return T("{0} збережено.", what) + " " + (T("Змінено {0}", "; ".join(diff)) if diff else T("Значення ті самі, що й були"))
 
     def note(self, s, kind, text):
         """The log under the bell."""
@@ -2181,6 +2206,11 @@ class H(http.server.BaseHTTPRequestHandler):
         v = f.get("site", [])
         v = [v] if isinstance(v, str) else v
         return ",".join(x for x in v if NAME_RE.match(x)) or "none"
+
+    def sites_said(self, who, f):
+        v = self.sites_value(f)
+        return T("Сайти для {0} збережено.", who) + " " + (T("Відкрито всі сайти") if v == "*" else T("Не відкрито жодного") if v == "none" else
+                                                            T("Відкрито: {0}", v.replace(",", ", ")))
 
     def act(self, s, args, ok_text, undo=None):
         rc, out, err = wg(*args)
@@ -3266,13 +3296,13 @@ class H(http.server.BaseHTTPRequestHandler):
     def page_client(self, s, name, method, f):
         if method == "POST":
             a = f.get("act", "")
-            simple = {"disable": (["disable", name], T("Доступ вимкнено")),
-                      "block": (["disable", name, "--reason", "suspicious"], T("Заблоковано")),
-                      "enable": (["enable", name], T("Доступ увімкнено")),
-                      "extend": (["extend", name], T("Відлік автовідкликання почато заново")),
-                      "trust": (["trust", name], T("Позначено як довірене")),
-                      "clear": (["clear", name], T("Позначку знято")),
-                      "reissue": (["reissue", name], T("Видано новий конфіг, старий більше не працює")),
+            simple = {"disable": (["disable", name], T("Ключ {0} вимкнено. Пристрій більше не підключиться, доки ви не ввімкнете його знову.", name)),
+                      "block": (["disable", name, "--reason", "suspicious"], T("Ключ {0} заблоковано як підозрілий. Пристрій від'єднано від мережі.", name)),
+                      "enable": (["enable", name], T("Ключ {0} увімкнено. Доступи ті самі, що й були.", name)),
+                      "extend": (["extend", name], T("Ключ {0} подовжено. Відлік автовідкликання почато заново.", name)),
+                      "trust": (["trust", name], T("Підключення ключа {0} позначено як довірене.", name)),
+                      "clear": (["clear", name], T("Позначку підозри з ключа {0} знято.", name)),
+                      "reissue": (["reissue", name], T("Новий конфіг для {0} видано. Старий більше не працює.", name)),
                       "guest_more": (["extend", name, "--hours", "2"], "")}
             if a in simple:
                 if self.act(s, *simple[a]) and a == "reissue":
@@ -3282,39 +3312,42 @@ class H(http.server.BaseHTTPRequestHandler):
                 args = ["set", name, opt("note", f.get("note", "")), opt("notes", f.get("notes", "")),
                         opt("phone", f.get("phone", "") or "none"), opt("expires", f.get("expires", "") or "none"),
                         "--autorevoke", "on" if f.get("autorevoke") else "off"]
-                self.act(s, args, T("Збережено"))
+                c = wgj("show", name)
+                self.act(s, args, self.changed(T("Ключ {0}", name), (T("опис"), c.get("note"), f.get("note")), (T("нотатки"), c.get("notes"), f.get("notes")),
+                                               (T("телефон"), c.get("phone"), f.get("phone")), (T("діє до"), c.get("expires"), f.get("expires")),
+                                               (T("автовідкликання"), bool(c.get("autorevoke", True)), bool(f.get("autorevoke")))))
             elif a in ("ssh_on", "ssh_off"):
                 port = str(f.get("sport", "")).strip() or "22"
                 if a == "ssh_on" and not (port.isdigit() and 1 < int(port) <= 65535):
                     self.flash(s, "bad", T("Порт SSH: 1-65535"))
                 else:
                     self.act(s, ["set", name, "--ssh", port if a == "ssh_on" else "off"],
-                             T("SSH для адмінів увімкнено") if a == "ssh_on" else T("SSH для адмінів вимкнено"))
+                             T("SSH до {0} увімкнено. Адміни підключаються на порт {1}.", name, port) if a == "ssh_on" else T("SSH до {0} вимкнено для адмінів.", name))
             elif a == "role" and f.get("role") in ("client", "server"):
-                self.act(s, ["set", name, "--role", f["role"]], T("Роль змінено"))
+                self.act(s, ["set", name, "--role", f["role"]], T("Роль ключа {0} змінено. Тепер це {1}.", name, ROLE_NAME.get(f["role"], f["role"])))
             elif a == "move":
                 self.act(s, ["move", name], "")
             elif a == "rename":
                 new = norm_key(f.get("new", ""))
                 if not KEY_RE.match(new):
                     self.flash(s, "bad", T("Ім'я: ") + KEY_HINT[0].lower() + KEY_HINT[1:])
-                elif self.act(s, ["rename", name, new], T("Ключ перейменовано, на пристрої нічого міняти не треба")):
+                elif self.act(s, ["rename", name, new], T("Ключ {0} тепер {1}. На пристрої нічого міняти не треба.", name, new)):
                     raise Redirect(f"/c/{new}")
             elif a == "guest_end":
                 try:
                     is_guest = wgj("show", name).get("guest")
                 except RuntimeError:
                     is_guest = False
-                if is_guest and self.act(s, ["revoke", name, "-y"], T("Гостьовий доступ завершено")):
+                if is_guest and self.act(s, ["revoke", name, "-y"], T("Гостьовий доступ {0} завершено. Конфіг більше не працює.", name)):
                     raise Redirect("/keys")
             elif a in ("admin_on", "admin_off", "revoke"):
                 if not self.need_code(s, f):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
                 elif a == "revoke":
-                    if self.act(s, ["revoke", name, "-y"], T("Доступ відкликано назавжди")):
+                    if self.act(s, ["revoke", name, "-y"], T("Ключ {0} відкликано назавжди. Його конфіг більше не працює.", name)):
                         raise Redirect("/keys")
                 else:
-                    self.act(s, ["set", name, "--admin", "on" if a == "admin_on" else "off"], T("Права адміна оновлено"))
+                    self.act(s, ["set", name, "--admin", "on" if a == "admin_on" else "off"], T("Ключ {0} тепер адмін. Він може відкривати панель.", name) if a == "admin_on" else T("Ключ {0} більше не адмін. Панель для нього закрито.", name))
             raise Redirect(f"/c/{name}")
         prefetch(("show", name), ("log", "-n", "15", "--client", name),
                  ("history", f"tx:{name},rx:{name},on:{name}", "--range", self.rng()), ("visits", "--client", name))
@@ -3543,7 +3576,7 @@ class H(http.server.BaseHTTPRequestHandler):
             elif not self.need_code(s, f):
                 self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
             elif self.act(s, ["location", "add", name, opt("title", f.get("title", "")), opt("networks", f.get("networks", "")),
-                              *(["--panel"] if f.get("panel") else [])], T("Локацію додано. Налаштуйте роутер за конфігом нижче.")):
+                              *(["--panel"] if f.get("panel") else [])], T("Локацію {0} додано. Налаштуйте роутер за конфігом нижче.", name)):
                 s["made"][f"loc:{name}"] = time.time()
                 raise Redirect(f"/l/{name}")
             raise Redirect("/locations")
@@ -3578,9 +3611,13 @@ class H(http.server.BaseHTTPRequestHandler):
                         self.flash(s, "bad", T("Щоб змінити мережі, потрібен код із застосунку"))
                         raise Redirect(f"/l/{name}")
                     args.append(opt("networks", nets))
-                self.act(s, args, T("Збережено"))
+                had = ",".join(cur["networks"]) if cur else ""
+                self.act(s, args, self.changed(T("Локацію {0}", name), (T("назва"), cur and cur["title"], f.get("title") or name),
+                                               (T("примітка"), cur and cur.get("note"), f.get("note")),
+                                               (T("мережі"), had, nets if cur and cur["managed"] else had),
+                                               (T("доступ до панелі"), bool(cur and cur.get("panel")), bool(f.get("panel")))))
             elif a == "sites":
-                self.act(s, ["location", "set", name, opt("sites", self.sites_value(f))], T("Права на сайти збережено"))
+                self.act(s, ["location", "set", name, opt("sites", self.sites_value(f))], self.sites_said(name, f))
             elif a == "dev_add":
                 dev = norm_name(f.get("dev", ""))
                 if not NAME_RE.match(dev) or dev == "conf":
@@ -3590,16 +3627,16 @@ class H(http.server.BaseHTTPRequestHandler):
                 elif not self.need_code(s, f):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
                 elif self.act(s, ["location", "device-add", name, dev, opt("ip", f.get("ip", "").strip()), opt("title", f.get("title", "")), "--pinned"],
-                              T("Пристрій додано. Виконайте команди на роутері й перевірте адресу.")):
+                              T("Пристрій {0} додано. Виконайте команди на роутері й перевірте адресу.", dev)):
                     raise Redirect(f"/l/{name}/{dev}")
                 raise Redirect(f"/l/{name}#devices")
             elif a in ("reissue", "rm"):
                 if not self.need_code(s, f):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
                 elif a == "rm":
-                    if self.act(s, ["location", "rm", name, "-y"], T("Локацію видалено")):
+                    if self.act(s, ["location", "rm", name, "-y"], T("Локацію {0} видалено. Її мережі більше не доступні через хаб.", name)):
                         raise Redirect("/locations")
-                elif self.act(s, ["location", "reissue", name], T("Нові ключі створено. Налаштуйте роутер за новим конфігом.")):
+                elif self.act(s, ["location", "reissue", name], T("Нові ключі для {0} створено. Старий конфіг не працює, налаштуйте роутер за новим.", name)):
                     s["made"][f"loc:{name}"] = time.time()
             raise Redirect(f"/l/{name}")
         prefetch(("location", "list"), ("site", "list"), ("status",), ("history", f"loc:{name}", "--range", self.rng()))
@@ -3691,9 +3728,9 @@ class H(http.server.BaseHTTPRequestHandler):
             a = f.get("act", "")
             run = lambda cmd, *args: ["location", cmd, loc, dev, *args]
             if a == "check":
-                self.act(s, run("device-check"), T("Перевірено: хаб бачить власну адресу пристрою"))
+                self.act(s, run("device-check"), T("Адресу {0} перевірено. Хаб бачить власну адресу пристрою.", dev))
             elif a == "sites":
-                self.act(s, run("device-set", opt("sites", self.sites_value(f))), T("Права на сайти збережено"))
+                self.act(s, run("device-set", opt("sites", self.sites_value(f))), self.sites_said(dev, f))
             elif a == "save":
                 args, cur = [opt("title", f.get("title", ""))], self.find_device(loc, dev)[1]
                 ip = f.get("ip", "").strip()
@@ -3705,16 +3742,17 @@ class H(http.server.BaseHTTPRequestHandler):
                         self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
                         raise Redirect(base)
                     args += [opt("ip", ip), "--pinned"]
-                self.act(s, run("device-set", *args), T("Збережено"))
+                self.act(s, run("device-set", *args),
+                         self.changed(T("Пристрій {0}", dev), (T("назва"), cur and cur["title"], f.get("title") or dev), (T("адреса"), cur and cur["ip"], ip)))
             elif a in ("admin_on", "admin_off", "rm"):
                 if a != "admin_off" and not self.need_code(s, f):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
                 elif a == "rm":
-                    if self.act(s, run("device-rm"), T("Пристрій видалено")):
+                    if self.act(s, run("device-rm"), T("Пристрій {0} видалено. Його доступи забрано.", dev)):
                         raise Redirect(f"/l/{loc}#devices")
                 else:
                     self.act(s, run("device-set", "--admin", "on" if a == "admin_on" else "off"),
-                             T("Пристрій тепер може відкривати панель") if a == "admin_on" else T("Доступ пристрою до панелі забрано"))
+                             T("Пристрій {0} тепер адмін. Він може відкривати панель.", dev) if a == "admin_on" else T("Пристрій {0} більше не адмін. Доступ до панелі забрано.", dev))
             raise Redirect(base)
         l, d = self.find_device(loc, dev)
         if not d:
@@ -3854,12 +3892,12 @@ class H(http.server.BaseHTTPRequestHandler):
                 args.append("--upstream-host")
             if f.get("note"):
                 args.append(opt("note", f["note"]))
-            if self.act(s, args, T("Сайт додано. Тепер дайте до нього доступ ключам.")):
+            if self.act(s, args, T("Сайт {0} додано. Тепер дайте до нього доступ ключам.", sname)):
                 extra = ([opt("paths", str(f["paths"]).strip())] if str(f.get("paths", "")).strip() else []) + \
                     (["--sso", "on"] if f.get("sso") and not f.get("external") else []) + \
                     (["--home", "off"] if f.get("tech") else [])
                 if extra:
-                    self.act(s, ["site", "set", sname, *extra], T("Сайт додано. Тепер дайте до нього доступ ключам."))
+                    self.act(s, ["site", "set", sname, *extra], T("Сайт {0} додано. Тепер дайте до нього доступ ключам.", sname))
                 raise Redirect(f"/s/{args[2]}")
             raise Redirect("/sites")
         prefetch(("site", "list"), ("status",))
@@ -3924,7 +3962,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.flash(s, "bad", T("Перевірте ім'я, адресу цілі (напр. 192.168.1.20) і порт"))
                 raise Redirect("/services#add-tcp")
             args = ["tcp", "add", sname, f"{ip}:{port}"] + ([opt("note", f["note"])] if f.get("note") else [])
-            if self.act(s, args, T("Сервіс додано. Тепер дайте до нього доступ ключам.")):
+            if self.act(s, args, T("Сервіс {0} додано. Тепер дайте до нього доступ ключам.", sname)):
                 raise Redirect(f"/t/{sname}")
             raise Redirect("/services#add-tcp")
         tcp = self.tcp_list()
@@ -3940,12 +3978,13 @@ class H(http.server.BaseHTTPRequestHandler):
                 add = sorted(w for w in cand if w in want and w not in sv["allow"])
                 rem = sorted(w for w in cand if w not in want and w in sv["allow"])
                 if add:
-                    self.act(s, ["tcp", "allow", name] + add, T("Доступ надано: {0}", ', '.join(add)))
+                    self.act(s, ["tcp", "allow", name] + add, T("Доступ до {0} надано. Тепер його мають: {1}", name, ', '.join(add)))
                 if rem:
-                    self.act(s, ["tcp", "deny", name] + rem, T("Доступ забрано: {0}", ', '.join(rem)))
+                    self.act(s, ["tcp", "deny", name] + rem, T("Доступ до {0} забрано. Більше не мають: {1}", name, ', '.join(rem)))
             elif a == "save":
                 tgt = f"{str(f.get('target', '')).strip()}:{str(f.get('tport', '')).strip()}"
-                self.act(s, ["tcp", "set", name, opt("target", tgt), opt("note", f.get("note", ""))], T("Сервіс збережено"))
+                self.act(s, ["tcp", "set", name, opt("target", tgt), opt("note", f.get("note", ""))],
+                         self.changed(T("Сервіс {0}", name), (T("ціль"), f"{sv['target']}:{sv['target_port']}", tgt), (T("примітка"), sv.get("note"), f.get("note"))))
             elif a == "delete":
                 if self.act(s, ["tcp", "rm", name], T("Сервіс {0} видалено", name), ("tcp", name)):
                     raise Redirect("/services")
@@ -3995,7 +4034,13 @@ class H(http.server.BaseHTTPRequestHandler):
                              *([opt("log-skip", f.get("log_skip", "").strip() or "none")] if "log_skip" in f else []),
                              *([opt("paths", f.get("paths", "").strip() or "none")] if "paths" in f else []),
                              "--home", "on" if f.get("home") else "off",
-                             opt("note", f.get("note", ""))], T("Сайт збережено"))
+                             opt("note", f.get("note", ""))],
+                         self.changed(T("Сайт {0}", name), (T("адреса"), site["backend"], f.get("backend")), (T("примітка"), site.get("note"), f.get("note")),
+                                      (T("дозволені шляхи"), site.get("paths"), [x for x in re.split(r"[\s,]+", f.get("paths", "")) if x] if "paths" in f else site.get("paths")),
+                                      (T("журнал"), site.get("log", "full"), f.get("log") or site.get("log", "full")),
+                                      (T("на головній"), site.get("home", True) is not False, bool(f.get("home"))),
+                                      (T("самопідписаний сертифікат"), bool(site.get("insecure")), bool(f.get("insecure"))),
+                                      (T("Host бекенда"), bool(site.get("upstream_host")), bool(f.get("upstream_host")))))
             elif a == "delete":
                 if self.act(s, ["site", "rm", name], T("Сайт {0} видалено", name), ("site", name)):
                     raise Redirect("/sites")
@@ -4007,7 +4052,7 @@ class H(http.server.BaseHTTPRequestHandler):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
                 else:
                     self.act(s, ["site", "set", name, "--sso", "on" if a == "sso_on" else "off"],
-                             T("SSO увімкнено: сайт відкривається лише після входу") if a == "sso_on" else T("SSO вимкнено"))
+                             T("SSO для {0} увімкнено. Сайт відкривається лише після входу.", name) if a == "sso_on" else T("SSO для {0} вимкнено. Сайт відкривають усі, хто має до нього доступ у VPN.", name))
             elif a in ("public_on", "public_off"):
                 if not self.need_code(s, f):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
@@ -4083,7 +4128,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if access_widens(batch, {}, {name: site}) and not self.need_code(s, f):
             return self.flash(s, "bad", T("Ці зміни дають роль адміна або відкривають сайт чи застосунок ширше: потрібен код із застосунку"))
         rc, out, err = wg_in(["access", "apply"], json.dumps(batch, ensure_ascii=False))
-        self.flash(s, "ok" if rc == 0 else "bad", T("Збережено") if rc == 0 else err or T("Помилка"))
+        self.flash(s, "ok" if rc == 0 else "bad", T("Налаштування SSO для {0} збережено.", name) if rc == 0 else err or T("Помилка"))
 
     def who_card(self, site, clients, locations):
         """Who may open the site: keys and locations through the VPN, users and groups through SSO. Read only."""
@@ -4181,7 +4226,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 role = f.get("role") if f.get("role") in ("admin", "user", "viewer") else u["role"]
                 self.act(s, ["sso", "user", "set", name, opt("display", f.get("display", "") or name),
                              opt("email", f.get("email", "")), opt("role", role),
-                             opt("groups", f.get("groups", "") or "none")], T("Збережено"))
+                             opt("groups", f.get("groups", "") or "none")],
+                         self.changed(T("Користувача {0}", name), (T("ім'я"), u["display"], f.get("display") or name), (T("пошта"), u["email"], f.get("email")),
+                                      (T("роль"), u["role"], role), (T("групи"), sorted(x for x in u["groups"] if x not in SSO_ROLE_NAMES),
+                                                                    sorted(x for x in re.split(r"[\s,]+", f.get("groups", "")) if x and x not in SSO_ROLE_NAMES))))
             elif a == "password":
                 pw = str(f.get("password", ""))
                 rc, out, err = (wg_in(["sso", "user", "set", name, "--password-stdin"], pw + "\n") if pw else
@@ -4189,28 +4237,33 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.flash(s, "ok keep" if rc == 0 else "bad", (out.strip().replace("\n", " ") if rc == 0 else err) or T("Готово"))
             elif a in ("disable", "enable"):
                 self.act(s, ["sso", "user", "set", name, "--disabled", "on" if a == "disable" else "off"],
-                         T("Користувача вимкнено") if a == "disable" else T("Користувача увімкнено"))
+                         T("Користувача {0} вимкнено. Він не зможе ввійти на сайти з SSO.", name) if a == "disable" else T("Користувача {0} увімкнено. Він знову може входити.", name))
             elif a == "mfa_on":
-                self.act(s, ["sso", "user", "set", name, opt("2fa", "on")], T("Другий фактор тепер потрібен"))
+                self.act(s, ["sso", "user", "set", name, opt("2fa", "on")], T("Другий фактор для {0} увімкнено. Він додасть його при наступному вході.", name))
             elif a in ("mfa_off", "reset2fa", "delete"):
                 if not self.need_code(s, f):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
                 elif a == "mfa_off":
-                    self.act(s, ["sso", "user", "set", name, opt("2fa", "off")], T("Другий фактор більше не потрібен: досить пароля"))
+                    self.act(s, ["sso", "user", "set", name, opt("2fa", "off")], T("Другий фактор для {0} вимкнено. Для входу досить пароля.", name))
                 elif a == "reset2fa":
                     self.act(s, ["sso", "user", "reset-2fa", name], "")
-                elif self.act(s, ["sso", "user", "rm", name], T("Користувача видалено")):
+                elif self.act(s, ["sso", "user", "rm", name], T("Користувача {0} видалено. Його доступи до сайтів забрано.", name)):
                     raise Redirect("/users")
             elif a == "keys":
                 want = f.get("key", [])
                 want = {want} if isinstance(want, str) else set(want)
+                gave, took, errs = [], [], []
                 for k in f.get("cand", "").split(","):
                     if not KEY_RE.match(k):
                         continue
-                    if k in want and k not in u["keys"]:
-                        self.act(s, ["set", k, opt("owner-add", name)], T("Ключ {0} належить {1}", k, name))
-                    elif k not in want and k in u["keys"]:
-                        self.act(s, ["set", k, opt("owner-rm", name)], T("Ключ {0} відв'язано", k))
+                    if (k in want) != (k in u["keys"]):
+                        rc, _, err = wg("set", k, opt("owner-add" if k in want else "owner-rm", name))
+                        (errs if rc else gave if k in want else took).append(f"{k}: {err}" if rc else k)
+                if errs:
+                    self.flash(s, "bad", "; ".join(errs))
+                if gave or took:                                        # one message, however many keys
+                    self.flash(s, "ok", T("Ключі користувача {0} змінено.", name) + (" " + T("Прив'язано: {0}.", ", ".join(gave)) if gave else "") +
+                               (" " + T("Відв'язано: {0}.", ", ".join(took)) if took else ""))
             raise Redirect(f"/users/{name}")
         prefetch(("list",), ("site", "list"), ("sso",))
         clients = [c for c in wgj("list") if c["status"] != "revoked"]
@@ -4309,16 +4362,16 @@ class H(http.server.BaseHTTPRequestHandler):
                 elif logo == "own" and raw:
                     args.append(opt("logo", "-"))
                 rc, _, err = wg_in(args, raw) if args[-1] == "--logo=-" else wg(*args)
-                self.flash(s, "ok" if rc == 0 else "bad", T("Вигляд сторінки входу змінено") if rc == 0 else err or T("Помилка"))
+                self.flash(s, "ok" if rc == 0 else "bad", T("Вигляд сторінки входу змінено.") if rc == 0 else err or T("Помилка"))
             elif a == "look_reset":
                 self.act(s, ["sso", "look", "--reset"], T("Вигляд сторінки входу як у налаштуваннях Authelia"))
             elif a == "oidc_on":
                 if not self.need_code(s, f):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
                 else:
-                    self.act(s, ["sso", "oidc", "on"], T("OIDC увімкнено"))
+                    self.act(s, ["sso", "oidc", "on"], T("OIDC увімкнено. Можна додавати застосунки зі входом через SSO."))
             elif a == "oidc_off":
-                self.act(s, ["sso", "oidc", "off"], T("OIDC вимкнено"))
+                self.act(s, ["sso", "oidc", "off"], T("OIDC вимкнено. Застосунки більше не пускають через SSO."))
             elif a == "add":
                 cid = str(f.get("id", "")).strip().lower()
                 if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", cid):
@@ -4402,7 +4455,7 @@ class H(http.server.BaseHTTPRequestHandler):
                     args.append(opt("cloudflare", str(f.get("team", "")).strip()))
                 if not c["public"] and f.get("auth_method") in ("client_secret_basic", "client_secret_post"):
                     args.append(opt("auth-method", f["auth_method"]))
-                self.act(s, args, T("Збережено"))
+                self.act(s, args, T("Застосунок {0} збережено.", cid))
             elif a == "link" and NAME_RE.match(str(f.get("site", ""))):
                 self.act(s, ["sso", "oidc", "client", "set", cid, opt("site", f["site"])],
                          T("Застосунок прив'язано до сайту {0}: доступ тепер спільний", f["site"]))
@@ -4413,7 +4466,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 elif a == "secret":
                     rc, out, err = wg("sso", "oidc", "client", "set", cid, "--new-secret")
                     self.flash(s, "ok keep" if rc == 0 else "bad", (out.strip().replace("\n", " ") if rc == 0 else err) or T("Готово"))
-                elif self.act(s, ["sso", "oidc", "client", "rm", cid], T("Застосунок видалено")):
+                elif self.act(s, ["sso", "oidc", "client", "rm", cid], T("Застосунок {0} видалено. Він більше не пускає користувачів.", cid)):
                     raise Redirect("/settings#sso")
             raise Redirect(f"/apps/{cid}")
         sso = wgj("sso")
@@ -4671,7 +4724,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.flash(s, "bad", T("Невідоме значення тривалості"))
             elif (idle * 60 > IDLE_SEC or mx * 86400 > MAX_SEC) and not self.need_code(s, f):
                 self.flash(s, "bad", T("Щоб подовжити сесії, потрібен код із застосунку або дотик ключа"))
-            elif self.act(s, ["config", "--panel-idle", idle, "--panel-max", mx], T("Тривалість сесії збережено")):
+            elif self.act(s, ["config", "--panel-idle", idle, "--panel-max", mx], T("Тривалість сесії збережено. Вихід через {0} хв без дій або через {1} дн.", idle, mx)):
                 IDLE_SEC, MAX_SEC = session_limits({"panel": {"session_idle_min": idle, "session_max_days": mx}})
                 event(T("Тривалість сесії панелі: бездіяльність {0} хв, максимум {1} дн", idle, mx), "warning", "🔑")
         else:
@@ -4724,7 +4777,7 @@ class H(http.server.BaseHTTPRequestHandler):
             elif a == "rotate":
                 v = str(f.get("rotate_days", ""))
                 if v in {str(d) for d, _ in ROTATE_CHOICES}:
-                    self.act(s, ["config", "--rotate-days", v], T("Нагадування збережено"))
+                    self.act(s, ["config", "--rotate-days", v], T("Нагадування збережено. Міняти ключі: {0}", dict((str(d), x) for d, x in ROTATE_CHOICES)[v]))
             elif a == "notify_test":
                 rc, out, err = wg("notify", "test")
                 self.flash(s, "ok" if rc == 0 else "bad", (out.strip() or T("Надіслано")) if rc == 0 else err)

@@ -1,8 +1,14 @@
 name: CI
 
 on:
-  push:
+  push:                       # a branch is checked through its pull request, not twice
+    branches: [main]
+    tags: ["v*"]
   pull_request:
+
+concurrency:                  # a new commit in a pull request stops the checks of the previous one
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -18,13 +24,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install pytest pyflakes cryptography   # cryptography: passkeys (python3-cryptography on the hub)
+      - run: pip install pytest pytest-xdist pyflakes cryptography   # cryptography: passkeys (python3-cryptography on the hub)
       - name: Lint
         run: pyflakes src/wgctl src/vpnadmin src/wgctl-agent tools/*.py tests/*.py
       - name: Translations complete
         run: python3 tools/i18n.py check
       - name: Tests
-        run: python3 -m pytest -q tests
+        run: python3 -m pytest -q -n auto tests
 
   caddy:
     runs-on: ubuntu-latest
