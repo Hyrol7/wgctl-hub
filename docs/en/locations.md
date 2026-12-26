@@ -87,6 +87,34 @@ sudo wgctl location set home --sites nas,photos   # sites the whole home network
 sudo wgctl location set home --panel on           # only if the home network may open the panel too
 ```
 
+### 5. Optional: a single device with rights of its own
+
+Without a key of their own all devices of a location look like one router to the hub. A single device can have its own sites and panel access if the hub sees its real address.
+
+**Pin the address to the device on the router first** (a static DHCP lease). The hub knows the device only by its IP: if the router gives this address to another device, that one gets its access too.
+
+```bash
+sudo wgctl location device-add home laptop --ip 192.168.1.20 --pinned   # --pinned: I confirm that the address is pinned
+```
+
+The same in the panel: the location page → *Location devices* → *Add device*. Both show MikroTik commands that:
+
+1. make the DHCP lease static;
+2. add a static ARP entry: the router answers this address only at the MAC of the pinned device;
+3. add a NAT exception (`action=accept`) **above** the rule from step 4, so that the address reaches the hub unchanged.
+
+On another router do the same by hand: a static lease, and no masquerading for `192.168.1.20 → 10.77.0.1`.
+
+Then open `https://device-check.<domain>` on the device: the page shows which address the hub sees. If it is `192.168.1.20`, check it on the hub (the "Check" button in the panel):
+
+```bash
+sudo wgctl location device-check home laptop
+sudo wgctl location device-set home laptop --sites nas,photos   # its own sites, whatever the location may open
+sudo wgctl location device-set home laptop --admin on           # the panel; only after device-check
+```
+
+An address is weaker than a WireGuard key: someone on the same network can fake both the IP and the MAC. So such a device gets no access to the hub's SSH, and a new address removes the check and the panel access. For full trust give the device a key of its own. The hub's firewall rule for these devices lives in the `wgctl_tcp` chain; if the panel asks for it, run `sudo wgctl tcp setup` once.
+
 ## OpenWrt
 
 Paste the output of `sudo wgctl location conf home --format openwrt` into an SSH session on the router (or take the commands from the location page in the panel). It creates interface `wghub` with the keys, the hub as the only peer and `allowed_ips = 10.77.0.1/32`. Then in LuCI → Network → Firewall create a zone `wghub` with input **reject**, forward **reject**, and a traffic rule: from zone `wghub`, source `10.77.0.1`, to `lan`, TCP, the ports you need → accept.

@@ -12,6 +12,9 @@ w() { python3 -I "$REPO/src/wgctl" "$@"; }
 w init --yes --domain example.org --public-ip 198.51.100.7 --language en --timezone UTC >/dev/null
 w location add home --networks 192.168.1.0/24 >/dev/null
 w site add nas http://192.168.1.10:5000 >/dev/null
+# a device of the location: its own address in the site lists, and the page that shows which address the hub sees
+w location device-add home laptop --ip 192.168.1.20 --sites nas --pinned >/dev/null
+grep -q 'remote_ip 192.168.1.20' "$R/etc/caddy/wgctl.caddy"
 w site add pve https://192.168.1.11:8006 >/dev/null
 w add phone --sites nas,pve --admin >/dev/null
 # an external backend (VPN only): a host name, Host and X-Forwarded-* rewritten

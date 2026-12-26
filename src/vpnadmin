@@ -41,7 +41,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.16.2"
+VERSION = "1.17.0"
 
 
 def _load_config():
@@ -594,7 +594,8 @@ def cli_backup_codes():
 CACHE_SEC = 3
 _cache, _cache_lock = {}, threading.Lock()
 _READ = {"status", "list", "show", "log", "conf", "qr", "server", "config", "history", "visits"}
-_READ2 = {("site", "list"), ("notify", "show"), ("notify", "groups"), ("tcp", "list"), ("sso", "--json"), ("sso", "user"), ("sso", "oidc"), ("location", "list")}
+_READ2 = {("site", "list"), ("notify", "show"), ("notify", "groups"), ("tcp", "list"), ("sso", "--json"), ("sso", "user"), ("sso", "oidc"), ("location", "list"),
+          ("location", "device-conf")}
 
 
 def _is_read(args):
@@ -1122,6 +1123,7 @@ class H(http.server.BaseHTTPRequestHandler):
             ms = re.fullmatch(rf"/s/({NAME_PATTERN})", path)
             mt = re.fullmatch(rf"/t/({NAME_PATTERN})", path)
             ml = re.fullmatch(rf"/l/({NAME_PATTERN})(/conf)?", path)
+            md = re.fullmatch(rf"/l/({NAME_PATTERN})/({NAME_PATTERN})", path) if not (ml and ml.group(2)) else None
             mu = re.fullmatch(r"/users/([a-z0-9][a-z0-9_-]{0,31})", path)
             ma = re.fullmatch(r"/apps/([a-z0-9][a-z0-9_-]{0,31})", path)
             mc = re.fullmatch(rf"/c/({KEY_PATTERN})/access", path)
@@ -1159,6 +1161,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.location_conf(s, ml.group(1), f)
             elif ml:
                 body = self.page_location(s, ml.group(1), method, f)
+            elif md:
+                body = self.page_device(s, md.group(1), md.group(2), method, f)
             elif path == "/sites":
                 body = self.page_sites(s, method, f)
             elif ms:
@@ -1910,7 +1914,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 label = T("{0}, уся мережа", r.get('who_title') or who)
             else:
                 label = who
-            first = (f'<a href="/c/{who}">{e(label)}</a>' if who_col and r.get("who_kind") == "client"
+            first = (f'<a href="/{"c" if r["who_kind"] == "client" else "l"}/{who}">{e(label)}</a>' if who_col and r.get("who_kind") in ("client", "device")
                      else e(label)) if who_col else f'<a href="/s/{r["site"]}">{e(r["site"])}</a>'
             den = T(", <span class=\"bad-t\">відмов {0}</span>", r["denied"]) if r["denied"] else ""
             out.append(T("<div class=\"ln\"><span class=\"when\">{0}</span><span class=\"muted\">{1} запитів{2}, днів {3}</span><span class=\"muted small\">{4}</span></div>", first, r["n"], den, r["days"], fmt_ts(r["last"])))
@@ -2357,8 +2361,11 @@ class H(http.server.BaseHTTPRequestHandler):
     def key_rows(self, d):
         rows = [{"kind": "key", "name": c["name"], "q": f'{c["name"]} {c.get("note") or ""}'.lower(), "p": c}
                 for c in sorted(d["clients"], key=lambda c: (ROLE_ORDER.get(c.get("role"), 9), c["name"]))]
-        rows += [{"kind": "loc", "name": l["name"], "q": f'{l["name"]} {l.get("title") or ""}'.lower(), "p": l}
-                 for l in sorted(d["locations"], key=lambda l: l["name"])]
+        for l in sorted(d["locations"], key=lambda l: l["name"]):
+            rows.append({"kind": "loc", "name": l["name"], "q": f'{l["name"]} {l.get("title") or ""}'.lower(), "p": l})
+            for x in l.get("devices") or []:              # identified devices: rights of their own, not the location's
+                full = f'{l["name"]}/{x["name"]}'
+                rows.append({"kind": "loc", "name": full, "q": f'{full} {x["title"]}'.lower(), "p": {**x, "name": full, "loc": l.get("title") or l["name"]}})
         return rows
 
     @staticmethod
@@ -2493,8 +2500,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 if "p" in row:
                     p, loc = row["p"], row["kind"] == "loc"
                     name = (p.get("title") or p["name"]) if loc else p["name"]
-                    rh = (f'<a href="/{"l" if loc else "c"}/{e(p["name"])}">{icon("router" if loc else "key")}{e(name)}</a><small>'
-                          + (T("локація, уся мережа") if loc else e(ROLE_NAME.get(p.get("role"), "")))
+                    rh = (f'<a href="/{"l" if loc else "c"}/{e(p["name"])}">{icon("devices" if p.get("loc") else "router" if loc else "key")}{e(name)}</a><small>'
+                          + (T("пристрій у локації {0}", e(p["loc"])) if p.get("loc") else T("локація, уся мережа") if loc else e(ROLE_NAME.get(p.get("role"), "")))
                           + (T(" · усі сайти") if p.get("sites") == "*" else "")
                           + (T(" · вимкнено") if not loc and p["status"] == "disabled" else "") + "</small>")
                 else:
@@ -2775,7 +2782,8 @@ class H(http.server.BaseHTTPRequestHandler):
         for args, conv in ((("list",), lambda x: [{"t": c["name"], "u": f"/c/{c['name']}", "k": T("ключ"), "d": c.get("note") or ""}
                                                 for c in x if c["status"] != "revoked"]),
                            (("site", "list"), lambda x: [{"t": c["name"], "u": f"/s/{c['name']}", "k": T("сайт"), "d": c.get("host", "")} for c in x]),
-                           (("location", "list"), lambda x: [{"t": c.get("title") or c["name"], "u": f"/l/{c['name']}", "k": T("локація")} for c in x]),
+                           (("location", "list"), lambda x: [{"t": c.get("title") or c["name"], "u": f"/l/{c['name']}", "k": T("локація")} for c in x]
+                            + [{"t": v["title"], "u": f"/l/{c['name']}/{v['name']}", "k": T("пристрій локації")} for c in x for v in c.get("devices") or []]),
                            (("tcp", "list"), lambda x: [{"t": c["name"], "u": f"/t/{c['name']}", "k": T("сервіс")} for c in x["services"]]),
                            (("sso", "user", "list"), lambda x: [{"t": c["display"], "u": f"/users/{c['name']}", "k": T("користувач"), "d": c["name"]} for c in x])):
             try:
@@ -3116,6 +3124,18 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.act(s, args, T("Збережено"))
             elif a == "sites":
                 self.act(s, ["location", "set", name, opt("sites", self.sites_value(f))], T("Права на сайти збережено"))
+            elif a == "dev_add":
+                dev = norm_name(f.get("dev", ""))
+                if not NAME_RE.match(dev) or dev == "conf":
+                    self.flash(s, "bad", T("Ім'я пристрою: малі латинські літери, цифри, дефіс"))
+                elif not f.get("pinned"):
+                    self.flash(s, "bad", T("Спершу закріпіть адресу за пристроєм на роутері й підтвердьте це галочкою"))
+                elif not self.need_code(s, f):
+                    self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
+                elif self.act(s, ["location", "device-add", name, dev, opt("ip", f.get("ip", "").strip()), opt("title", f.get("title", "")), "--pinned"],
+                              T("Пристрій додано. Виконайте команди на роутері й перевірте адресу.")):
+                    raise Redirect(f"/l/{name}/{dev}")
+                raise Redirect(f"/l/{name}#devices")
             elif a in ("reissue", "rm"):
                 if not self.need_code(s, f):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
@@ -3163,6 +3183,7 @@ class H(http.server.BaseHTTPRequestHandler):
             parts.append(T("<section data-m=\"edit\"><h2>Налаштування</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"lt\">Назва в панелі</label><input type=\"text\" id=\"lt\" name=\"title\" maxlength=\"80\" value=\"{1}\"></div>\n<div><label class=\"f\" for=\"lno\">Примітка</label><input type=\"text\" id=\"lno\" name=\"note\" maxlength=\"80\" value=\"{2}\"></div></div>\n<label class=\"f\" for=\"lnet\">Мережі за роутером (через кому)</label><input type=\"text\" id=\"lnet\" name=\"networks\" value=\"{3}\">\n<label class=\"check\"><input type=\"checkbox\" name=\"panel\" value=\"1\"{4}>Пускати мережу локації в цю панель</label>\n<p class=\"hint\">Зміна мереж потребує коду із застосунку.</p>\n<div class=\"row\">{5}<button class=\"btn\">Зберегти</button></div></form></div></section>",
                            cs, e(l["title"]), e(l.get("note") or ""), e(", ".join(l["networks"])), " checked" if l["panel"] else "",
                            self.code_field("lsc")))
+        parts.append(self.devices_section(s, l))
         sites = wgj("site", "list")
         parts.append(T("<section data-m=\"edit\"><h2>Сайти для мережі локації</h2><div class=\"panel\"><p class=\"muted small\">Які сайти можуть відкривати пристрої в мережі локації без власного ключа. Потрібен NAT на роутері, див. документацію, розділ «Локації».</p><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"sites\">\n{1}<div class=\"row\"><button class=\"btn\">Зберегти доступ</button></div></form></div></section>",
                        cs, self.toggles(sites, l.get("sites") or [], l.get("except"))))
@@ -3171,6 +3192,124 @@ class H(http.server.BaseHTTPRequestHandler):
                            cs, self.code_field("ldc"), e(l["title"])))
         state = {"ok": "s-ok", "warn": "s-warn", "bad": "s-bad"}.get(cls, "s-idle")
         return self.layout(s, l["title"], hero, "".join(parts), "locations", state)
+
+    @staticmethod
+    def dev_state(d):
+        if d["verified"]:
+            return ("ok", T("адмін") if d["admin"] else T("упізнано"))
+        return "warn", T("не перевірено")
+
+    def devices_section(self, s, l):
+        """Location page: devices the hub knows by their pinned address, and a form to add one."""
+        rows = "".join(
+            f'<div class="ln"><span class="when">{icon("devices")} <a href="/l/{l["name"]}/{d["name"]}">{e(d["title"])}</a></span>'
+            f'<span class="muted"><span class="mono">{e(d["ip"])}</span></span>'
+            f'<span class="pill {self.dev_state(d)[0]}">{e(self.dev_state(d)[1])}</span></div>' for d in l.get("devices") or [])
+        lst = f'<div class="lines">{rows}</div>' if rows else f'<p class="muted">{T("Пристроїв ще немає. Уся мережа локації для хаба виглядає як один роутер.")}</p>'
+        btn = f'<div class="row"><a class="btn" data-tone="add" href="#add-device">{icon("plus")}{T("Додати пристрій")}</a></div>'
+        if not l["networks"]:
+            btn = ""
+            form = f'<p class="muted">{T("Щоб додати пристрій, спершу вкажіть мережі за роутером.")}</p>'
+        else:
+            lbl = T("Ім'я латиницею, напр. laptop")
+            form = (f'<form method="post">{self.csrf(s)}<input type="hidden" name="act" value="dev_add">'
+                    f'<div class="note warn"><b>{T("Спершу закріпіть адресу на роутері.")}</b> '
+                    + T("Хаб упізнає пристрій лише за IP. Якщо адреса не закріплена (статична оренда DHCP), роутер може віддати її іншому пристрою разом із його доступом.")
+                    + '</div><div class="g2">'
+                    f'<div><label class="f" for="dn">{lbl}</label><input type="text" id="dn" name="dev" required data-name maxlength="31" '
+                    f'autocapitalize="none" autocomplete="off" spellcheck="false" pattern="{NAME_PATTERN}"></div>'
+                    f'<div><label class="f" for="dt">{T("Назва в панелі")}</label><input type="text" id="dt" name="title" maxlength="80"></div></div>'
+                    f'<label class="f" for="dip">{T("Адреса в мережі локації")}</label><input type="text" id="dip" name="ip" required inputmode="decimal" '
+                    f'autocomplete="off" placeholder="{e(l["networks"][0].rsplit(".", 1)[0])}.20">'
+                    f'<label class="check"><input type="checkbox" name="pinned" value="1" required>{T("Підтверджую: на роутері цю адресу закріплено за цим пристроєм")}</label>'
+                    f'<p class="hint">{T("Пристрій отримає ті самі сайти, що й локація. Далі їх можна змінити окремо.")}</p>'
+                    f'<div class="row">{self.code_field("dac")}<button class="btn" data-tone="add">{T("Додати пристрій")}</button></div></form>')
+        return (f'<section id="devices"><h2>{T("Пристрої локації")}</h2><div class="panel">{lst}{btn}</div></section>'
+                f'<section data-m="add" id="add-device"><h2>{T("Новий пристрій локації")}</h2><div class="panel">{form}</div></section>')
+
+    def page_device(self, s, loc, dev, method, f):
+        """An identified device in a location's network: router commands, the address check, sites, panel access."""
+        base = f"/l/{loc}/{dev}"
+        if method == "POST":
+            a = f.get("act", "")
+            run = lambda cmd, *args: ["location", cmd, loc, dev, *args]
+            if a == "check":
+                self.act(s, run("device-check"), T("Перевірено: хаб бачить власну адресу пристрою"))
+            elif a == "sites":
+                self.act(s, run("device-set", opt("sites", self.sites_value(f))), T("Права на сайти збережено"))
+            elif a == "save":
+                args, cur = [opt("title", f.get("title", ""))], self.find_device(loc, dev)[1]
+                ip = f.get("ip", "").strip()
+                if cur and ip != cur["ip"]:
+                    if not f.get("pinned"):
+                        self.flash(s, "bad", T("Спершу закріпіть адресу за пристроєм на роутері й підтвердьте це галочкою"))
+                        raise Redirect(base)
+                    if not self.need_code(s, f):
+                        self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
+                        raise Redirect(base)
+                    args += [opt("ip", ip), "--pinned"]
+                self.act(s, run("device-set", *args), T("Збережено"))
+            elif a in ("admin_on", "admin_off", "rm"):
+                if a != "admin_off" and not self.need_code(s, f):
+                    self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
+                elif a == "rm":
+                    if self.act(s, run("device-rm"), T("Пристрій видалено")):
+                        raise Redirect(f"/l/{loc}#devices")
+                else:
+                    self.act(s, run("device-set", "--admin", "on" if a == "admin_on" else "off"),
+                             T("Пристрій тепер може відкривати панель") if a == "admin_on" else T("Доступ пристрою до панелі забрано"))
+            raise Redirect(base)
+        l, d = self.find_device(loc, dev)
+        if not d:
+            return self.layout(s, dev, self.hero(T("Пристрій не знайдено"), small=True), "", "locations")
+        cs, (cls, word) = self.csrf(s), self.dev_state(d)
+        facts = [(d["ip"], T("закріплена адреса")), (fmt_ts(d["verified"]) if d["verified"] else T("ще ні"), T("хаб бачив цю адресу")),
+                 (T("так") if d["admin"] else T("ні"), T("адмін-пристрій"))]
+        hero = self.hero(d["title"], T("Пристрій у локації {0}. Хаб упізнає його за адресою, а не за ключем, тому довіряє йому менше, ніж ключу WireGuard.",
+                                      e(l["title"])), "", facts, chip=word, crumb=f'<a href="/l/{e(loc)}">{e(l["title"])}</a>')
+        parts = []
+        if not d["firewall"]:
+            parts.append(f'<section><div class="note warn">{T("Брандмауер хаба ще не пускає пристрої локацій. Виконайте один раз через SSH:")} '
+                         '<span class="mono">sudo wgctl tcp setup</span></div></section>')
+        rc, out, _ = wg("location", "device-conf", loc, dev)
+        url = f"https://device-check.{DOMAIN}"
+        steps = (f'<ol class="steps"><li><p>{T("Виконайте на роутері MikroTik. Команди закріплюють адресу за пристроєм, відповідають лише його MAC і не дають роутеру підміняти адресу на шляху до хаба.")}</p>'
+                 f'<pre class="code">{e(out)}</pre><p class="hint">{T("Пристрій має бути увімкнений і підключений до мережі. Для інших роутерів див. документацію, розділ «Локації».")}</p></li>'
+                 f'<li><p>{T("Відкрийте на цьому пристрої {0}. Там має бути адреса {1}.", f"<a href={chr(34)}{url}{chr(34)}>{url}</a>", e(d["ip"]))}</p></li>'
+                 f'<li><p>{T("Натисніть «Перевірити»: хаб знайде цю адресу у своєму журналі.")}</p></li></ol>'
+                 f'<form method="post" class="row">{cs}<input type="hidden" name="act" value="check"><button class="btn">{T("Перевірити")}</button></form>')
+        if d["verified"]:
+            steps = f'<details><summary>{T("Команди для роутера і повторна перевірка")}</summary>{steps}</details>'
+        parts.append(f'<section><h2>{T("Адреса на роутері")}</h2><div class="panel">{steps}</div></section>')
+        if d["admin"]:
+            adm = (f'<p>{T("Пристрій може відкривати цю панель. Вхід усе одно потрібен.")}</p><form method="post" class="row">{cs}'
+                   f'<button class="btn" data-tone="warn" data-variant="outline" name="act" value="admin_off">{T("Забрати доступ до панелі")}</button></form>')
+        elif not d["verified"]:
+            adm = f'<p class="muted">{T("Спершу перевірте адресу: доти пристрій не можна зробити адміном.")}</p>'
+        else:
+            adm = (f'<p class="muted">{T("Адреса не доводить, що це той самий пристрій: хтось у цій мережі може її підробити. Тому панель усе одно попросить увійти.")}</p>'
+                   f'<form method="post" class="row">{cs}{self.code_field("dad", True)}'
+                   f'<button class="btn" data-tone="add" name="act" value="admin_on">{T("Зробити адмін-пристроєм")}</button></form>')
+        parts.append(f'<section data-m="edit"><h2>{T("Доступ до панелі")}</h2><div class="panel">{adm}</div></section>')
+        parts.append(f'<section data-m="edit"><h2>{T("Сайти пристрою")}</h2><div class="panel"><p class="muted small">'
+                     f'{T("Лише ці сайти, незалежно від сайтів локації. Діє, коли хаб бачить власну адресу пристрою.")}</p><form method="post">{cs}'
+                     f'<input type="hidden" name="act" value="sites">{self.toggles(wgj("site", "list"), d["sites"], d.get("except"))}'
+                     f'<div class="row"><button class="btn">{T("Зберегти доступ")}</button></div></form></div></section>')
+        parts.append(f'<section data-m="edit"><h2>{T("Налаштування")}</h2><div class="panel"><form method="post">{cs}<input type="hidden" name="act" value="save"><div class="g2">'
+                     f'<div><label class="f" for="dt">{T("Назва в панелі")}</label><input type="text" id="dt" name="title" maxlength="80" value="{e(d["title"])}"></div>'
+                     f'<div><label class="f" for="dip">{T("Адреса в мережі локації")}</label><input type="text" id="dip" name="ip" required value="{e(d["ip"])}"></div></div>'
+                     f'<label class="check"><input type="checkbox" name="pinned" value="1">{T("Підтверджую: на роутері нову адресу закріплено за цим пристроєм")}</label>'
+                     f'<p class="hint">{T("Нова адреса потребує коду й нової перевірки, а доступ до панелі знімається.")}</p>'
+                     f'<div class="row">{self.code_field("dsc")}<button class="btn">{T("Зберегти")}</button></div></form></div></section>')
+        ask = T("Видалити пристрій {0}? Він знову виглядатиме для хаба як уся локація, коли приберете виняток на роутері.", d["title"])
+        parts.append(f'<section data-m="edit"><h2>{T("Небезпечні дії")}</h2><div class="panel"><form method="post" class="row">{cs}{self.code_field("drm", True)}'
+                     f'<button class="btn" data-tone="bad" data-variant="destructive" name="act" value="rm" data-confirm="{e(ask)}">{T("Видалити пристрій")}</button></form></div></section>')
+        return self.layout(s, d["title"], hero, "".join(parts), "locations", "s-ok" if cls == "ok" else "s-warn")
+
+    @staticmethod
+    def find_device(loc, dev):
+        l = next((x for x in wgj("location", "list") if x["name"] == loc), None)
+        return l, next((d for d in (l or {}).get("devices") or [] if d["name"] == dev), None)
 
     def location_conf(self, s, name, f):
         """Router config holds the router's private key: POST only, TOTP code (or just created), logged."""
@@ -3496,8 +3635,12 @@ class H(http.server.BaseHTTPRequestHandler):
             rows.append((icon("world"), T("Усі з інтернету"), T("публічний"), T("через Cloudflare")))
         keys = {c["name"]: c for c in clients}
         locs = {l["name"]: l for l in locations}
+        devs = {f'{l["name"]}/{x["name"]}': (l, x) for l in locations for x in l.get("devices") or []}
         for w in site["access"]:
-            if w in locs:
+            if w in devs:
+                rows.append((icon("devices"), f'<a href="/l/{e(w)}">{e(devs[w][1]["title"])}</a>', "VPN",
+                             T("пристрій у локації {0}", e(devs[w][0].get("title") or devs[w][0]["name"]))))
+            elif w in locs:
                 rows.append((icon("router"), f'<a href="/l/{e(w)}">{e(locs[w].get("title") or w)}</a>', "VPN", T("уся мережа локації")))
             else:
                 rows.append((icon("key"), f'<a href="/c/{e(w)}">{e(w)}</a>', "VPN",

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.17.0
+
+- **Devices of a location.** A device behind a location's router can now have its own sites and panel access without a WireGuard key: the location page, *Location devices*, or `wgctl location device-add|device-set|device-check|device-conf|device-rm`. The hub knows it by its address, so the address must first be pinned to it on the router, and you confirm that when adding it. MikroTik commands are shown: a static lease, a static ARP entry and an exception from NAT.
+- **The address is checked, not assumed.** `https://device-check.<domain>` shows which address the hub sees. A device can be made an admin only after the hub has seen its own address; a new address removes the check and the panel access. A pinned address never opens the hub's SSH.
+- Devices are rows of the Access matrix and appear in "who has access" and visits. Until you add a device nothing changes. The firewall rule for them is in the `wgctl_tcp` chain (`sudo wgctl tcp setup`, once, if it was never run).
+
 ## 1.16.2
 
 - **Routes to location networks.** Adding a location or changing its networks now also updates the routes on the hub. Until now they appeared only when `wg0` was restarted, so a new location was "ok" but sites and TCP services behind its router did not open. Removed networks lose their route at once. A missing route is added the next time wgctl applies the configuration (`sudo wgctl render`). Nothing changes in who may reach what: the hub still forwards nothing. With `Table = off` in `wg0.conf` wgctl leaves the routes alone.
