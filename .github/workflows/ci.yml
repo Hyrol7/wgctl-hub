@@ -63,6 +63,14 @@ jobs:
           sudo wgctl status
           sudo wgctl location add home --title Home --networks 192.168.1.0/24
           sudo wgctl location conf home --format mikrotik | grep -q '/interface wireguard add'
+          ip -4 route show dev wg0 | grep -q '^192.168.1.0/24'      # reachable at once, without restarting wg0
+          sudo wgctl location set home --networks 192.168.2.0/24
+          ip -4 route show dev wg0 | grep -q '^192.168.2.0/24'
+          if ip -4 route show dev wg0 | grep -q '^192.168.1.0/24'; then echo "stale route"; exit 1; fi
+          sudo wgctl location set home --networks 192.168.1.0/24
+          sudo ip -4 route del 192.168.1.0/24 dev wg0
+          sudo wgctl render
+          ip -4 route show dev wg0 | grep -q '^192.168.1.0/24'
           sudo wgctl site add nas http://192.168.1.10:5000
           sudo wgctl add ci-phone --sites nas --admin
           sudo wgctl render

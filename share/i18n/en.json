@@ -1261,6 +1261,7 @@
  "Увага: SSH не дозволено жодному ключу, лишаю попередні правила. Дайте комусь доступ до панелі: wgctl set <ім'я> --admin on": "Warning: no key would be allowed SSH, keeping the previous rules. Give someone panel access: wgctl set <name> --admin on",
  "Увага: SSO для сайту {0} вимкнено, призначення діятиме після wgctl site set {0} --sso on": "Note: SSO is off for site {0}; the grant takes effect after wgctl site set {0} --sso on",
  "Увага: {0} не підключався {1} дн, буде відкликаний через {2} дн": "Warning: {0} has not connected for {1} d, will be revoked in {2} d",
+ "Увага: не вдалося додати маршрут до {0} через {1}: {2}": "Warning: could not add a route to {0} via {1}: {2}",
  "Увага: сайт порталу {0} не публічний, застосунки поза VPN до нього не дістануться: wgctl site set {0} --public on": "Note: the portal site {0} is not public, applications outside the VPN cannot reach it: wgctl site set {0} --public on",
  "Увага: спершу виконайте разове налаштування: sudo wgctl tcp setup": "Warning: first run the one-time setup: sudo wgctl tcp setup",
  "Увійти": "Sign in",

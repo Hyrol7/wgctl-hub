@@ -117,5 +117,5 @@ and enable forwarding (`net.ipv4.ip_forward=1`).
 | Symptom | Check |
 |---|---|
 | `Location home  no contact` | Router clock and DNS, `endpoint-address`/port, UDP 51820 allowed on the VPS (`sudo nft list ruleset`). |
-| Handshake fine, site shows "Site temporarily unavailable" | The router forward rule (port list), the backend address, the device's own firewall (step 3). `curl -v http://192.168.1.10:5000` from the hub. |
+| Handshake fine, site shows "Site temporarily unavailable" | The router forward rule (port list), the backend address, the device's own firewall (step 3). `curl -v http://192.168.1.10:5000` from the hub. `ip route get 192.168.1.10` on the hub must show `dev wg0`; if not, run `sudo wgctl render`. |
 | Site page says "This device has not been granted access" | Give the key the site: `sudo wgctl grant my-phone nas` or tick it in the panel. |

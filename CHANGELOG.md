@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.16.2
+
+- **Routes to location networks.** Adding a location or changing its networks now also updates the routes on the hub. Until now they appeared only when `wg0` was restarted, so a new location was "ok" but sites and TCP services behind its router did not open. Removed networks lose their route at once. A missing route is added the next time wgctl applies the configuration (`sudo wgctl render`). Nothing changes in who may reach what: the hub still forwards nothing. With `Table = off` in `wg0.conf` wgctl leaves the routes alone.
+
 ## 1.16.1
 
 - **Festive home page**, from 24 December to 7 January in the hub's time zone: falling snow, a blue and yellow garland, snow on the cards, an embroidered star for a logo, a winter village, a greeting for the day and the days left to the New Year. `wgctl monitor` puts it on, changes it at midnight and takes it off by itself. Still no scripts and nothing from other hosts, light and dark, no motion when the device asks for less. `wgctl sso portal --festive off` turns it off.
