@@ -26,15 +26,24 @@ The hub itself reaches home services only through Caddy (sites) or a TCP proxy (
 
 - Runs as an unprivileged user `vpnadmin`, listens on `127.0.0.1:8090`; Caddy exposes it only to admin keys over the tunnel.
 - Has no sudo. Every change goes to `wgctl-agent` (below), always with `--option=value` arguments, so form text can never become an option.
-- Login: a **passkey** (Touch ID, iCloud Keychain, a FIDO2 YubiKey) through WebAuthn, or password (scrypt) **and** TOTP / a backup code; constant-time checks; 5 failures per address → 15-minute block; a TOTP code is accepted only once.
+- Signing in depends on who stands behind the address the panel was opened from:
+
+  | From | Quick way | Spare way |
+  |---|---|---|
+  | a WireGuard key with admin rights | passkey (Touch ID, iCloud Keychain, YubiKey) | login, password and TOTP / backup code |
+  | a pinned [admin device of a location](locations.md) | passkey | login, password and TOTP / backup code |
+  | the rest of a location that may open the panel | – | login, password and a passkey, TOTP or backup code |
+
+  A TOTP code without the password never signs in: it can be phished, while a passkey does not work at any other address. If `wgctl` does not say who stands behind an address, the stricter way applies.
+- The password is hashed with scrypt, checks are constant-time and the answer does not say what was wrong; a TOTP code is accepted once. 5 failures from an address block it for 15 minutes, further blocks in a row last 1 and 4 hours; a sign-in or a day without blocks starts over.
 - Passkeys: discoverable credentials with `userVerification: required` (biometrics or the key's PIN), so a passkey alone is two factors. The RP ID is the panel's own domain, so a key never works on another site. The server checks the challenge (one use, 90 s, bound to the address), the origin, the RP ID hash, the UP and UV flags, the ES256 / EdDSA / RS256 signature (`python3-cryptography`) and the signature counter (a key whose counter goes back is refused as a clone; synced passkeys keep 0). Attestation is not requested. Without `python3-cryptography` the panel keeps working with password + TOTP and says so in Settings.
-- Trusted device ("Remember this device for 30 days" after a full sign-in): an HMAC-SHA256-signed `__Host-…-dev` cookie (HttpOnly, Secure, SameSite=Strict) bound to the WG address of the admin key, to the `auth` epoch and to a record in `auth.json`. On such a device a passkey or a TOTP code is enough, without the password; backup codes still need it. Settings → Panel lists the devices with "Forget"; "Sign out everywhere" raises the epoch, which ends all sessions and voids every device cookie.
-- Sensitive actions (download a config, show a QR, grant admin, revoke, publish a site, change notification recipients, add or remove a sign-in key, longer sessions) need a **fresh code** or a **touch of a registered key**; either counts for 5 minutes; 5 wrong codes or failed touches end the session.
-- Sessions: HttpOnly `__Host-` cookie, SameSite=Strict, at most 10 sessions; password change ends all sessions. Idle timeout (default 4 h) and maximum length (default 7 days) are set in Settings → Panel and kept in `config.toml` as `[panel] session_idle_min` and `session_max_days` (`wgctl config --panel-idle MIN --panel-max DAYS`); allowed values: 30 min–24 h and 1–30 days.
+- Notifications: about every sign-in; a critical one about the first sign-in from a new address, a backup code, a password sign-in where a key was enough, and an attempt with the right password but a wrong code or key (the sign-in page does not say so). "Sign out everywhere" in Settings → Panel ends all sessions. "Remember this device for 30 days" (1.10–1.16) is gone: old cookies give nothing.
+- Sensitive actions (download a config, show a QR, grant admin, revoke, publish a site, change notification recipients, add or remove a sign-in key, longer sessions) need a **fresh code** or a **touch of a registered key**; either counts for 5 minutes; 5 wrong codes, failed touches or wrong current passwords end the session, also when sent all at once.
+- Sessions: HttpOnly `__Host-` cookie, SameSite=Strict, at most 10 sessions; it works only from the VPN address of the sign-in, so a stolen cookie is useless on another device; a session opened with a key alone ends as soon as its address loses admin rights; changing the password or login and removing a sign-in key end the other sessions. Idle timeout (default 4 h) and maximum length (default 7 days) are set in Settings → Panel and kept in `config.toml` as `[panel] session_idle_min` and `session_max_days` (`wgctl config --panel-idle MIN --panel-max DAYS`); allowed values: 30 min–24 h and 1–30 days.
 - CSRF token on every form plus an Origin/Sec-Fetch-Site check; strict CSP (no inline scripts), HSTS, COOP/CORP, `frame-ancestors 'none'`.
 - Only the last `X-Forwarded-For` value is trusted, and only from Caddy on 127.0.0.1.
 - Even a fully compromised panel stays limited: the agent runs only the commands and options the panel uses, and `wgctl` itself checks again that a call from the panel is one of them. `init`, `backup restore/init/verify`, `tcp setup`, `ssh`, `location adopt`, `panel`, `cloudflare`, `sso --backend`, `render` and `geo update` work only from an SSH terminal.
-- After 20 failed logins from all addresses within 15 minutes the login is closed for everyone for 15 minutes. Only admin keys reach the panel, so this mostly protects against a stolen key; if it ever locks you out, wait or restart `vpnadmin` over SSH.
+- After 20 failed sign-ins within 15 minutes from locations (addresses without a key or an admin device of their own) sign-in closes for all such addresses for a while. Admin keys and pinned admin devices are not affected, so nobody on a location's network can lock you out. Restarting `vpnadmin` over SSH lifts the blocks.
 
 ### The panel and wgctl-agent
 
@@ -67,9 +76,10 @@ Every step runs over SSH on the hub and ends all panel sessions:
 
 | Lost | Command |
 |---|---|
-| a passkey or YubiKey | remove it in Settings → Panel, or `sudo vpnadmin reset-keys` (removes all keys and trusted devices) |
+| a passkey or YubiKey | sign in with login, password and code and remove the key in Settings → Panel, or `sudo vpnadmin reset-keys` (removes all keys) |
 | the phone with TOTP | sign in with a backup code or a passkey, or `sudo vpnadmin reset-totp` (new secret and new backup codes) |
 | the password | `sudo vpnadmin passwd` |
+| the login | `sudo vpnadmin login` |
 
 Password + TOTP always stays available next to passkeys, so losing one factor never locks you out.
 
@@ -92,7 +102,7 @@ Lockout guards: `setup` refuses if no key has panel access or if the current SSH
 | File | Protection |
 |---|---|
 | `/etc/wireguard/wg0.conf`, `/etc/wgctl/` (client configs with private keys) | root only (600/700). Configs are kept so a lost QR can be shown again; `wgctl reissue` rotates a key. |
-| `/etc/vpnadmin/auth.json` | user `vpnadmin`, 600; scrypt hash, TOTP secret, hashed backup codes, passkey public keys, the trusted-device HMAC key and list. |
+| `/etc/vpnadmin/auth.json` | user `vpnadmin`, 600; scrypt hash, TOTP secret, hashed backup codes, passkey public keys, addresses of earlier sign-ins. |
 | `/etc/caddy/cloudflare.env` | root, 600; token limited to one zone's DNS (plus SSL and Certificates if AOP is used). |
 | `/etc/wgctl/aop/ca.key` | root, 600; the CA for Authenticated Origin Pulls. The client certificate's key is uploaded to Cloudflare and not kept. |
 | Backups | age-encrypted to a public key; the secret key is not on the server. |

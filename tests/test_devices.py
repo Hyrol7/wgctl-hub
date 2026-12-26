@@ -1,0 +1,153 @@
+"""Devices in a location's network, known by a pinned address: rights of their own, the address check, panel access."""
+import json
+import time
+
+from conftest import Client
+from test_ssh import nft_conf, run
+
+IP = "192.168.1.20"
+
+
+def home(hub):
+    hub.run("location", "add", "home", "--title", "Home", "--networks", "192.168.1.0/24")
+    hub.run("site", "add", "nas", "http://192.168.1.10:5000")
+    hub.run("site", "add", "wiki", "http://192.168.1.10:8080")
+    hub.run("location", "set", "home", "--sites", "nas")
+
+
+def add(hub, *extra, name="laptop", ip=IP):
+    return hub.run("location", "device-add", "home", name, "--ip", ip, "--pinned", *extra)
+
+
+def visit(hub, ip=IP, ts=None):
+    """A request from this address in Caddy's log."""
+    with open(hub.root / "var/log/caddy/wgctl-access.log", "a") as f:
+        f.write(json.dumps({"ts": ts or time.time() + 1, "status": 200,
+                            "request": {"remote_ip": ip, "host": "device-check.example.org", "uri": "/"}}) + "\n")
+
+
+def allow(hub, site):
+    text = hub.read("/etc/caddy/wgctl.caddy")
+    ln = next((x for x in text.splitlines() if f"@allow_{site} remote_ip" in x), "")
+    return ln.split()[2:]
+
+
+def panel_line(hub):
+    return next((x for x in hub.read("/etc/caddy/wgctl.caddy").splitlines() if "@panel_ok" in x and "remote_ip" in x), "").split()[2:]
+
+
+def test_needs_pinned_and_a_free_address_in_the_network(hub_en):
+    home(hub_en)
+    r = hub_en.run("location", "device-add", "home", "laptop", "--ip", IP, ok=False)
+    assert r.returncode and "pin the address" in r.stderr
+    for bad in ("192.168.2.20", "192.168.1.0", "192.168.1.255", "10.77.0.20", "nas", "::1"):
+        assert hub_en.run("location", "device-add", "home", "x", "--ip", bad, "--pinned", ok=False).returncode, bad
+    assert hub_en.run("location", "device-add", "home", "conf", "--ip", IP, "--pinned", ok=False).returncode
+    add(hub_en)
+    assert hub_en.run("location", "device-add", "home", "other", "--ip", IP, "--pinned", ok=False).returncode
+    r = hub_en.run("location", "set", "home", "--networks", "192.168.5.0/24", ok=False)
+    assert r.returncode and "laptop" in r.stderr, "a network with devices in it must not disappear"
+
+
+def test_sites_of_its_own(hub_en):
+    home(hub_en)
+    add(hub_en)
+    assert allow(hub_en, "nas") == ["10.77.0.2", IP], "starts with the location's sites"
+    hub_en.run("location", "device-set", "home", "laptop", "--sites", "wiki")
+    assert allow(hub_en, "nas") == ["10.77.0.2"] and allow(hub_en, "wiki") == [IP]
+    hub_en.run("access", "apply", input=json.dumps({"locations": {"home/laptop": {"grant": ["nas"], "deny": ["wiki"]}}}))
+    assert allow(hub_en, "nas") == ["10.77.0.2", IP] and allow(hub_en, "wiki") == []
+    sites = {s["name"]: s for s in json.loads(hub_en.run("site", "list", "--json").stdout)}
+    assert sites["nas"]["access"] == ["home", "home/laptop"]
+    hub_en.run("site", "rm", "nas")
+    assert hub_en.state()["locations"]["home"]["devices"]["laptop"]["sites"] == []
+    hub_en.run("location", "device-rm", "home", "laptop")
+    assert "device-check" not in hub_en.read("/etc/caddy/wgctl.caddy")
+
+
+def test_admin_only_after_the_hub_saw_the_address(hub_en):
+    home(hub_en)
+    hub_en.run("add", "mac", "--admin")
+    hub_en.run("panel", "on")
+    visit(hub_en, ts=time.time() - 60)                                  # before the device was added: does not count
+    add(hub_en)
+    dev = ("location", "device-set", "home", "laptop")
+    assert hub_en.run(*dev, "--admin", "on", ok=False).returncode
+    visit(hub_en, ip="10.77.0.2")                                        # the router's address: NAT is still on
+    assert hub_en.run("location", "device-check", "home", "laptop", ok=False).returncode
+    visit(hub_en, ip="192.168.1.200")                                    # not a prefix match
+    assert hub_en.run("location", "device-check", "home", "laptop", ok=False).returncode
+    visit(hub_en)
+    hub_en.run("location", "device-check", "home", "laptop")
+    assert IP not in panel_line(hub_en)
+    hub_en.run(*dev, "--admin", "on")
+    assert IP in panel_line(hub_en)
+    # a new address: checked again, no panel access until then
+    assert hub_en.run(*dev, "--ip", "192.168.1.30", ok=False).returncode
+    hub_en.run(*dev, "--ip", "192.168.1.30", "--pinned")
+    d = hub_en.state()["locations"]["home"]["devices"]["laptop"]
+    assert d["verified"] == 0 and not d["admin"]
+    assert not {IP, "192.168.1.30"} & set(panel_line(hub_en))
+
+
+def test_location_with_panel_lets_its_devices_in(hub_en):
+    home(hub_en)
+    hub_en.run("add", "mac", "--admin")                                  # .10
+    hub_en.run("panel", "on")
+    add(hub_en)
+    hub_en.run("location", "set", "home", "--panel", "on")
+    assert panel_line(hub_en) == ["10.77.0.2", "10.77.0.10", IP]
+
+
+def test_firewall_opens_https_but_not_ssh(hub_en):
+    home(hub_en)
+    nft_conf(hub_en)
+    run(hub_en, "tcp", "setup", "-y")
+    hub_en.run("add", "mac", "--admin")
+    run(hub_en, "ssh", "setup", "-y")
+    add(hub_en)
+    visit(hub_en)
+    hub_en.run("location", "device-check", "home", "laptop")
+    hub_en.run("location", "device-set", "home", "laptop", "--admin", "on")
+    assert f"ip saddr {{ {IP} }} tcp dport 443 accept" in hub_en.read("/etc/nftables.d/wgctl-tcp.nft")
+    assert IP not in hub_en.read("/etc/nftables.d/wgctl-ssh.nft"), "a pinned address must not open SSH"
+    hub_en.run("location", "device-rm", "home", "laptop")
+    assert IP not in hub_en.read("/etc/nftables.d/wgctl-tcp.nft")
+
+
+def test_router_commands(hub_en):
+    home(hub_en)
+    add(hub_en)
+    out = hub_en.run("location", "device-conf", "home", "laptop").stdout
+    assert f"make-static [find address={IP}]" in out
+    assert f"src-address={IP} dst-address=10.77.0.1" in out and "action=accept" in out
+
+
+def test_panel_flow(panel):
+    c = Client(panel)
+    c.login()
+    cs = c.csrf(c.req("GET", "/l/home")[2])
+    form = {"csrf": cs, "act": "dev_add", "dev": "laptop", "title": "My laptop", "ip": IP}
+    c.req("POST", "/l/home", {**form, "code": panel.code()})
+    assert not panel.hub.state()["locations"]["home"].get("devices"), "no confirmation that the address is pinned"
+    st, to, _, _ = c.req("POST", "/l/home", {**form, "pinned": "1", "code": panel.code()})
+    assert to == "/l/home/laptop"
+    page = c.req("GET", to)[2]
+    assert "make-static" in page and "device-check.example.org" in page and 'value="admin_on"' not in page
+    c.req("POST", to, {"csrf": cs, "act": "admin_on", "code": panel.code()})
+    assert not panel.hub.state()["locations"]["home"]["devices"]["laptop"]["admin"]
+    visit(panel.hub)
+    c.req("POST", to, {"csrf": cs, "act": "check"})
+    assert 'value="admin_on"' in c.req("GET", to)[2]
+    c.req("POST", to, {"csrf": cs, "act": "admin_on", "code": panel.code()})
+    assert panel.hub.state()["locations"]["home"]["devices"]["laptop"]["admin"]
+    c.req("POST", to, {"csrf": cs, "act": "sites", "site": "nas"})
+    assert "/l/home/laptop" in c.req("GET", "/access")[2] and "My laptop" in c.req("GET", "/s/nas")[2]
+    batch = {"locations": {"home/laptop": {"deny": ["nas"]}}}
+    r = c.req("POST", "/access/apply", raw=json.dumps({"csrf": cs, "batch": batch}), headers={"Content-Type": "application/json"})
+    assert r[0] == 200, r[2]
+    assert panel.hub.state()["locations"]["home"]["devices"]["laptop"]["sites"] == []
+    assert c.req("GET", "/l/home/nope")[0] == 200
+    _, to2, _, _ = c.req("POST", to, {"csrf": cs, "act": "rm", "code": panel.code()})
+    assert to2.startswith("/l/home")
+    assert not panel.hub.state()["locations"]["home"]["devices"]

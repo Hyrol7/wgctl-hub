@@ -255,9 +255,11 @@ var say=function(box,msg){if(box){box.textContent=msg||'';box.hidden=!msg}};
 var oops=function(box){return function(e){say(box,e&&e.name==='NotAllowedError'?'':(e&&(e.error||e.message))||'Error')}};
 var wl=d.querySelector('[data-wa-login]');
 if(wl){wl.hidden=false;var lb=wl.querySelector('[data-wa-login-btn]'),lbox=wl.querySelector('.wa-err');
-lb.addEventListener('click',function(){var rem=d.querySelector('[data-wa-remember]');lb.disabled=true;say(lbox,'');
+/* "full": the key is the second factor, login and password go with it */
+var full=wl.getAttribute('data-wa-login')==='full',fu=d.getElementById('u'),fp=d.getElementById('p');
+lb.addEventListener('click',function(){if(full&&!(fu.reportValidity()&&fp.reportValidity()))return;lb.disabled=true;say(lbox,'');
 post('/login/wa/options',{}).then(function(o){if(o.error)throw o;return get(o).then(function(c){var a=asr(c);a.cid=o.cid;
-a.remember=rem&&rem.checked?'1':null;return post('/login/wa',a)})})
+if(full){a.user=fu.value;a.password=fp.value}return post('/login/wa',a)})})
 .then(function(r){if(r.error)throw r;location.href=r.to||'/'}).catch(oops(lbox)).then(function(){lb.disabled=false})});}
 WG.waReg=function(f){var box=f.querySelector('.wa-err');if(f.dataset.busy)return;f.dataset.busy='1';say(box,'');
 var code=f.querySelector('input[name=code]');

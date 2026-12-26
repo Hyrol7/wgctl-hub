@@ -32,7 +32,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.16.2"
+VERSION = "1.17.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -181,7 +181,8 @@ BEGIN = "# >>> wgctl managed clients - do not edit by hand >>>"
 END = "# <<< wgctl managed clients <<<"
 NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,29}[a-z0-9])?$")   # like a DNS label: no trailing hyphen
 KEY_RE = re.compile(r"^[a-z0-9](?:[a-z0-9_-]{0,29}[a-z0-9])?$")   # key names may also have "_" (they are never host names)
-RESERVED = {PANEL_SUB, "www"} | set(cfg("network", "reserved_names", []))
+CHECK_SUB = "device-check"          # a page that shows a location's device which address the hub sees
+RESERVED = {PANEL_SUB, "www", CHECK_SUB} | set(cfg("network", "reserved_names", []))
 
 
 def _check_config():
@@ -458,6 +459,7 @@ def load():
         l.setdefault("sites", [])
         l.setdefault("networks", [])
         l.setdefault("title", "")
+        l.setdefault("devices", {})
     for n, c in st["clients"].items():          # keys from before roles: admin, a device that hosts something, or client
         if c.get("role") not in ROLES:
             c["role"] = "admin" if c.get("admin") else "server" if hosted_on(st, n) else "client"
@@ -550,7 +552,22 @@ def principal(st, name):
         return st["clients"][name]
     if name in st["locations"]:
         return st["locations"][name]
+    if "/" in name:
+        return get_device(st, name)
     die(T("Немає клієнта чи локації {0}", name))
+
+
+def all_devices(st):
+    """Identified devices in the networks behind locations: ("home/laptop", location name, record)."""
+    return [(f"{ln}/{dn}", ln, d) for ln, l in sorted(st["locations"].items()) for dn, d in sorted(l.get("devices", {}).items())]
+
+
+def get_device(st, full):
+    loc, _, dev = full.partition("/")
+    d = (st["locations"].get(loc) or {}).get("devices", {}).get(dev)
+    if not d:
+        die(T("Пристрою {0} немає. Список: wgctl location list --json", full))
+    return d
 
 
 def has_site(p, site, sites=None):
@@ -709,6 +726,9 @@ STUBS = {
                  T("За цією адресою немає опублікованого сайту. Перевірте написання адреси.")),
     "unavailable": (T("Сайт тимчасово недоступний"),
                     T("Сервер, на якому працює сайт, зараз не відповідає. Спробуйте трохи пізніше.")),
+    "device-check": (T("Перевірка пристрою"),
+                     T("Хаб бачить цей пристрій за адресою {0}. Якщо це адреса, яку ви закріпили на роутері, поверніться в панель і натисніть «Перевірити». Якщо інша, роутер підміняє адресу (NAT): потрібен виняток для цього пристрою.",
+                       "<b>{{.RemoteIP}}</b>")),
 }
 
 
@@ -848,10 +868,24 @@ def allowed_ips(st, site_name):
            if c["status"] == "active" and has_site(c, site_name, st["sites"])]
     ips += [l["ip"] for l in st["locations"].values()
             if has_site(l, site_name, st["sites"])]
-    return sorted(set(ips), key=octet)
+    ips += [d["ip"] for _, _, d in all_devices(st) if has_site(d, site_name, st["sites"])]
+    return sorted(set(ips), key=ip_key)
+
+
+def ip_key(ip):
+    return int(ipaddress.ip_address(ip))
 
 
 def panel_ips(st):
+    """Addresses that reach the panel: admin keys, locations with "panel", and identified devices of a location that
+    are admins or whose location is let in anyway."""
+    return sorted(set(ssh_ips(st)) | {d["ip"] for _, ln, d in all_devices(st)
+                                      if d.get("admin") or st["locations"][ln].get("panel")}, key=ip_key)
+
+
+def ssh_ips(st):
+    """The same without identified devices: a pinned LAN address is trusted less than a WireGuard key, so it opens
+    the panel (which asks who you are) but not the SSH port."""
     ips = [c["ip"] for c in st["clients"].values() if c["status"] == "active" and c.get("admin")]
     ips += [l["ip"] for l in st["locations"].values()
             if l.get("panel")]
@@ -904,6 +938,10 @@ def render_caddy(st):
             L += [f"\t\t@allow_{m} remote_ip {' '.join(ips)}", f"\t\thandle @allow_{m} {{"]
             L += bare_portal_lines(st, name, m, "\t\t\t") + site_proxy_lines(s, 3, m, strip_cf=True, sso=site_sso(st, s)) + ["\t\t}"]
         L += ["\t\thandle {"] + stub_lines("noaccess", 403, 3) + ["\t\t}", "\t}", ""]
+    if all_devices(st):
+        # opened on a device of a location: shows which address the hub sees, and leaves it in the log for the check
+        L += [f"\t@wgctl_check host {CHECK_SUB}.{DOMAIN}", "\thandle @wgctl_check {", "\t\theader Cache-Control no-store",
+              "\t\trewrite * /device-check.html", f"\t\troot * {STUB_DIR}", "\t\ttemplates", "\t\tfile_server", "\t}", ""]
     L += ["\thandle {"] + stub_lines("notfound", 404, 2) + ["\t}", "}"]
     pub_tls = tls
     if aop_on(st):
@@ -3539,7 +3577,7 @@ def cmd_site_rm(a):
         if get_site(st, a.name).get("public"):
             set_public(st, a.name, False)
         del st["sites"][a.name]
-        for p in list(st["clients"].values()) + list(st["locations"].values()):
+        for p in list(st["clients"].values()) + list(st["locations"].values()) + [d for _, _, d in all_devices(st)]:
             if isinstance(p.get("sites"), list) and a.name in p["sites"]:
                 p["sites"].remove(a.name)
             if a.name in (p.get("except") or []):
@@ -3582,6 +3620,7 @@ def cmd_site_list(a):
         s = st["sites"][name]
         who = [n for n, c in st["clients"].items() if c["status"] != "revoked" and has_site(c, name, st["sites"])]
         who += [n for n, l in st["locations"].items() if has_site(l, name, st["sites"])]
+        who += [n for n, _, d in all_devices(st) if has_site(d, name, st["sites"])]
         kind, where = site_host(st, s)
         out.append({"name": name, "host": f"{name}.{DOMAIN}", **s, "access": sorted(who),
                     "sso_roles": site_roles(s), "sso_groups": site_groups(s), "sso_grants": site_grants(s),
@@ -3635,7 +3674,10 @@ def location_view(name, l, peers):
             "handshake": hs, "endpoint": (p or {}).get("endpoint", ""), "ip": l.get("ip"),
             "rx": (p or {}).get("rx", 0), "tx": (p or {}).get("tx", 0),
             "sites": l.get("sites", []), "except": l.get("except", []), "networks": l.get("networks", []), "managed": bool(l.get("managed")),
-            "panel": bool(l.get("panel")), "has_conf": os.path.exists(f"{CONF_DIR}/location-{name}.conf")}
+            "panel": bool(l.get("panel")), "has_conf": os.path.exists(f"{CONF_DIR}/location-{name}.conf"),
+            "devices": [{"name": n, "title": d.get("title") or n, "ip": d["ip"], "admin": bool(d.get("admin")),
+                         "verified": d.get("verified", 0), "pinned": d.get("pinned", 0), "sites": d.get("sites", []),
+                         "except": d.get("except", []), "firewall": tcp_ready()} for n, d in sorted(l.get("devices", {}).items())]}
 
 
 def topology(st, peers):
@@ -4104,6 +4146,9 @@ def render_tcp_nft(st):
         ips = sorted({st["clients"][n]["ip"] for n in svc_allowed(st, sv) if st["clients"][n]["status"] == "active"}, key=octet)
         if ips:
             lines.append(f'\t\tiifname "{IFACE}" ip saddr {{ {", ".join(ips)} }} tcp dport {sv["port"]} accept   # {name}')
+    devs = sorted({d["ip"] for _, _, d in all_devices(st)}, key=ip_key)
+    if devs:           # identified devices of locations come with their own address, not the router's: HTTPS of the hub only
+        lines.append(f'\t\tiifname "{IFACE}" ip saddr {{ {", ".join(devs)} }} tcp dport 443 accept   # location devices')
     lines += ["\t}", "}"]
     return "\n".join(lines) + "\n"
 
@@ -4236,7 +4281,7 @@ def ssh_ready():
 
 def ssh_sources(st):
     """(VPN addresses, private networks through the tunnel, public addresses) allowed to SSH."""
-    vpn, private, public = panel_ips(st), [], []
+    vpn, private, public = ssh_ips(st), [], []
     for e in ssh_extra(st):
         n = ipaddress.ip_network(e)
         (private if any(n.subnet_of(ipaddress.ip_network(x)) for x in LAN_NETS) else public).append(e)
@@ -4776,6 +4821,7 @@ def visits_ingest(st):
         return 0
     by_ip = {c["ip"]: n for n, c in st["clients"].items() if c["status"] != "revoked"}
     by_ip.update({l["ip"]: n for n, l in st["locations"].items() if l.get("ip")})
+    by_ip.update({d["ip"]: n for n, _, d in all_devices(st)})
     public = {n for n, s in st["sites"].items() if s.get("public")}
     agg = {}
     for ln in chunk[:cut].splitlines():
@@ -4839,10 +4885,12 @@ def cmd_visits(a):
             rows = [dict(zip(("site", "who", "n", "denied", "bytes", "first", "last", "days"), r))
                     for r in db.execute(q, args)]
             st = load()
+            devs = {n for n, _, _ in all_devices(st)}
             for r in rows:                                   # who it is: a key, a location, the internet or an unknown address
                 w = r["who"]
                 r["who_kind"] = ("web" if w.startswith("web:") else "client" if w in st["clients"] else
-                                 "location" if w in st["locations"] else "ip")
+                                 "location" if w in st["locations"] else
+                                 "device" if w in devs else "ip")
                 if r["who_kind"] == "location":
                     r["who_title"] = st["locations"][w].get("title") or w
         finally:
@@ -6205,6 +6253,142 @@ def remove_manual_peer(pubkey):
     return True
 
 
+# ---- devices in a location's network ---------------------------------------------------------
+# A device behind the router has no key of its own: the hub knows it by its LAN address. That needs two things on the
+# router: the address is pinned to the device (a static DHCP lease), and packets from it to the hub are not NATed
+# (otherwise every device looks like the router). The first one only the administrator can confirm (--pinned), the
+# second one the hub checks itself: the address must have shown up in Caddy's log. Until then no panel access.
+DEVICE_LOG_TAIL = 8 << 20
+
+
+def in_networks(ip, nets):
+    return any(ipaddress.ip_address(ip) in ipaddress.ip_network(n, strict=False) for n in nets)
+
+
+def device_ip(st, loc, ip, skip=""):
+    l = st["locations"][loc]
+    try:
+        a = ipaddress.IPv4Address((ip or "").strip())
+    except ValueError:
+        die(T("Адреса пристрою: IPv4, напр. 192.168.1.20"))
+    nets = [ipaddress.ip_network(n, strict=False) for n in l.get("networks", [])]
+    net = next((n for n in nets if a in n), None)
+    if net is None:
+        die(T("Адреса {0} не входить у мережі локації {1} ({2}). Спершу додайте мережу або одну адресу {0}/32",
+              a, loc, ", ".join(l.get("networks", [])) or "-"))
+    if net.prefixlen < 31 and a in (net.network_address, net.broadcast_address):
+        die(T("Адреса {0} службова (адреса мережі або широкомовна)", a))
+    other = next((n for n, _, d in all_devices(st) if d["ip"] == str(a) and n != skip), None)
+    if other:
+        die(T("Адреса {0} уже належить пристрою {1}", a, other))
+    return str(a)
+
+
+def device_seen(ip, since):
+    """When Caddy last saw this address after `since` (0: never): the proof that the router does not replace it."""
+    last = 0
+    try:
+        with open(ACCESS_LOG, "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - DEVICE_LOG_TAIL))
+            for ln in f:
+                if ip.encode() not in ln:
+                    continue
+                try:
+                    r = json.loads(ln)
+                    if r["request"].get("remote_ip") == ip and float(r["ts"]) >= since:
+                        last = max(last, int(r["ts"]))
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+    except OSError:
+        pass
+    return last
+
+
+def mikrotik_device(name, ip):
+    """Commands for the router: pin the address, answer only the pinned MAC, keep the address towards the hub."""
+    return (f"/ip dhcp-server lease make-static [find address={ip}]\n"
+            f"/ip arp add address={ip} mac-address=[/ip dhcp-server lease get [find address={ip}] mac-address] "
+            f"interface=[/ip arp get [find address={ip}] interface] comment=\"wgctl: {name}\"\n"
+            f"/ip firewall nat add chain=srcnat action=accept src-address={ip} dst-address={HUB_IP} "
+            f"place-before=([find chain=srcnat dynamic=no]->0) comment=\"wgctl: {name} keeps its address\"\n")
+
+
+def cmd_device(a):
+    full = f"{a.name}/{a.device}"
+    if not NAME_RE.match(a.device) or a.device == "conf":
+        die(T("Ім'я пристрою: малі латинські літери, цифри, дефіс"))
+    if a.lcmd == "device-conf":
+        print(mikrotik_device(full, get_device(load(), full)["ip"]), end="")
+        return
+    with Lock():
+        st = load()
+        l = st["locations"].get(a.name) or die(T("Локації {0} немає", a.name))
+        if a.lcmd == "device-add":
+            if a.device in l["devices"]:
+                die(T("Пристрій {0} уже є", full))
+            if not a.pinned:
+                die(T("Спершу закріпіть адресу за пристроєм на роутері (статична оренда DHCP), потім підтвердьте це параметром --pinned"))
+            sites = parse_sites(st, a.sites)
+            d = {"ip": device_ip(st, a.name, a.ip), "title": clean_note(a.title) or a.device, "admin": False,
+                 "sites": l["sites"] if sites is None else sites, "pinned": now(), "since": now(), "verified": 0, "created": now()}
+            if sites is None and l.get("except"):
+                d["except"] = list(l["except"])
+            d["sites"] = d["sites"] if d["sites"] == "*" else list(d["sites"])
+            l["devices"][a.device] = d
+            save(st)
+            apply(st, wg=False)
+            notify(T("Додано пристрій локації: {0} ({1})", full, d["ip"]), "access", icon="💻")
+            if not tcp_ready():
+                print(T("Увага: брандмауер хаба ще не пускає пристрої локацій. Виконайте один раз: sudo wgctl tcp setup"), file=sys.stderr)
+            print(T("Команди для MikroTik:\n"))
+            print(mikrotik_device(full, d["ip"]))
+            print(T("Потім відкрийте на пристрої https://{0} і виконайте: wgctl location device-check {1} {2}",
+                    f"{CHECK_SUB}.{DOMAIN}", a.name, a.device))
+            return
+        d = get_device(st, full)
+        if a.lcmd == "device-rm":
+            del l["devices"][a.device]
+            save(st)
+            apply(st, wg=False)
+            notify(T("Видалено пристрій локації: {0}", full), "access", level="warning", icon="💻")
+            print(T("Пристрій {0} видалено", full))
+            return
+        if a.lcmd == "device-check":
+            seen = device_seen(d["ip"], d["since"])
+            if not seen:
+                die(T("Хаб ще не бачив адреси {0}. Відкрийте на пристрої https://{1}: якщо там інша адреса, на роутері немає винятку з NAT",
+                      d["ip"], f"{CHECK_SUB}.{DOMAIN}"))
+            d["verified"] = seen
+            save(st)
+            log(T("EVENT:info Пристрій {0} перевірено: хаб бачить {1}", full, d["ip"]))
+            print(T("Перевірено: хаб бачить {0} за адресою {1}", full, d["ip"]))
+            return
+        if a.title is not None:
+            d["title"] = clean_note(a.title) or a.device
+        if a.ip is not None and a.ip.strip() != d["ip"]:
+            if not a.pinned:
+                die(T("Спершу закріпіть адресу за пристроєм на роутері (статична оренда DHCP), потім підтвердьте це параметром --pinned"))
+            # a new address is a new device for the hub: checked again, and an admin again only after that
+            d.update(ip=device_ip(st, a.name, a.ip, skip=full), pinned=now(), since=now(), verified=0, admin=False)
+        if a.sites is not None:
+            new = parse_sites(st, a.sites)
+            if not (new == "*" and d.get("sites") == "*"):
+                d.pop("except", None)
+            d["sites"] = new
+        was = d.get("admin")
+        if a.admin is not None:
+            if onoff(a.admin) and not d.get("verified"):
+                die(T("Спершу перевірте, що хаб бачить адресу пристрою: wgctl location device-check {0} {1}", a.name, a.device))
+            d["admin"] = onoff(a.admin)
+        save(st)
+        apply(st, wg=False)
+        if d["admin"] != was:
+            notify(T("Пристрій {0} ({1}): доступ до панелі {2}", full, d["ip"], T("дозволено") if d["admin"] else T("забрано")),
+                   "security", level="warning", icon="💻")
+        log(T("EVENT:info Змінено пристрій {0}", full))
+        print(T("Пристрій {0} оновлено", full))
+
+
 def cmd_location(a):
     if a.lcmd == "list":
         st = load()
@@ -6222,6 +6406,8 @@ def cmd_location(a):
     name = a.name
     if not NAME_RE.match(name):
         die(T("Ім'я локації: малі латинські літери, цифри, дефіс"))
+    if a.lcmd.startswith("device-"):
+        return cmd_device(a)
     if a.lcmd == "conf":
         st = load()
         st["locations"].get(name) or die(T("Локації {0} немає", name))
@@ -6289,7 +6475,11 @@ def cmd_location(a):
             if a.networks is not None:
                 if not l.get("managed"):
                     die(T("Мережі локації {0} задано вручну у {1}. Спершу: wgctl location adopt {2}", name, WG_CONF, name))
-                l["networks"] = parse_networks(a.networks, st, skip=name)
+                nets = parse_networks(a.networks, st, skip=name)
+                lost = [n for n, d in sorted(l["devices"].items()) if not in_networks(d["ip"], nets)]
+                if lost:
+                    die(T("Адреси пристроїв не входять у нові мережі: {0}. Спершу видаліть ці пристрої або змініть їхні адреси", ", ".join(lost)))
+                l["networks"] = nets
             if a.panel is not None:
                 l["panel"] = onoff(a.panel)
             if a.note is not None:
@@ -6410,9 +6600,12 @@ def access_apply(st, req):
                           batch_names(ch.get("owners_rm", []), f"keys.{name}.owners_rm", USER_RE)):
                 done.append(T("{0}: власники {1}", name, ", ".join(c["owners"]) or "-"))
     for name, ch in sorted(batch_obj(req.get("locations", {}), "locations").items()):
-        if not isinstance(name, str) or name not in st["locations"]:
+        if isinstance(name, str) and "/" in name:           # "home/laptop": an identified device of the location
+            lo = get_device(st, name)
+        elif name not in st["locations"]:
             die(T("Локації {0} немає", name))
-        lo = st["locations"][name]
+        else:
+            lo = st["locations"][name]
         batch_obj(ch, f"locations.{name}", ACCESS_PARTS["locations"])
         if "sites" in ch:
             new = batch_sites(st, ch["sites"], f"locations.{name}.sites")
@@ -6504,7 +6697,7 @@ def cmd_access_apply(a):
 PANEL_USER = "vpnadmin"
 PANEL_CMDS = {"status", "list", "show", "move", "rename", "log", "conf", "qr", "server", "config", "history", "visits",
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
-PANEL_SUBCMDS = {"location": {"add", "set", "rm", "list", "conf", "reissue"}, "site": {"add", "set", "rm", "list", "grant", "revoke"}, "tcp": {"add", "set", "rm", "allow", "deny", "list"},
+PANEL_SUBCMDS = {"location": {"add", "set", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rm", "device-check", "device-conf"}, "site": {"add", "set", "rm", "list", "grant", "revoke"}, "tcp": {"add", "set", "rm", "allow", "deny", "list"},
              "notify": {"show", "set", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "access": {"apply"}}
 PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
@@ -6904,6 +7097,20 @@ def main():
     p = lc.add_parser("adopt", help=T("передати під керування wgctl локацію, яку налаштовано вручну у wg0.conf"))
     p.add_argument("name")
     p.set_defaults(f=cmd_location)
+    for sub, h in (("device-add", T("пристрій у мережі локації, який хаб упізнає за закріпленою адресою")), ("device-set", T("змінити пристрій локації")),
+                   ("device-rm", T("видалити пристрій локації")), ("device-check", T("перевірити, що хаб бачить власну адресу пристрою")),
+                   ("device-conf", T("команди MikroTik для пристрою: закріпити адресу, виняток з NAT"))):
+        p = lc.add_parser(sub, help=h)
+        p.add_argument("name", help=T("локація"))
+        p.add_argument("device", help=T("пристрій, напр. laptop"))
+        if sub in ("device-add", "device-set"):
+            p.add_argument("--ip", required=sub == "device-add", help=T("адреса пристрою в мережі локації, напр. 192.168.1.20"))
+            p.add_argument("--pinned", action="store_true", help=T("підтверджую: на роутері цю адресу закріплено за цим пристроєм"))
+            p.add_argument("--title")
+            p.add_argument("--sites", help=T("сайти через кому, * або none; для нового пристрою типово ті самі, що в локації"))
+        if sub == "device-set":
+            p.add_argument("--admin", choices=("on", "off"), help=T("пускати пристрій у панель (після device-check)"))
+        p.set_defaults(f=cmd_location)
     p = lc.add_parser("list", help=T("список локацій"))
     p.add_argument("--json", action="store_true")
     p.set_defaults(f=cmd_location, name="")

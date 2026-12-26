@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.17.0
+
+- **Signing in to the panel depends on where you are.** With a WireGuard admin key or from a pinned admin device of a location a passkey (Touch ID, YubiKey) is enough; login, password and a code stay as the spare way. From the rest of a location that may open the panel: login, password and a second factor, which may be a passkey. The login is checked now; it is `admin` until you change it in Settings → Panel or with `sudo vpnadmin login`.
+- **A TOTP code alone no longer signs in**, and "Remember this device for 30 days" is gone. Critical actions are confirmed as before, with a passkey or a code.
+- **Sessions work only from the address of the sign-in**: a stolen cookie is useless elsewhere. After switching between the VPN key and a location's network you sign in again.
+- **Lockouts** grow from 15 minutes to 1 and 4 hours, and failures from a location's network cannot close the sign-in for admin keys.
+- **Notifications** name the key or device; the first sign-in from a new address and a password sign-in where a key was enough are critical. The sign-in page shows the panel's real address.
+- **Sign-in audit.** An unusual code no longer tells a right password from a wrong one; a flood of requests from a location cannot stop a passkey sign-in; a session opened with a key alone ends when its address loses admin rights; removing a sign-in key ends the other sessions; wrong current passwords count towards ending the session. A right password with a wrong code is reported to the admins as critical. `vpnadmin` over SSH and the panel no longer overwrite each other's changes.
+- **Sign-in page**: links stand out, larger fields and buttons on phones (iOS no longer zooms in).
+- **Devices of a location.** A device behind a location's router can now have its own sites and panel access without a WireGuard key: the location page, *Location devices*, or `wgctl location device-add|device-set|device-check|device-conf|device-rm`. The hub knows it by its address, so the address must first be pinned to it on the router, and you confirm that when adding it. MikroTik commands are shown: a static lease, a static ARP entry and an exception from NAT.
+- **The address is checked, not assumed.** `https://device-check.<domain>` shows which address the hub sees. A device can be made an admin only after the hub has seen its own address; a new address removes the check and the panel access. A pinned address never opens the hub's SSH.
+- Devices are rows of the Access matrix and appear in "who has access" and visits. Until you add a device nothing changes. The firewall rule for them is in the `wgctl_tcp` chain (`sudo wgctl tcp setup`, once, if it was never run).
+
 ## 1.16.2
 
 - **Routes to location networks.** Adding a location or changing its networks now also updates the routes on the hub. Until now they appeared only when `wg0` was restarted, so a new location was "ok" but sites and TCP services behind its router did not open. Removed networks lose their route at once. A missing route is added the next time wgctl applies the configuration (`sudo wgctl render`). Nothing changes in who may reach what: the hub still forwards nothing. With `Table = off` in `wg0.conf` wgctl leaves the routes alone.

@@ -19,7 +19,7 @@ from conftest import Client, Hub, Panel, _init  # noqa: E402
 
 PAGES = {"overview": "/", "access": "/access", "site": "/s/wiki", "login": "/login", "keys": "/keys",
          "key": "/c/olena-mac", "sites": "/sites", "services": "/services", "locations": "/locations",
-         "location": "/l/home", "users": "/users", "user": "/users/ira", "new": "/new", "settings": "/settings"}
+         "location": "/l/home", "device": "/l/home/studio-mac", "users": "/users", "user": "/users/ira", "new": "/new", "settings": "/settings"}
 PUBLIC = {"/login"}                                    # shown signed out
 
 # the README set: (file, page, dark, mobile)
@@ -62,6 +62,7 @@ def demo(hub, empty=False):
     hub.run("add", "family-tablet", "--sites", "nas,photos,ha")
     hub.run("set", "family-tablet", "--owners", "taras,ira")
     hub.run("add", "guest", "--hours", "4", "--sites", "photos")
+    hub.run("location", "device-add", "home", "studio-mac", "--title", "Studio Mac", "--ip", "192.168.1.20", "--sites", "nas,photos", "--pinned")
     with open(hub.root / "dump", "a") as f:
         for i, (name, loc) in enumerate(hub.state()["locations"].items()):
             f.write("\t".join([loc["pubkey"], "psk", f"192.0.2.{10 + i}:13231", "10.77.0.0/32",

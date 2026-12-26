@@ -183,7 +183,7 @@ class Panel:
 class Client:
     def __init__(self, panel: Panel, ip="10.77.0.10"):
         self.p, self.cookie, self.ip = panel, "", ip
-        self.dev = ""                                 # trusted-device cookie ("vpnadmin-dev=…")
+        self.dev = ""                                 # trusted-device cookie of 1.10-1.16 ("vpnadmin-dev=…")
 
     def req(self, method, path, data=None, origin=True, headers=None, raw=None):
         """data: a form (urlencoded); raw: a body as is (set Content-Type in headers)."""
@@ -215,7 +215,7 @@ class Client:
         return r.status, r.getheader("Location"), text, r
 
     def login(self, code=None, password=PASSWORD):
-        return self.req("POST", "/login", {"password": password, "code": code or self.p.code()})
+        return self.req("POST", "/login", {"user": "admin", "password": password, "code": code or self.p.code()})
 
     @staticmethod
     def csrf(text):
