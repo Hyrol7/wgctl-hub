@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Sessions end by themselves**, also in a background tab: when the time set in Settings → Panel is over, and when the WireGuard tunnel was lost or connected again (moving to another network counts too). The tab goes to the sign-in page, which says why; without a connection it removes the data from the screen. A minute before the end for inactivity there is a "Stay signed in" button.
+- **Back to the same page** after signing in again.
+- The side menu shows the panel's real login instead of always "admin".
+
 ## 1.17.0
 
 - **Signing in to the panel depends on where you are.** With a WireGuard admin key or from a pinned admin device of a location a passkey (Touch ID, YubiKey) is enough; login, password and a code stay as the spare way. From the rest of a location that may open the panel: login, password and a second factor, which may be a passkey. The login is checked now; it is `admin` until you change it in Settings → Panel or with `sudo vpnadmin login`.

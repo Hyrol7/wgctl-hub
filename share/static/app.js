@@ -79,10 +79,12 @@ addEventListener('pageshow',function(){loads=0;h.classList.remove('loading')});
 /* ---- reading pages ---- */
 var parse=function(t){return new DOMParser().parseFromString(t,'text/html')};
 var acted=Date.now();['pointerdown','keydown','touchstart','wheel'].forEach(function(n){addEventListener(n,function(){acted=Date.now()},{passive:true})});
-var idle=function(){return Date.now()-acted>60000};
+var idle=function(){return Date.now()-acted>60000};WG.idle=idle;
+/* the sign-in page, and back here afterwards */
+WG.login=function(){return '/login?next='+encodeURIComponent(location.pathname+location.search+location.hash)};
 /* X-Refresh: idle = nobody is at the page, so the read must not prolong the session */
 var read=function(url,opt){opt=opt||{};opt.credentials='same-origin';opt.headers=Object.assign({'X-Refresh':idle()?'idle':'active'},opt.headers||{});
-return fetch(url,opt).then(function(r){if(r.redirected&&new URL(r.url).pathname==='/login'){location.href='/login';return new Promise(function(){})}
+return fetch(url,opt).then(function(r){if(r.redirected&&new URL(r.url).pathname==='/login'){location.href=WG.login();return new Promise(function(){})}
 return r.text().then(function(t){if(!r.ok)throw new Error(t.length<300?t:'HTTP '+r.status);return {r:r,url:new URL(r.url),doc:parse(t)}})})};
 /* the server keeps messages for the page that waits for them and may answer slow reads from its cache */
 var BG=function(){return {headers:{'X-Background':'1'}}};
@@ -253,13 +255,13 @@ uh:r.userHandle&&r.userHandle.byteLength?b2u(r.userHandle):''}};
 var say=function(box,msg){if(box){box.textContent=msg||'';box.hidden=!msg}};
 /* a cancelled or timed-out browser prompt is not an error worth a message */
 var oops=function(box){return function(e){say(box,e&&e.name==='NotAllowedError'?'':(e&&(e.error||e.message))||'Error')}};
-var wl=d.querySelector('[data-wa-login]');
+var wl=d.querySelector('[data-wa-login]'),nx=d.querySelector('input[name=next]');
 if(wl){wl.hidden=false;var lb=wl.querySelector('[data-wa-login-btn]'),lbox=wl.querySelector('.wa-err');
 /* "full": the key is the second factor, login and password go with it */
 var full=wl.getAttribute('data-wa-login')==='full',fu=d.getElementById('u'),fp=d.getElementById('p');
 lb.addEventListener('click',function(){if(full&&!(fu.reportValidity()&&fp.reportValidity()))return;lb.disabled=true;say(lbox,'');
 post('/login/wa/options',{}).then(function(o){if(o.error)throw o;return get(o).then(function(c){var a=asr(c);a.cid=o.cid;
-if(full){a.user=fu.value;a.password=fp.value}return post('/login/wa',a)})})
+if(nx)a.next=nx.value;if(full){a.user=fu.value;a.password=fp.value}return post('/login/wa',a)})})
 .then(function(r){if(r.error)throw r;location.href=r.to||'/'}).catch(oops(lbox)).then(function(){lb.disabled=false})});}
 WG.waReg=function(f){var box=f.querySelector('.wa-err');if(f.dataset.busy)return;f.dataset.busy='1';say(box,'');
 var code=f.querySelector('input[name=code]');
@@ -276,7 +278,7 @@ var f=b.form,box=f.querySelector('.wa-err');if(!box){box=d.createElement('p');bo
 b.parentNode.parentNode.appendChild(box)}b.disabled=true;say(box,'');
 post('/wa/options',{csrf:csrf(f),kind:'confirm'}).then(function(o){if(o.error)throw o;return get(o)})
 .then(function(c){var a=asr(c);a.csrf=csrf(f);return post('/wa/confirm',a)})
-.then(function(r){if(r.to){location.href=r.to;return}if(r.error)throw r;
+.then(function(r){if(r.to){location.href=WG.login();return}if(r.error)throw r;
 [].forEach.call(f.querySelectorAll('input[name=code]'),function(i){i.required=false;i.value='';i.placeholder='✓'});b.classList.add('done');
 /* one submit button: send the form right away; several: the user picks the action */
 var subs=f.querySelectorAll('button:not([type=button]),input[type=submit]');if(subs.length===1&&f.requestSubmit)f.requestSubmit(subs[0]);})
@@ -444,3 +446,46 @@ d.addEventListener('pointerover',function(ev){var x=ev.target.closest&&ev.target
 tip.textContent='';n(tip,'div','ctip-t',x.getAttribute('data-tip')||'');var r=x.getBoundingClientRect();place(r.left+r.width/2,r.top)});
 d.addEventListener('pointerout',function(ev){if(ev.target.closest&&ev.target.closest('.sc'))tip.hidden=true});
 WG.charts();})();
+/* a redirect to the sign-in page keeps the part after # of the page to return to only in the address */
+(function(){var n=document.querySelector('.login input[name=next]'),h=location.hash;if(!n||h.length<2||n.value.indexOf('#')>=0)return;
+n.value+=h;[].forEach.call(document.querySelectorAll('.login a.ln-a'),function(a){a.hash=h})})();
+/* 1.18: the session ends on the page too, also in a background tab and when the VPN tunnel is gone. The page asks the
+   server how long the session has; asking prolongs it only while somebody works here (another tab may do that as well). */
+(function(){var d=document,L=WG.L||{};if(!d.body.hasAttribute('data-live'))return;
+var end=0,limit=false,fails=0,since=0,busy=false,gone=false,leaving=false,timer,g=null,title='';
+var csrf=(d.querySelector('input[name=csrf]')||{}).value||'';
+var ask=function(url,opt){var c=new AbortController(),t=setTimeout(function(){c.abort()},8000);
+return fetch(url,Object.assign({credentials:'same-origin',cache:'no-store',signal:c.signal},opt)).finally(function(){clearTimeout(t)})};
+var out=function(){gone=true;clearTimeout(timer);d.documentElement.classList.add('locked');location.replace(WG.login())};
+/* no hub: the data leaves the page now, the sign-in page opens when the tunnel works again */
+var lost=function(){if(gone)return;gone=true;clearTimeout(timer);var b=d.body;[].slice.call(d.querySelectorAll('dialog[open]')).forEach(function(x){x.close()});
+b.textContent='';b.className='bare';b.removeAttribute('data-live');d.title=L.lost;d.documentElement.classList.remove('locked');
+var w=d.createElement('div'),p=d.createElement('div'),h=d.createElement('h2'),q=d.createElement('p');w.className='login';p.className='panel';
+h.textContent=L.lost;q.textContent=L.lost2;p.setAttribute('role','alert');p.appendChild(h);p.appendChild(q);w.appendChild(p);b.appendChild(w);
+var back=function(){ask('/logout',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:csrf,why:'tunnel'}).toString()})
+.then(function(r){if(r.status>=500)throw r;location.replace(WG.login())}).catch(function(){setTimeout(back,3000)})};back()};
+var plan=function(ms){clearTimeout(timer);if(!gone)timer=setTimeout(beat,ms)};
+var beat=function(stay){if(busy||gone)return;busy=true;clearTimeout(timer);
+ask('/api/session',{headers:{'X-Refresh':stay===true||(!d.hidden&&!WG.idle())?'active':'idle'}}).then(function(r){
+if(r.status===401){out();return}
+if(!r.ok)return;                                     /* the panel restarts: the hub itself is there */
+return r.json().then(function(j){limit=j.max<=j.idle;end=Date.now()+Math.min(j.idle,j.max)*1000;d.documentElement.classList.remove('locked')})})
+.then(function(){fails=0},function(){if(leaving)return;if(!fails++)since=Date.now();
+if((fails>3&&Date.now()-since>15000)||(end&&Date.now()>end))lost()})
+.then(function(){busy=false;tick();plan(fails?4000:g?5000:15000)})};
+var tick=function(){if(gone||!end)return;var left=Math.ceil((end-Date.now())/1000);
+if(left>60){if(g){g.close();g.remove();g=null;d.title=title}return}
+if(left<=0){if(!busy)beat();return}
+if(!window.HTMLDialogElement)return;
+if(!g){title=d.title;g=d.createElement('dialog');g.className='mdl mdl-s';g.setAttribute('aria-label',L.soon);
+var h=d.createElement('div'),b=d.createElement('div'),t=d.createElement('h2'),p=d.createElement('p');h.className='mdl-h';b.className='mdl-b';t.textContent=L.soon;
+h.appendChild(t);b.appendChild(p);g._p=p;if(!limit){var k=d.createElement('button');k.type='button';k.className='btn';k.textContent=L.stay;
+k.addEventListener('click',function(){beat(true)});b.appendChild(k)}
+g.addEventListener('cancel',function(ev){ev.preventDefault();if(!limit)beat(true)});g.appendChild(h);g.appendChild(b);d.body.appendChild(g);g.showModal()}
+g._p.textContent=(limit?L.limit:L.idle).replace('%s',left);d.title='('+left+') '+title};
+setInterval(tick,1000);
+/* back to the tab after its time was over: nothing is shown until the server answers */
+var see=function(){if(d.hidden||gone)return;if(end&&Date.now()>end)d.documentElement.classList.add('locked');beat()};
+d.addEventListener('visibilitychange',see);addEventListener('pageshow',function(ev){leaving=false;if(ev.persisted)see()});
+addEventListener('online',function(){beat()});addEventListener('offline',function(){beat()});
+addEventListener('pagehide',function(){leaving=true});beat();})();

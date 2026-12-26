@@ -524,3 +524,5 @@ a.ln-a:not(.btn){color:var(--info);font-weight:500;text-decoration:underline;tex
 /* phones: 16px fields, otherwise iOS zooms the page in; room for a finger */
 @media (max-width:640px){:is(input[type=text],input[type=password],input[type=date],input[type=tel],input[type=email],input[type=search],textarea,select){font-size:16px}
 .login{margin-top:max(24px,6vh);padding-bottom:calc(24px + env(safe-area-inset-bottom))}.login .btn,.login input{min-height:44px}.login a.ln-a{display:inline-block;padding:8px 0}}
+/* the session's time was over in a background tab: nothing is shown until the server answers */
+html.locked body{visibility:hidden}

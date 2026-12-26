@@ -134,6 +134,8 @@ FAIL_LIMIT, FAIL_WINDOW = 5, 15 * 60
 FRESH_SEC = 5 * 60                       # after a TOTP code, critical actions need no repeat for this long
 CODE_FAILS = 5                           # wrong codes in a session before it ends
 MAX_SESSIONS = 10
+WATCH_SEC = 10                           # how often sessions are checked without any request from the browser
+TUNNEL_SEC = 240                         # a live tunnel shakes hands every 2-3 minutes; an older handshake: it is down
 CONF_GRACE = 10 * 60                     # the config of a just-created key is shown without a code
 TZ = ZoneInfo(cfg("general", "timezone", "UTC"))
 NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,29}[a-z0-9])?$")   # like a DNS label: no trailing hyphen
@@ -974,13 +976,62 @@ LOCK_STEPS = (15 * 60, 3600, 4 * 3600)   # each lockout in a row is longer; a si
 _lock = threading.Lock()
 
 
+ENDED = {}                               # ended session -> (why, when): the sign-in page says what happened
+
+
+def end_session(tok, why):
+    """why: "time" (idle or too long) or "tunnel" (the VPN connection was lost or made again)."""
+    if SESSIONS.pop(tok, None):
+        ENDED[tok] = (why, time.time())
+        while len(ENDED) > 50:
+            ENDED.pop(next(iter(ENDED)), None)
+
+
+def session_left(s, t):
+    """Seconds until the session ends -> (without activity, at most)."""
+    return s["seen"] + IDLE_SEC - t, s["created"] + MAX_SEC - t
+
+
+def watch_sessions():
+    """Ends sessions whose time is over and those whose WireGuard tunnel was lost or made again. WireGuard has no
+    "connected" state: a new address or port of the peer means a new connection (or another network), and a handshake
+    older than TUNNEL_SEC means that the tunnel is down. For a device of a location it is the router's tunnel."""
+    t = time.time()
+    with _lock:
+        live = list(SESSIONS.items())
+    for tok, s in live:
+        if min(session_left(s, t)) < 0:
+            end_session(tok, "time")
+    if not SESSIONS:
+        return
+    peers = {c["ip"]: (c.get("endpoint"), c.get("last_seen")) for c in wgj("list") if c["status"] == "active"}
+    for l in wgj("location", "list"):
+        for ip in [l.get("ip")] + [d["ip"] for d in l.get("devices") or []]:
+            peers.setdefault(ip, (l.get("endpoint"), l.get("handshake")))
+    for tok, s in live:
+        ep, last = peers.get(s["ip"], ("", 0))
+        if not ep or ep == "(none)":                          # not known (yet), e.g. right after wg0 was restarted
+            continue
+        if s.setdefault("peer", ep) != ep or (last and t - max(last, s["created"]) > TUNNEL_SEC):
+            end_session(tok, "tunnel")
+
+
+def watcher():
+    while True:
+        time.sleep(WATCH_SEC)
+        try:
+            watch_sessions()
+        except Exception as ex:                              # wgctl did not answer: try again next time
+            sys.stderr.write(f"session watch: {ex!r}\n")
+
+
 LOGIN_CH = {}                            # passkey sign-in challenges: id -> (bytes, time, ip)
 CH_SEC = 90
 CH_PER_IP = 8                            # so a flood from one address does not push out the challenges of others
 ZONE_SEC = 15                            # how often a session opened with a key alone checks that its address still allows that
 
 
-def new_session(ip, ua, epoch, how=""):
+def new_session(ip, ua, epoch, how="", user=""):
     tok = secrets.token_urlsafe(32)
     t = time.time()
     with _lock:
@@ -990,7 +1041,7 @@ def new_session(ip, ua, epoch, how=""):
             SESSIONS.pop(min(SESSIONS, key=lambda k: SESSIONS[k]["seen"]), None)
         # fresh=0: critical actions need a code even right after login
         SESSIONS[tok] = {"tok": tok, "csrf": secrets.token_urlsafe(24), "created": t, "seen": t, "ip": ip,
-                         "ua": ua[:120], "fresh": 0, "code_fails": 0, "made": {}, "flash": [], "epoch": epoch, "how": how}
+                         "ua": ua[:120], "fresh": 0, "code_fails": 0, "made": {}, "flash": [], "epoch": epoch, "how": how, "user": user}
     return tok
 
 
@@ -1064,6 +1115,20 @@ def login_zone(ip):
         return "shared", ""
 
 
+def safe_next(v):
+    """The page to return to after signing in: only a page of this panel, otherwise "/". Never another site."""
+    v = str(v or "")
+    if len(v) > 500 or not re.fullmatch(r"/(?!/)[A-Za-z0-9/_.~%?&=+#,:@|*-]*", v) or \
+            re.match(r"/(login|logout|api|static|wa)(?![a-z0-9_-])", v):
+        return "/"
+    return v
+
+
+def login_url(to):
+    to = safe_next(to)
+    return "/login" if to == "/" else "/login?next=" + urllib.parse.quote(to, safe="/")
+
+
 # ---- HTTP ------------------------------------------------------------------
 class Redirect(Exception):
     def __init__(self, to):
@@ -1109,7 +1174,10 @@ class H(http.server.BaseHTTPRequestHandler):
             epoch = load_auth().get("epoch", 1)
         except OSError:
             epoch = -1
-        if t - s["seen"] > IDLE_SEC or t - s["created"] > MAX_SEC or s["epoch"] != epoch:
+        if min(session_left(s, t)) < 0:
+            end_session(tok, "time")
+            return None, None
+        if s["epoch"] != epoch:
             SESSIONS.pop(tok, None)
             return None, None
         if s["ip"] != self.ip():                           # the cookie works only where the sign-in was made
@@ -1206,14 +1274,19 @@ class H(http.server.BaseHTTPRequestHandler):
             if path == "/login":
                 self.qs_login = qs
                 if method == "GET" and self.session()[1]:
-                    return self.redirect("/")
+                    return self.redirect(safe_next(qs.get("next", [""])[0]))
                 return self.login(method)
             if path in ("/login/wa/options", "/login/wa") and method == "POST":
                 return self.login_wa(path)
             self.qs = qs
             tok, s = self.session()
+            if path == "/api/session" and method == "GET":       # an open page asks how long it has; 401: sign in again
+                if not s:
+                    return self.send_json({"why": ENDED.get(self.cookie_val(COOKIE), ("",))[0]}, 401)
+                idle, mx = session_left(s, time.time())
+                return self.send_json({"idle": int(idle), "max": int(mx)})
             if not s:
-                return self.redirect("/login")
+                return self.redirect(login_url(self.path) if method == "GET" else "/login")
             _req.bg = method == "GET" and self.headers.get("X-Background") == "1"
             if method == "POST":
                 f = self.form()
@@ -1240,6 +1313,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.send(200, json.dumps(self.search_index(), ensure_ascii=False),
                                  "application/json; charset=utf-8")
             elif path == "/logout" and method == "POST":
+                if f.get("why") == "tunnel":                      # the page lost the hub; the sign-in page says so
+                    end_session(tok, "tunnel")
+                    return self.redirect("/login")
                 SESSIONS.pop(tok, None)
                 return self.redirect("/login", {"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"})
             elif path == "/keys":
@@ -1358,7 +1434,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 "sure": T("Підтвердіть дію"), "go": T("Продовжити"), "cancel": T("Скасувати"), "ago": T("тому"), "ms": T("мс"),
                 "now": T("зараз"), "min": T("мін."), "avg": T("середнє"), "max": T("макс."), "total": T("разом"),
                 "nodata": T("немає даних"), "reset": T("Весь період"), "fail": T("Не вдалося зв'язатися з панеллю"),
-                "loading": T("Завантаження…")}
+                "loading": T("Завантаження…"), "stay": T("Залишитися"), "soon": T("Сесія завершується"),
+                "idle": T("Вихід через %s с, бо ви давно нічого не робили."), "limit": T("Вихід через %s с: минув найдовший час сесії. Збережіть зміни."),
+                "lost": T("Зв'язок із VPN втрачено"), "lost2": T("Сесію завершено. Сторінка входу відкриється, щойно тунель запрацює.")}
 
     def head(self, title, extra=""):
         return (f'<!doctype html><html lang="{LANG}"><head><meta charset="utf-8">'
@@ -1389,7 +1467,7 @@ class H(http.server.BaseHTTPRequestHandler):
                     f'{brand}<span class="st-dot" aria-hidden="true"></span></a>'
                     f'<button class="btn search" data-variant="outline" type="button" data-cmd>{icon("search")}{T("Пошук")}'
                     f'<kbd class="kbd">⌘K</kbd></button><ul class="nav">{nav}</ul>'
-                    f'<div class="side-foot"><span class="ava">{icon("user")}</span><span class="who">admin'
+                    f'<div class="side-foot"><span class="ava">{icon("user")}</span><span class="who">{e(s.get("user") or "admin")}'
                     f'<small>vpnadmin {VERSION}</small></span>'
                     f'<button class="btn theme" data-variant="ghost" data-size="icon" type="button" aria-label="{T("Темна тема")}">'
                     f'{icon("moon", "ic i-moon")}{icon("sun", "ic i-sun")}</button>'
@@ -1463,7 +1541,7 @@ class H(http.server.BaseHTTPRequestHandler):
         """A new session after a full sign-in -> Set-Cookie headers."""
         signed_in_ok(ip)
         SESSIONS.pop(self.cookie_val(COOKIE), None)          # a new sign-in replaces this browser's session
-        tok = new_session(ip, self.headers.get("User-Agent", ""), auth.get("epoch", 1), how)
+        tok = new_session(ip, self.headers.get("User-Agent", ""), auth.get("epoch", 1), how, auth.get("user", ""))
         if flash:
             self.flash(SESSIONS[tok], *flash)
         hdr = [("Set-Cookie", f"{COOKIE}={tok}; Path=/; Secure; HttpOnly; SameSite=Strict")]
@@ -1564,7 +1642,7 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send_json({"error": T("Невірний логін, пароль або ключ.") if shared else
                                    T("Ключ не підійшов. Спробуйте ще раз або увійдіть паролем і кодом.")}, 401)
         self.login_event(who, ip, T("пароль і ключ «{0}»", name) if shared else T("ключ «{0}»", name), first)
-        return self.send_json({"ok": True, "to": "/"}, 200, self.signed_in(auth, ip, "pwkey" if shared else "passkey"))
+        return self.send_json({"ok": True, "to": safe_next(f.get("next"))}, 200, self.signed_in(auth, ip, "pwkey" if shared else "passkey"))
 
     def login(self, method):
         """The password form: login, password and a code (or a backup code). The only way in from a shared address and
@@ -1607,10 +1685,12 @@ class H(http.server.BaseHTTPRequestHandler):
                 if around:
                     word += T(", без ключа входу")
                 self.login_event(who, ip, word, first, how == "backup" or around)
-                return self.redirect("/", self.signed_in(auth, ip, how, fl))
+                return self.redirect(safe_next(f.get("next")), self.signed_in(auth, ip, how, fl))
             else:
                 self.login_failed(n, sec, ip, who, pw)
                 err = lock_text(sec) if sec else T("Невірний логін, пароль або код.")
+        to = safe_next(f.get("next") if method == "POST" else self.qs_login.get("next", [""])[0])
+        hidden = f'<input type="hidden" name="next" value="{e(to)}">'
         keys = wa_ready(auth)
         quick = keys and not shared and method != "POST" and not self.qs_login.get("pw")
         keybtn = lambda label: (f'<button type="button" class="btn wa-btn"{"" if quick else " data-variant=outline"} data-wa-login-btn>{icon("fingerprint")}{label}</button>'
@@ -1619,15 +1699,18 @@ class H(http.server.BaseHTTPRequestHandler):
             what = T("Адмін-ключ WireGuard «{0}»", e(who)) if kind == "key" else T("Адмін-пристрій «{0}»", e(who))
             main = (f'<p class="note ok">{what}</p><div class="wa-login" data-wa-login hidden>{keybtn(T("Увійти з ключем"))}'
                     f'<p class="small muted">{T("Touch ID, passkey з iCloud Keychain або YubiKey.")}</p></div>'
-                    f'<p class="small muted"><a class="ln-a" href="/login?pw=1">{T("Увійти з логіном, паролем і кодом")}</a></p>')
+                    f'<p class="small muted"><a class="ln-a" href="{e(login_url(to) + ("?" if to == "/" else "&") + "pw=1")}">{T("Увійти з логіном, паролем і кодом")}</a></p>{hidden}')
         else:
             alt = (f'<div class="wa-login" data-wa-login="{"full" if shared else ""}" hidden><div class="or"><span>{T("або")}</span></div>'
                    f'{keybtn(T("Увійти з ключем замість коду") if shared else T("Увійти з ключем"))}</div>') if keys else ""
-            main = (T("<form method=\"post\" action=\"/login\" autocomplete=\"on\"><label class=\"f\" for=\"u\">Логін</label>\n<input type=\"text\" id=\"u\" name=\"user\" autocomplete=\"username\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"64\" required autofocus>\n<label class=\"f\" for=\"p\">Пароль</label><input type=\"password\" id=\"p\" name=\"password\" autocomplete=\"current-password\" required>\n<label class=\"f\" for=\"c\">Код із застосунку або резервний код</label>\n<input type=\"text\" id=\"c\" name=\"code\" autocomplete=\"one-time-code\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"20\" placeholder=\"123456\" required>\n<div class=\"row\"><button class=\"btn\">Увійти</button></div></form>")
+            main = (T("<form method=\"post\" action=\"/login\" autocomplete=\"on\"><label class=\"f\" for=\"u\">Логін</label>\n<input type=\"text\" id=\"u\" name=\"user\" autocomplete=\"username\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"64\" required autofocus>\n<label class=\"f\" for=\"p\">Пароль</label><input type=\"password\" id=\"p\" name=\"password\" autocomplete=\"current-password\" required>\n<label class=\"f\" for=\"c\">Код із застосунку або резервний код</label>\n<input type=\"text\" id=\"c\" name=\"code\" autocomplete=\"one-time-code\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"20\" placeholder=\"123456\" required>\n<div class=\"row\"><button class=\"btn\">Увійти</button></div></form>").replace("</form>", hidden + "</form>")
                     + alt + T("<p class=\"small muted\">Телефону з кодами немає під рукою? Введіть резервний код (xxxx-xxxx) або скиньте TOTP через SSH: <code>vpnadmin reset-totp</code>. Загубили ключ: <code>vpnadmin reset-keys</code>.</p>"))
         host = urllib.parse.urlsplit(ORIGIN).netloc
+        why = {"time": T("Час сесії минув. Увійдіть знову."),
+               "tunnel": T("Тунель VPN обірвався або перепідключився, тому сесію завершено. Увійдіть знову.")}.get(
+                   ENDED.get(self.cookie_val(COOKIE), ("",))[0]) if method != "POST" else ""
         body = (f'<div class="login"><span class="logo">{e(BRAND)}</span><div class="panel"><h2>{T("Вхід у панель")}</h2>'
-                + (f'<div class="note bad">{e(err)}</div>' if err else "") + main
+                + (f'<div class="note bad">{e(err)}</div>' if err else f'<div class="note warn">{why}</div>' if why else "") + main
                 + f'<p class="small muted addr">{icon("shield-lock")}<span>{T("Перевірте адресу в браузері: лише {0}. На іншій адресі нічого не вводьте.", f"<b>{e(host)}</b>")}</span></p></div></div>')
         page = (self.head(T("Вхід")) + f'<body class="bare">{body}'
                 f'<script src="/static/app.js?v={ASSET_V["/static/app.js"]}"></script></body></html>')
@@ -4434,7 +4517,7 @@ class H(http.server.BaseHTTPRequestHandler):
                             auth["user"] = name
                             auth["epoch"] = auth.get("epoch", 1) + 1
                             save_auth(auth)
-                            s["epoch"] = auth["epoch"]
+                            s["epoch"], s["user"] = auth["epoch"], name
                             with _lock:
                                 for t in [t for t in SESSIONS if t != tok]:
                                     SESSIONS.pop(t, None)
@@ -4547,6 +4630,7 @@ def serve():
     if not os.path.exists(AUTH_FILE):
         sys.stderr.write(T("Обліковий запис не створено: vpnadmin setup\n"))
     srv = Server((BIND, PORT), H)
+    threading.Thread(target=watcher, daemon=True).start()
     sys.stderr.write(T("vpnadmin {0} на {1}:{2}\n", VERSION, BIND, PORT))
     srv.serve_forever()
 
