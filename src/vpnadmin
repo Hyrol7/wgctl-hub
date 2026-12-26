@@ -700,7 +700,31 @@ def wgj(*args, bg=None):
     data = json.loads(out)
     with _cache_lock:
         _cache[key] = (time.monotonic(), out)
+    if key == ("status",):
+        _nav.update(st=data, ts=time.monotonic())
+    elif key == ("sso", "user", "list"):
+        _nav["users"] = len(data)
     return data
+
+
+# the menu shows counters and failures on every page: the last status anybody read; an old one is re-read in the background
+_nav = {"st": None, "ts": 0.0, "users": None, "busy": False}
+NAV_SEC = 15
+
+
+def nav_status():
+    if time.monotonic() - _nav["ts"] > NAV_SEC and not _nav["busy"]:
+        _nav["busy"] = True
+
+        def read():
+            try:
+                wgj("status", bg=False)
+            except (RuntimeError, ValueError):
+                pass
+            finally:
+                _nav["busy"] = False
+        _pool.submit(read)
+    return _nav["st"]
 
 
 _pool = ThreadPoolExecutor(max_workers=6)
@@ -923,7 +947,7 @@ def badge(text, kind):
     return f'<span class="badge {kind}">{e(text)}</span>'
 
 
-# old button names -> Basecoat: "pri"/"fill" is the main button, "danger" destructive, the rest outline
+# button kinds: "pri"/"fill" is the main button, "danger" destructive, the rest outline
 BTN = {"btn pri": "btn", "b fill": "btn", "btn danger": 'btn" data-variant="destructive',
        "btn": 'btn" data-variant="outline', "b": 'btn" data-variant="outline'}
 
@@ -942,6 +966,18 @@ def icon(name, cls="ic"):
     return f'<svg class="{cls}" aria-hidden="true"><use href="/static/icons.svg?v={ASSET_V["/static/icons.svg"]}#{name}"/></svg>'
 
 
+# the hub and three places around it: menu, browser tab, sign-in page
+LOGO = ('<span class="logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9.5V5.5M9.8 13.3l-3.5 2M14.2 13.3l3.5 2"/><circle class="f" cx="12" cy="12" r="2.6"/>'
+        '<circle cx="12" cy="3.5" r="2"/><circle cx="4.6" cy="16.3" r="2"/><circle cx="19.4" cy="16.3" r="2"/></svg></span>')
+TOAST_ICON = {"ok": "circle-check", "bad": "circle-x", "warn": "alert-triangle"}
+
+
+def toast_text(text):
+    """The first sentence of a message is its title, the rest goes under it."""
+    m = re.match(r"(.{6,90}?[.!?:])\s+(\S.*)$", text, re.S)
+    return f"<b>{e(m.group(1))}</b> {e(m.group(2))}" if m else f"<b>{e(text)}</b>"
+
+
 def dot(kind):
     return f'<span class="dot {kind}" aria-hidden="true"></span>'
 
@@ -951,7 +987,6 @@ def dot(kind):
 import gzip as _gzip
 STATIC = {}
 for _path, _file, _type in (("/static/app.css", "static/app.css", "text/css; charset=utf-8"),
-                            ("/static/basecoat.css", "static/vendor/basecoat.css", "text/css; charset=utf-8"),
                             ("/static/app.js", "static/app.js", "application/javascript; charset=utf-8"),
                             ("/static/theme.js", "static/theme.js", "application/javascript; charset=utf-8"),
                             ("/static/icons.svg", "static/icons.svg", "image/svg+xml"),
@@ -1041,7 +1076,7 @@ def new_session(ip, ua, epoch, how="", user=""):
             SESSIONS.pop(min(SESSIONS, key=lambda k: SESSIONS[k]["seen"]), None)
         # fresh=0: critical actions need a code even right after login
         SESSIONS[tok] = {"tok": tok, "csrf": secrets.token_urlsafe(24), "created": t, "seen": t, "ip": ip,
-                         "ua": ua[:120], "fresh": 0, "code_fails": 0, "made": {}, "flash": [], "epoch": epoch, "how": how, "user": user}
+                         "ua": ua[:120], "fresh": 0, "code_fails": 0, "made": {}, "flash": [], "notes": [], "epoch": epoch, "how": how, "user": user}
     return tok
 
 
@@ -1245,8 +1280,12 @@ class H(http.server.BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(raw, keep_blank_values=True)
         return {k: v if len(v) > 1 else v[0] for k, v in q.items()}
 
+    NOTES = 50
+
     def flash(self, s, kind, text):
         s["flash"].append((kind, text))
+        if "keep" not in kind.split():                       # one-time secrets are shown once and never again
+            s["notes"] = [(int(time.time()), kind, text)] + s["notes"][:self.NOTES - 1]
 
     # -- routing
     def do_GET(self):
@@ -1309,6 +1348,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 body = self.page_overview(s, qs.get("cat", [""])[0], qs.get("client", [""])[0], qs.get("n", [""])[0])
             elif path in ("/wa/options", "/wa/register", "/wa/confirm") and method == "POST":
                 return self.wa_api(s, path, f)
+            elif path == "/api/notes" and method == "GET":
+                return self.send_json([{"t": fmt_ts(ts), "k": k, "x": x} for ts, k, x in s["notes"]])
             elif path == "/api/search" and method == "GET":
                 return self.send(200, json.dumps(self.search_index(), ensure_ascii=False),
                                  "application/json; charset=utf-8")
@@ -1424,17 +1465,23 @@ class H(http.server.BaseHTTPRequestHandler):
             return "s-warn", title, why
         return "s-ok", T("Мережа працює"), []
 
-    NAV = (("home", "/", "layout-dashboard", T("Огляд")), ("locations", "/locations", "router", T("Локації")),
-           ("keys", "/keys", "key", T("Ключі WG")), ("sites", "/sites", "world", T("Сайти")),
-           ("services", "/services", "plug-connected", T("Сервіси")), ("users", "/users", "users", T("Користувачі SSO")),
-           None, ("access", "/access", "lock-access", T("Доступи")), ("settings", "/settings", "settings", T("Налаштування")))
+    # a string starts a group
+    NAV = (T("Мережа"), ("home", "/", "layout-dashboard", T("Огляд")), ("locations", "/locations", "router", T("Локації")),
+           ("keys", "/keys", "key", T("Ключі WG")),
+           T("Доступ"), ("sites", "/sites", "world", T("Сайти")), ("services", "/services", "plug-connected", T("Сервіси")),
+           ("users", "/users", "users", T("Користувачі SSO")), ("access", "/access", "lock-access", T("Доступи")),
+           T("Система"), ("settings", "/settings", "settings", T("Налаштування")))
+    # the bar at the bottom of a phone; the rest is in the menu
+    TABS = (("home", "/", "layout-dashboard", T("Огляд")), ("sites", "/sites", "world", T("Сайти")), ("keys", "/keys", "key", T("Ключі")),
+            ("access", "/access", "lock-access", T("Доступи")))
 
     # words app.js needs
     JS_WORDS = {"close": T("Закрити"), "save": T("Зберегти"), "edit": T("Змінити"), "open": T("Відкрити"), "codes": T("Нові резервні коди"),
                 "sure": T("Підтвердіть дію"), "go": T("Продовжити"), "cancel": T("Скасувати"), "ago": T("тому"), "ms": T("мс"),
                 "now": T("зараз"), "min": T("мін."), "avg": T("середнє"), "max": T("макс."), "total": T("разом"),
                 "nodata": T("немає даних"), "reset": T("Весь період"), "fail": T("Не вдалося зв'язатися з панеллю"),
-                "loading": T("Завантаження…"), "stay": T("Залишитися"), "soon": T("Сесія завершується"),
+                "notes": T("Останні сповіщення"), "nonotes": T("Сповіщень ще не було."), "working": T("Виконується…"),
+                "unsaved": T("Зміни доступів не збережено. Вийти зі сторінки?"), "leave": T("Вийти без збереження"), "stay": T("Залишитися"), "soon": T("Сесія завершується"),
                 "idle": T("Вихід через %s с, бо ви давно нічого не робили."), "limit": T("Вихід через %s с: минув найдовший час сесії. Збережіть зміни."),
                 "lost": T("Зв'язок із VPN втрачено"), "lost2": T("Сесію завершено. Сторінка входу відкриється, щойно тунель запрацює.")}
 
@@ -1444,51 +1491,87 @@ class H(http.server.BaseHTTPRequestHandler):
                 '<link rel="preload" href="/static/f/onest-cyr.woff2" as="font" type="font/woff2" crossorigin>'
                 f'<title>{e(title)} · {e(BRAND)}</title><link rel="icon" href="/favicon.svg?v={ASSET_V["/favicon.svg"]}">'
                 f'<script src="/static/theme.js?v={ASSET_V["/static/theme.js"]}"></script>'
-                f'<link rel="stylesheet" href="/static/basecoat.css?v={ASSET_V["/static/basecoat.css"]}">'
                 f'<link rel="stylesheet" href="/static/app.css?v={ASSET_V["/static/app.css"]}">{extra}</head>')
 
-    def layout(self, s, title, hero, content, active="", state="s-idle", fab="", head=""):
-        nav = "".join('<li class="sep" role="separator"></li>' if it is None else
-                      f'<li><a href="{it[1]}"{" class=on aria-current=page" if active == it[0] else ""}>{icon(it[2])}{it[3]}</a></li>'
-                      for it in self.NAV)
+    def layout(self, s, title, hero, content, active="", state="s-idle", head=""):
         toasts = ""
         quiet = getattr(_req, "bg", False)                # a background read leaves messages for the page that waits for them
         if s and s["flash"] and not quiet:
-            ico = {"ok": "circle-check", "bad": "circle-x", "warn": "alert-triangle"}
             toasts = ('<div class="toasts" role="status" aria-live="polite">' + "".join(
-                f'<div class="tst {k}">{icon(ico.get(k.split()[0], "info-circle"))}<span>{e(t)}</span>'
+                f'<div class="tst {k}">{icon(TOAST_ICON.get(k.split()[0], "info-circle"))}<span>{toast_text(t)}</span>'
                 f'<button type="button" class="tst-x" aria-label="{T("Закрити")}">{icon("x")}</button></div>'
                 for k, t in s["flash"]) + "</div>")
             s["flash"] = []
-        brand = f'<span class="logo">{icon("topology-star-3")}</span><span>{e(BRAND)}</span>'
-        side = ""
-        if s:
-            side = (f'<aside class="side" id="side" aria-label="{T("Меню")}"><a class="brand" href="/" title="{e(STATE_WORD.get(state, ""))}">'
-                    f'{brand}<span class="st-dot" aria-hidden="true"></span></a>'
-                    f'<button class="btn search" data-variant="outline" type="button" data-cmd>{icon("search")}{T("Пошук")}'
-                    f'<kbd class="kbd">⌘K</kbd></button><ul class="nav">{nav}</ul>'
-                    f'<div class="side-foot"><span class="ava">{icon("user")}</span><span class="who">{e(s.get("user") or "admin")}'
-                    f'<small>vpnadmin {VERSION}</small></span>'
-                    f'<button class="btn theme" data-variant="ghost" data-size="icon" type="button" aria-label="{T("Темна тема")}">'
-                    f'{icon("moon", "ic i-moon")}{icon("sun", "ic i-sun")}</button>'
-                    f'<form method="post" action="/logout">{self.csrf(s)}<button class="btn" data-variant="ghost" data-size="icon" '
-                    f'aria-label="{T("Вийти")}" title="{T("Вийти")}">{icon("logout")}</button></form></div>'
-                    f'<a class="side-close" href="#" aria-label="{T("Закрити меню")}">{icon("x")}</a></aside>'
-                    f'<div class="mobilebar"><a class="btn" data-variant="ghost" data-size="icon" href="#side" aria-label="{T("Меню")}" '
-                    f'data-burger>{icon("menu-2")}</a><a class="brand" href="/">{brand}</a>'
-                    f'<button class="btn" data-variant="ghost" data-size="icon" type="button" data-cmd aria-label="{T("Пошук")}">'
-                    f'{icon("search")}</button></div>')
+        side = self.side(s, active) if s else ""
         cmd = (f'<dialog class="cmd" aria-label="{T("Швидкий пошук")}"><input type="search" class="cmd-q" '
                f'placeholder="{T("Сторінка, ключ, сайт, користувач…")}" aria-label="{T("Пошук")}" autocomplete="off">'
                f'<ul class="cmd-l" role="listbox"></ul><p class="cmd-e" hidden>{T("Нічого не знайдено")}</p></dialog>') if s else ""
         at = s.pop("at", "") if s and not quiet else ""
         live = (f' data-live data-l="{e(json.dumps(self.JS_WORDS, ensure_ascii=False))}"'
                 + (f' data-at="{e(at)}"' if at else "")) if s else ""
-        return (self.head(title, head) + f'<body class="{state}{" has-fab" if fab else ""}{"" if s else " bare"}"'
+        return (self.head(title, head) + f'<body class="{state}{"" if s else " bare"}"'
                 f'{live}><div class="app">{side}<main class="main">{toasts}{hero}'
-                f'<div class="content">{content}</div>{fab}'
+                f'<div class="content">{content}</div>'
                 f'<footer>vpnadmin {VERSION} · <a href="https://db-ip.com" rel="noopener">IP Geolocation by DB-IP</a></footer>'
                 f'</main></div>{cmd}<script src="/static/app.js?v={ASSET_V["/static/app.js"]}"></script></body></html>')
+
+    def nav_counts(self, st):
+        """Menu counters: {page: (number or words, class)}; a failure is shown instead of the number."""
+        out = {}
+        if _nav["users"] is not None:
+            out["users"] = (str(_nav["users"]), "")
+        if not st:
+            return out
+        topo = st["topology"]
+        items = [(x, True) for v in topo["locations"].values() for x in v] + [(x, True) for x in topo["vps"] + topo["other"]] + \
+            [(x, d["online"]) for d in topo["devices"] for x in d["sites"]]
+
+        def put(page, total, failed, cls="bad", word=T("{0} збій", "{0}")):
+            out[page] = (word.replace("{0}", str(failed)), cls) if failed else (str(total), "")
+        put("locations", len(st["locations"]), sum(x["state"] == "down" for x in st["locations"]))
+        for page, svc in (("sites", False), ("services", True)):
+            own = [(x, on) for x, on in items if bool(x.get("svc")) == svc]
+            put(page, len(own), sum(x["ok"] is False and on for x, on in own))
+        put("keys", len(topo["devices"]), len(st["suspects"]) + len(st["expiring"]), "warn", T("{0} увага", "{0}"))
+        return out
+
+    def side(self, s, active):
+        """The menu: state of the network, groups with counters, a bar at the bottom of a phone."""
+        st = nav_status()
+        counts = self.nav_counts(st)
+        nav = ""
+        for it in self.NAV:
+            if isinstance(it, str):
+                nav += f'<li class="nav-g">{it}</li>'
+                continue
+            n, cls = counts.get(it[0], ("", ""))
+            nav += (f'<li><a href="{it[1]}"{" class=on aria-current=page" if active == it[0] else ""}>{icon(it[2])}<span class="t">{it[3]}</span>'
+                    + (f'<span class="n {cls}">{e(n)}</span>' if n else "") + "</a></li>")
+        state, word, sub = "s-idle", T("Стан мережі"), T("перевіряється")
+        if st:
+            state, devs, locs = self.sys_state(st)[0], st["topology"]["devices"], st["locations"]
+            word = {"s-ok": T("Мережа працює"), "s-bad": T("Є збій"), "s-warn": T("Потрібна увага")}[state]
+            sub = (T("{0} з {1} локацій", sum(x["state"] != "down" for x in locs), len(locs)) + ", " if locs else "") + \
+                T("{0} з {1} ключів", sum(d["online"] for d in devs), len(devs))
+        tabs = "".join(f'<a href="{u}"{" class=on aria-current=page" if active == k else ""}>{icon(i)}{w}</a>' for k, u, i, w in self.TABS)
+        more = "" if active in [x[0] for x in self.TABS] else " class=on"
+        small = 'class="btn{}" data-variant="ghost" data-size="icon"'
+        bell = f'<button {small.format("")} type="button" data-bell aria-label="{T("Останні сповіщення")}" title="{T("Останні сповіщення")}">{icon("bell")}</button>'
+        brand = f'{LOGO}<span>{e(BRAND)}</span>'
+        return (f'<aside class="side" id="side" aria-label="{T("Меню")}"><a class="brand" href="/">{brand}</a>'
+                f'<a class="net {state}" href="/"><b><span class="st-dot" aria-hidden="true"></span><span>{word}</span></b><span>{sub}</span></a>'
+                f'<button class="btn search" data-variant="outline" type="button" data-cmd aria-label="{T("Пошук")}">{icon("search")}<span>{T("Пошук")}</span>'
+                f'<kbd class="kbd">⌘K</kbd></button><ul class="nav">{nav}</ul>'
+                f'<div class="side-foot"><span class="who">{e(s.get("user") or "admin")}<small>{VERSION}</small></span>{bell}'
+                f'<button {small.format(" theme")} type="button" aria-label="{T("Темна тема")}" title="{T("Змінити тему")}">'
+                f'{icon("moon", "ic i-moon")}{icon("sun", "ic i-sun")}</button>'
+                f'<button {small.format(" fold")} type="button" aria-label="{T("Згорнути меню")}" title="{T("Згорнути меню")}">{icon("fold")}</button>'
+                f'<form method="post" action="/logout">{self.csrf(s)}<button {small.format("")} '
+                f'aria-label="{T("Вийти")}" title="{T("Вийти")}">{icon("logout")}</button></form></div>'
+                f'<a class="side-close" href="#" aria-label="{T("Закрити меню")}">{icon("x")}</a></aside>'
+                f'<div class="mobilebar"><a class="brand" href="/">{brand}</a>'
+                f'<button {small.format("")} type="button" data-cmd aria-label="{T("Пошук")}">{icon("search")}</button>{bell}</div>'
+                f'<nav class="tabbar" aria-label="{T("Головні сторінки")}">{tabs}<a href="#side" data-burger{more}>{icon("menu-2")}{T("Ще")}</a></nav>')
 
     @staticmethod
     def hero(title, lead="", acts="", facts=None, small=False, chip="", crumb=""):
@@ -1496,7 +1579,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if facts:
             facts = [(T("немає даних") if v == "-" else v, k) for v, k in facts]
             f = '<div class="facts">' + "".join(f'<div class="fact"><b{" class=long" if len(str(v)) > 12 else ""}>{e(str(v))}</b><span>{e(k)}</span></div>' for v, k in facts) + "</div>"
-        top = f'<div class="crumb">{crumb}</div>' if crumb else ""
+        top = f'<div class="crumb">{crumb}</div>' if crumb and crumb != title else ""
         mark = f' <span class="chip">{e(chip)}</span>' if chip else ""
         return (f'<header class="hero{" small" if small else ""}"><div class="hero-t">{top}<div class="hero-h"><h1>{e(title)}</h1>{mark}</div>'
                 + (f"<p>{lead}</p>" if lead else "") + "</div>" + (f'<div class="act">{acts}</div>' if acts else "") + "</header>" + f)
@@ -1709,7 +1792,7 @@ class H(http.server.BaseHTTPRequestHandler):
         why = {"time": T("Час сесії минув. Увійдіть знову."),
                "tunnel": T("Тунель VPN обірвався або перепідключився, тому сесію завершено. Увійдіть знову.")}.get(
                    ENDED.get(self.cookie_val(COOKIE), ("",))[0]) if method != "POST" else ""
-        body = (f'<div class="login"><span class="logo">{e(BRAND)}</span><div class="panel"><h2>{T("Вхід у панель")}</h2>'
+        body = (f'<div class="login"><div class="brand">{LOGO}<span>{e(BRAND)}</span></div><div class="panel"><h2>{T("Вхід у панель")}</h2>'
                 + (f'<div class="note bad">{e(err)}</div>' if err else f'<div class="note warn">{why}</div>' if why else "") + main
                 + f'<p class="small muted addr">{icon("shield-lock")}<span>{T("Перевірте адресу в браузері: лише {0}. На іншій адресі нічого не вводьте.", f"<b>{e(host)}</b>")}</span></p></div></div>')
         page = (self.head(T("Вхід")) + f'<body class="bare">{body}'
@@ -2505,8 +2588,7 @@ class H(http.server.BaseHTTPRequestHandler):
         hero = self.hero(T("Ключі WireGuard"), T("{0} видано. Кільце показує, скільки днів лишилось до автовідкликання.", len(live)),
                          f'<a class="btn" data-tone="add" href="/keys/new">{icon("plus")}{T("Видати ключ")}</a>', small=True, crumb=T("Ключі WG"))
         body = f'<div class="filters">{fl}</div><div class="keys">{cards or T("<p class=muted>Нічого не знайдено.</p>")}</div>'
-        return self.layout(s, T("Ключі WG"), hero, body, "keys", self.sys_state()[0],
-                           fab=f'<a class="fab" href="/keys/new">{T("Видати ключ")}</a>')
+        return self.layout(s, T("Ключі WG"), hero, body, "keys", self.sys_state()[0])
 
     # -- TCP services as a page of their own
     def page_services(self, s):
@@ -2986,7 +3068,7 @@ class H(http.server.BaseHTTPRequestHandler):
 
     # -- quick search (⌘K): pages and objects, fetched by app.js under the session
     def search_index(self):
-        out = [{"t": it[3], "u": it[1], "k": T("сторінка")} for it in self.NAV if it]
+        out = [{"t": it[3], "u": it[1], "k": T("сторінка")} for it in self.NAV if not isinstance(it, str)]
         out += [{"t": t, "u": u, "k": T("налаштування")} for u, t in self.SETTINGS_TABS]
         out.append({"t": T("Видати ключ"), "u": "/keys/new", "k": T("дія")})
         for args, conv in ((("list",), lambda x: [{"t": c["name"], "u": f"/c/{c['name']}", "k": T("ключ"), "d": c.get("note") or ""}

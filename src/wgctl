@@ -2806,10 +2806,9 @@ border-radius:var(--r);padding:16px;text-decoration:none;box-shadow:0 1px 2px rg
 @media (max-width:560px){.who{display:none}h1{font-size:24px}main{padding-top:24px}.grid{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.card{transition:none}}
 """
-PORTAL_LOGO = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
-               'stroke-linejoin="round" aria-hidden="true"><path d="M10 19a2 2 0 1 0-4 0a2 2 0 0 0 4 0M18 5a2 2 0 1 0-4 0a2 2 0 0 0 4 0'
-               'M10 5a2 2 0 1 0-4 0a2 2 0 0 0 4 0M6 12a2 2 0 1 0-4 0a2 2 0 0 0 4 0M18 19a2 2 0 1 0-4 0a2 2 0 0 0 4 0'
-               'M14 12a2 2 0 1 0-4 0a2 2 0 0 0 4 0M22 12a2 2 0 1 0-4 0a2 2 0 0 0 4 0M6 12h4M14 12h4M15 7l-2 3M9 7l2 3M11 14l-2 3M13 14l2 3"/></svg>')
+PORTAL_LOGO = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">'
+               '<path d="M12 9.5V5.5M9.8 13.3l-3.5 2M14.2 13.3l3.5 2"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/>'
+               '<circle cx="12" cy="3.5" r="2"/><circle cx="4.6" cy="16.3" r="2"/><circle cx="19.4" cy="16.3" r="2"/></svg>')
 
 
 # Festive home page, 24 December to 7 January: snow, a garland, snow on the cards, an embroidered star for a logo, a

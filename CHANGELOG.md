@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A new look of the panel.** One menu in groups (Network, Access, System) with counters and failures, which folds to icons; a bar at the bottom of a phone. One kind of button, its colour says what it does: green adds, blue extends, shows or downloads, orange changes, red disables or deletes, black is the main action.
+- **Notifications are cards** at the top right that leave by themselves; errors stay until you close them. The bell shows the last 50 of this session.
+- **Pages open without a reload**, with a skeleton when the hub is slow. A button shows that it works, then a check mark or a shake; new and deleted rows appear and leave softly. All of it respects "reduce motion".
+- **A new logo** in the menu, the browser tab, on the sign-in page and on the SSO home page. The theme follows the device unless you choose another.
+- **Lighter**: the styles are 12 KB instead of 45 KB, Basecoat is gone.
 - **Sessions end by themselves**, also in a background tab: when the time set in Settings → Panel is over, and when the WireGuard tunnel was lost or connected again (moving to another network counts too). The tab goes to the sign-in page, which says why; without a connection it removes the data from the screen. A minute before the end for inactivity there is a "Stay signed in" button.
 - **Back to the same page** after signing in again.
 - The side menu shows the panel's real login instead of always "admin".

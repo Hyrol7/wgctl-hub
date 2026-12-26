@@ -456,7 +456,7 @@ def test_search_index_needs_session(panel):
 
 def test_static_assets(panel):
     c = Client(panel)
-    for path, ctype in (("/static/basecoat.css", "text/css"), ("/static/icons.svg", "image/svg+xml"),
+    for path, ctype in (("/static/app.css", "text/css"), ("/static/icons.svg", "image/svg+xml"),
                         ("/static/theme.js", "application/javascript")):
         st, _, t, r = c.req("GET", path)
         assert st == 200 and r.getheader("Content-Type").startswith(ctype), path
