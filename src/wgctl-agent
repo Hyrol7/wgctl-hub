@@ -117,6 +117,7 @@ ALLOW = {
     ("site", "set"): Spec(NAME, {"--backend": V, "--insecure": V, "--upstream-host": V, "--public": V, "--log": V,
                                  "--log-skip": M, "--paths": M, "--sso": V, "--home": V, "--note": V}),
     ("site", "rm"): Spec(NAME),
+    ("site", "restore"): Spec(NAME),
     ("site", "grant"): Spec((2, 2), {"--role": V, "--groups": V}),
     ("site", "revoke"): Spec((2, 2)),
     ("access", "apply"): Spec(stdin="always"),
@@ -124,6 +125,7 @@ ALLOW = {
     ("tcp", "add"): Spec((2, 2), {"--note": V}),
     ("tcp", "set"): Spec(NAME, {"--target": V, "--note": V}),
     ("tcp", "rm"): Spec(NAME),
+    ("tcp", "restore"): Spec(NAME),
     ("tcp", "allow"): Spec((2, 33)),
     ("tcp", "deny"): Spec((2, 33)),
     # SSO users and OIDC applications

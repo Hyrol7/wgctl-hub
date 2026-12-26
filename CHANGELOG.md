@@ -8,6 +8,10 @@
 - **Live data.** Traffic speed of the network, of locations and keys every second. One light stream (about 0.3% of a CPU core, only while the panel is on screen) sends what changed, and a page is read again only when something on the hub changed, not every 5 seconds. Without the stream pages are read every 15 seconds.
 - The check for a broken tunnel costs far less: it no longer starts `wgctl` every 10 seconds.
 - **A new logo** in the menu, the browser tab, on the sign-in page and on the SSO home page. The theme follows the device unless you choose another.
+- **Undo a deletion.** A deleted site or TCP service has an "Undo" button for 7 seconds instead of a question before it, and `wgctl site restore NAME` / `wgctl tcp restore NAME` work for 10 minutes. It comes back with everybody who had access. Keys and users still ask first.
+- **Access page**: "not saved yet" while there are changes, and after saving the page reads the hub again and compares every changed cell; it says "Saved and verified" only when all of them match, otherwise it names what differs.
+- **Lists**: tables sort by a click on a heading, long lists of sites and keys have a search; both survive the background refresh.
+- **Network map and charts**: pointing at a place dims the rest, traffic runs along the links that carry some right now, charts are drawn softly when you change the period or a line, the overview shows the last minute of traffic.
 - **Lighter**: the styles are 12 KB instead of 45 KB, Basecoat is gone.
 - **Sessions end by themselves**, also in a background tab: when the time set in Settings → Panel is over, and when the WireGuard tunnel was lost or connected again (moving to another network counts too). The tab goes to the sign-in page, which says why; without a connection it removes the data from the screen. A minute before the end for inactivity there is a "Stay signed in" button.
 - **Back to the same page** after signing in again.

@@ -33,7 +33,7 @@ ssh -p 2201 user@nas-ssh.example.org        # the name resolves to 10.77.0.1 lik
 
 For RDP connect to `laptop-rdp.example.org:2389`.
 
-Other commands: `wgctl tcp set NAME --target 192.168.1.21:22`, `wgctl tcp deny NAME KEY…`, `wgctl tcp rm NAME`. A disabled or revoked key loses access immediately.
+Other commands: `wgctl tcp set NAME --target 192.168.1.21:22`, `wgctl tcp deny NAME KEY…`, `wgctl tcp rm NAME`, `wgctl tcp restore NAME` (bring back a deleted one within 10 min). A disabled or revoked key loses access immediately.
 
 ## SSH to servers for admins
 

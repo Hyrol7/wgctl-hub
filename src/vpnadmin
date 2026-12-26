@@ -1373,8 +1373,13 @@ class H(http.server.BaseHTTPRequestHandler):
 
     NOTES = 50
 
-    def flash(self, s, kind, text):
-        s["flash"].append((kind, text))
+    def flash(self, s, kind, text, undo=None):
+        """undo: ("site" | "tcp", name) of what was just deleted: the message gets an "Undo" button."""
+        s["flash"].append((kind, text, *(undo or ())))
+        self.note(s, kind, text)
+
+    def note(self, s, kind, text):
+        """The log under the bell."""
         if "keep" not in kind.split():                       # one-time secrets are shown once and never again
             s["notes"] = [(int(time.time()), kind, text)] + s["notes"][:self.NOTES - 1]
 
@@ -1490,6 +1495,12 @@ class H(http.server.BaseHTTPRequestHandler):
                 body = self.page_user(s, mu.group(1), method, f)
             elif path == "/access" and method == "GET":
                 body = self.page_access(s, qs)
+            elif path == "/undo" and method == "POST":
+                kind, name = f.get("kind"), str(f.get("name", ""))
+                if kind not in ("site", "tcp") or not NAME_RE.match(name):
+                    return self.redirect("/")
+                ok = self.act(s, [kind, "restore", name], "")
+                return self.redirect(f"/{kind[0]}/{name}" if ok else "/sites" if kind == "site" else "/services")
             elif path == "/access/apply" and method == "POST":
                 return self.access_apply(s, f)
             elif path == "/apps":
@@ -1573,7 +1584,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 "sure": T("Підтвердіть дію"), "go": T("Продовжити"), "cancel": T("Скасувати"), "ago": T("тому"), "ms": T("мс"),
                 "now": T("зараз"), "min": T("мін."), "avg": T("середнє"), "max": T("макс."), "total": T("разом"),
                 "nodata": T("немає даних"), "reset": T("Весь період"), "fail": T("Не вдалося зв'язатися з панеллю"),
-                "s": T("{0} с тому", "{0}"), "m": T("{0} хв тому", "{0}"), "h": T("{0} год тому", "{0}"), "ps": T("/с"), "notes": T("Останні сповіщення"), "nonotes": T("Сповіщень ще не було."), "working": T("Виконується…"),
+                "s": T("{0} с тому", "{0}"), "m": T("{0} хв тому", "{0}"), "h": T("{0} год тому", "{0}"), "ps": T("/с"), "nohit": T("Нічого не знайдено."), "checked": T("Збережено й перевірено. Змін: {0}", "{0}"), "differs": T("Збереглося не все. Перевірте: {0}", "{0}"),
+                "unchecked": T("Збережено, але перевірити не вдалося: немає зв'язку з панеллю"), "notes": T("Останні сповіщення"), "nonotes": T("Сповіщень ще не було."), "working": T("Виконується…"),
                 "unsaved": T("Зміни доступів не збережено. Вийти зі сторінки?"), "leave": T("Вийти без збереження"), "stay": T("Залишитися"), "soon": T("Сесія завершується"),
                 "idle": T("Вихід через %s с, бо ви давно нічого не робили."), "limit": T("Вихід через %s с: минув найдовший час сесії. Збережіть зміни."),
                 "lost": T("Зв'язок із VPN втрачено"), "lost2": T("Сесію завершено. Сторінка входу відкриється, щойно тунель запрацює.")}
@@ -1591,9 +1603,9 @@ class H(http.server.BaseHTTPRequestHandler):
         quiet = getattr(_req, "bg", False)                # a background read leaves messages for the page that waits for them
         if s and s["flash"] and not quiet:
             toasts = ('<div class="toasts" role="status" aria-live="polite">' + "".join(
-                f'<div class="tst {k}">{icon(TOAST_ICON.get(k.split()[0], "info-circle"))}<span>{toast_text(t)}</span>'
+                f'<div class="tst {k}">{icon(TOAST_ICON.get(k.split()[0], "info-circle"))}<span>{toast_text(t)}</span>{self.undo_form(s, u)}'
                 f'<button type="button" class="tst-x" aria-label="{T("Закрити")}">{icon("x")}</button></div>'
-                for k, t in s["flash"]) + "</div>")
+                for k, t, *u in s["flash"]) + "</div>")
             s["flash"] = []
         side = self.side(s, active) if s else ""
         cmd = (f'<dialog class="cmd" aria-label="{T("Швидкий пошук")}"><input type="search" class="cmd-q" '
@@ -1654,6 +1666,10 @@ class H(http.server.BaseHTTPRequestHandler):
         finally:
             with _live_cond:
                 _live["pages"] -= 1
+
+    def undo_form(self, s, what):
+        return (f'<form method="post" action="/undo">{self.csrf(s)}<input type="hidden" name="kind" value="{e(what[0])}">'
+                f'<input type="hidden" name="name" value="{e(what[1])}"><button class="tst-u">{T("Повернути")}</button></form>') if what else ""
 
     def nav_counts(self, st):
         """Menu counters: {page: (number or words, class)}; a failure is shown instead of the number."""
@@ -2098,14 +2114,20 @@ class H(http.server.BaseHTTPRequestHandler):
         role = ROLE_NAME.get(c.get("role"), "")
         meta = role + (f" · {c['note']}" if c.get("note") else "")
         why = f'<p class="why">{e(c["suspect"])}</p>' if c.get("suspect") and c["status"] != "revoked" else ""
+        live = f'<span class="lv" data-lv="c/{c["name"]}"></span>' if c["online"] else ""
         return (f'<a class="k key {cls}" href="/c/{c["name"]}"><div class="top">{ring}'
                 f'<div class="lf"><span>{e(c["ip"])}</span><span>{e(days)}</span></div></div>'
-                f'<div class="nm">{e(c["name"])}</div><div class="mt">{e(meta)}</div>{why}<div class="st">{e(text)}</div></a>')
+                f'<div class="nm">{e(c["name"])}</div><div class="mt">{e(meta)}</div>{why}<div class="st">{e(text)}{live}</div></a>')
 
     @staticmethod
     def where(site):
         k, w = site.get("on_kind"), site.get("on")
         return {"location": site.get("on_title") or w, "client": T("пристрій {0}", w), "vps": "VPS"}.get(k, T("поза мережею"))
+
+    @staticmethod
+    def find(label, n):
+        """Search in the list below it (app.js), for lists that do not fit at a glance."""
+        return f'<input type="search" class="find only-js" data-find placeholder="{label}" aria-label="{label}" autocomplete="off">' if n > 6 else ""
 
     def site_card(self, st):
         h = st.get("health") or {}
@@ -2160,11 +2182,11 @@ class H(http.server.BaseHTTPRequestHandler):
         v = [v] if isinstance(v, str) else v
         return ",".join(x for x in v if NAME_RE.match(x)) or "none"
 
-    def act(self, s, args, ok_text):
+    def act(self, s, args, ok_text, undo=None):
         rc, out, err = wg(*args)
         if rc == 0:
             last = out.strip().splitlines()[-1] if out.strip() else ""
-            self.flash(s, "ok", ok_text or last or T("Готово"))
+            self.flash(s, "ok undo" if undo else "ok", ok_text or last or T("Готово"), undo)
         else:
             self.flash(s, "bad", err or T("Помилка"))
         return rc == 0
@@ -2421,8 +2443,6 @@ class H(http.server.BaseHTTPRequestHandler):
         for i, pl in enumerate(planets):
             a = math.radians(slots[i % len(slots)])
             placed.append((pl, hx + IRX * math.cos(a), hy + IRY * math.sin(a)))
-        for pl, x, y in placed:
-            out.append(f'<line class="spoke {pl["cls"]}" x1="{hx}" y1="{hy}" x2="{x:.0f}" y2="{y:.0f}"/>')
         low = 0                                     # the lowest list: the picture grows with it
         for pl, x, y in placed:
             items = pl["items"] if len(pl["items"]) <= 6 else []       # more than six: a list under the location
@@ -2437,7 +2457,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 angs, rad = spread(150, 215), 76
             else:
                 angs, rad = spread(-30, 40), 76
-            g = []
+            line = f'x1="{hx}" y1="{hy}" x2="{x:.0f}" y2="{y:.0f}"'
+            flow = f'<line class="flow" data-flow="l/{pl["href"][3:]}" {line}/>' if pl["href"].startswith("/l/") else ""
+            g = [f'<g class="nd"><line class="spoke {pl["cls"]}" {line}/>{flow}']
             for j, (it, ad) in enumerate(zip(items, angs)):
                 a = math.radians(ad)
                 rr = rad + (30 * (j % 2) if k <= 4 else 26 * (j % 3)) if up else rad   # in tiers: labels do not overlap
@@ -2473,7 +2495,7 @@ class H(http.server.BaseHTTPRequestHandler):
             g.append(f'<a href="{pl["href"]}"><title>{e(pl["t"])}</title><circle class="pl {pl["cls"]}" cx="{x:.0f}" cy="{y:.0f}" r="38"/>'
                      f'<circle class="dt {pl["cls"]}" cx="{x:.0f}" cy="{y:.0f}" r="7"/>'
                      f'<text class="pt" x="{x:.0f}" y="{ty:.0f}" text-anchor="middle">{e(pl["t"])}</text>'
-                     f'<text class="ps" x="{x:.0f}" y="{ty + 18:.0f}" text-anchor="middle">{e(pl["s"])}</text></a>')
+                     f'<text class="ps" x="{x:.0f}" y="{ty + 18:.0f}" text-anchor="middle">{e(pl["s"])}</text></a></g>')
             out.append("".join(g))
         H = max(H, int(low) + 44)
         # devices on the outer orbit: two arcs, right and left
@@ -2519,13 +2541,13 @@ class H(http.server.BaseHTTPRequestHandler):
             lab = (f'<text class="dn" x="{tx:.0f}" y="{ty:.0f}" text-anchor="{anc}">{e(name)}</text>'
                    if labels or lines or cls in ("bad", "warn") else "")
             role = d.get("role", "client")
-            g = [f'<a href="/c/{d["name"]}"><title>{e(d["name"] + " · " + ROLE_NAME.get(role, role))}</title>{halo}<circle class="dt dv {cls} r-{role}" cx="{x:.0f}" cy="{y:.0f}" r="9"/>{lab}</a>']
+            g = [f'<g class="nd"><line class="flow" data-flow="c/{d["name"]}" x1="{hx}" y1="{hy}" x2="{x:.0f}" y2="{y:.0f}"/><a href="/c/{d["name"]}"><title>{e(d["name"] + " · " + ROLE_NAME.get(role, role))}</title>{halo}<circle class="dt dv {cls} r-{role}" cx="{x:.0f}" cy="{y:.0f}" r="9"/>{lab}</a>']
             # sites living on a device: a second line under the name
             for k, ln in enumerate(lines if lab else []):
                 g.append(f'<text class="mi" x="{tx:.0f}" y="{ty + 17 + 16 * k:.0f}" text-anchor="{anc}">' + ", ".join(
                     f'<a href="{item_href(it)}"><title>{e(it["name"] + ": " + (self.item_info(it) or T("ще не перевірено")))}</title>'
                     f'<tspan class="ds {self.item_cls(it)}">{e(nm)}</tspan></a>' for it, nm in ln) + "</text>")
-            out.append("".join(g))
+            out.append("".join(g) + "</g>")
         on = sum(d["online"] for d in devs)
         out.append(T("<text class=\"ol\" x=\"{0}\" y=\"{1}\" text-anchor=\"end\">зовнішня орбіта: пристрої з ключами, {2}, онлайн {3}</text>", W - 24, H - 17, n, on))
         roles = [r for r in ROLE_ORDER if any(d.get("role") == r for d in devs)]
@@ -2657,6 +2679,8 @@ class H(http.server.BaseHTTPRequestHandler):
         out.append('<dl class="kv">' + "".join(f'<dt class="{w}">{e(k)}</dt><dd class="{w}">{e(x)}</dd>' for k, x, w in rows) + "</dl>")
         out += [f'<div class="note {"bad" if i["level"] == "bad" else "warn" if i["level"] == "warn" else ""}">{e(i["text"])}</div>'
                 for i in v.get("issues", [])]
+        out.insert(0, f'<div class="now only-js" data-now hidden><span>{T("Трафік зараз")}</span><b class="lv" data-lv="*"></b>'
+                      '<svg viewBox="0 0 300 44" preserveAspectRatio="none" aria-hidden="true"><path class="cl c1"/><path class="cl c2"/></svg></div>')
         return self.card(T("Сервер ") + e(v["host"]), sub, "".join(out), more)
 
     def sites_card(self, sites):
@@ -2669,10 +2693,10 @@ class H(http.server.BaseHTTPRequestHandler):
                    f'{dot("bad")}{T("не відповідає")}' if h else f'{dot("idle")}{T("ще не перевірено")}')
             acc = (T("<span class=\"pill warn\">публічний</span>") if x.get("public") else '<span class="pill vpn">VPN</span>') + \
                 (' <span class="pill sso">SSO</span>' if x.get("sso") else "")
-            rows.append(f'<tr><td><a href="/s/{x["name"]}">{e(x["name"])}</a></td><td>{acc}</td><td>{st_}</td>'
+            rows.append(f'<tr><td><a href="/s/{x["name"]}">{e(x["name"])}</a></td><td>{acc}</td><td data-s="{h.get("ms") or 0 if h.get("ok") else 1e6 if h else 1e7:.0f}">{st_}</td>'
                         f'<td class="muted">{e(self.where(x))}</td></tr>')
         return self.card(T("Сайти"), T("Стан і де розміщено"),
-                         f'<div class="table-container"><table class="table"><thead><tr><th>{T("Сайт")}</th><th>{T("Доступ")}</th>'
+                         f'<div class="table-container"><table class="table" data-sort><thead><tr><th>{T("Сайт")}</th><th>{T("Доступ")}</th>'
                          f'<th>{T("Відповідь")}</th><th>{T("Де")}</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>',
                          f'<a class="btn" data-variant="ghost" data-size="sm" href="/sites">{T("Усі сайти")}</a>')
 
@@ -2723,11 +2747,12 @@ class H(http.server.BaseHTTPRequestHandler):
                      for k, t in (("", T("Усі")), ("online", T("Онлайн")), ("attn", T("Увага")), ("off", T("Вимкнені")),
                                   ("admin", T("Адміни")), ("server", T("Сервери")), ("client", T("Клієнти"))))
         cards = "".join(self.key_card(c) for c in groups[flt])
+        find = self.find(T("Знайти ключ"), len(groups[flt]))
         if not flt:
             cards += T("<a class=\"k new\" href=\"/keys/new\">+ Видати ключ</a>")
         hero = self.hero(T("Ключі WireGuard"), T("{0} видано. Кільце показує, скільки днів лишилось до автовідкликання.", len(live)),
                          f'<a class="btn" data-tone="add" href="/keys/new">{icon("plus")}{T("Видати ключ")}</a>', small=True, crumb=T("Ключі WG"))
-        body = f'<div class="filters">{fl}</div><div class="keys">{cards or T("<p class=muted>Нічого не знайдено.</p>")}</div>'
+        body = f'<div class="bar"><div class="filters">{fl}</div>{find}</div><div class="keys">{cards or T("<p class=muted>Нічого не знайдено.</p>")}</div>'
         return self.layout(s, T("Ключі WG"), hero, body, "keys", self.sys_state()[0])
 
     # -- TCP services as a page of their own
@@ -3157,7 +3182,7 @@ class H(http.server.BaseHTTPRequestHandler):
         basket = (f'<aside class="card basket only-js" id="acc-basket" aria-label="{T("Що зміниться")}"{" hidden" if tab == "check" else ""}>'
                   f'<h2>{T("Що зміниться")}<small id="acc-n"></small></h2>'
                   f'<p class="muted small" id="acc-empty">{empty}</p>'
-                  f'<form id="acc-pending" hidden data-csrf="{e(s["csrf"])}" data-w="{e(json.dumps(words, ensure_ascii=False))}">{cs}<ul class="diff"></ul>'
+                  f'<form id="acc-pending" hidden data-csrf="{e(s["csrf"])}" data-w="{e(json.dumps(words, ensure_ascii=False))}">{cs}<p class="note warn">{T("Ці зміни ще не збережено")}</p><ul class="diff"></ul>'
                   f'<p class="note" data-restart hidden>{T("Якщо зміниться, хто входить у застосунок, Authelia перезапуститься, і всі користувачі SSO увійдуть заново.")}</p>'
                   f'<p class="note bad pending-t" role="alert" hidden></p><div class="pend-code" hidden>{self.code_field("acc-code")}</div>'
                   f'<div class="row"><button class="btn" data-tone="add" type="button" data-apply>{T("Застосувати все")}</button>'
@@ -3177,7 +3202,7 @@ class H(http.server.BaseHTTPRequestHandler):
         def done(ok, text, need=False, changes=()):
             if js:
                 if ok:
-                    self.flash(s, "ok", text)
+                    self.note(s, "ok", text)                   # the page checks what was saved and then says so
                 return self.send(200 if ok else 400, json.dumps({"ok": ok, "error": "" if ok else text, "need_code": need,
                                                                  "changes": list(changes)}, ensure_ascii=False),
                                  "application/json; charset=utf-8")
@@ -3482,14 +3507,14 @@ class H(http.server.BaseHTTPRequestHandler):
             note = l.get("note") or l["name"]
             rows.append(
                 f'<tr data-href="/l/{l["name"]}"><td data-t="{T("Локація")}"><a href="/l/{l["name"]}"><b>{e(l["title"])}</b></a><small>{e(note)}</small></td>'
-                f'<td data-t="{T("Стан")}"><span class="pill {cls if cls != "idle" else ""}">{e(text)}</span><small>{e(when)}</small></td>'
+                f'<td data-t="{T("Стан")}" data-s="{("bad", "warn", "idle", "off", "ok").index(cls) if cls in ("bad", "warn", "idle", "off", "ok") else 9}"><span class="pill {cls if cls != "idle" else ""}">{e(text)}</span><small>{e(when)}</small></td>'
                 f'<td data-t="{T("Мережі")}">{nets}</td>'
                 f'<td data-t="{T("Адреси")}"><span class="mono">{e(l.get("ip") or "")}</span><small>{e(T("ззовні {0}", ep) if ep else T("зовнішня адреса невідома"))}</small></td>'
-                f'<td data-t="{T("Сайти й сервіси")}">{f"""<div class="mms">{links}</div>""" if links else none}</td>'
-                f'<td data-t="{T("Трафік")}" class="num"><span>↓ {human(l.get("rx"))}</span><small>↑ {human(l.get("tx"))}</small><small class="lv" data-lv="l/{l["name"]}"></small></td>'
+                f'<td data-t="{T("Сайти й сервіси")}" data-s="{len(mine)}">{f"""<div class="mms">{links}</div>""" if links else none}</td>'
+                f'<td data-t="{T("Трафік")}" data-s="{(l.get("rx") or 0) + (l.get("tx") or 0)}" class="num"><span>↓ {human(l.get("rx"))}</span><small>↑ {human(l.get("tx"))}</small><small class="lv" data-lv="l/{l["name"]}"></small></td>'
                 f'<td data-t="{T("24 год")}">{self.mini_strip(h, "loc:" + l["name"])}</td></tr>')
         heads = "".join(f"<th>{x}</th>" for x in (T("Локація"), T("Стан"), T("Мережі"), T("Адреси"), T("Сайти й сервіси"), T("Трафік"), T("24 год")))
-        return (f'<div class="panel flush"><div class="table-container"><table class="table locs"><thead><tr>{heads}</tr></thead>'
+        return (f'<div class="panel flush"><div class="table-container"><table class="table locs" data-sort><thead><tr>{heads}</tr></thead>'
                 f'<tbody>{"".join(rows)}</tbody></table></div></div>'
                 f'<p class="hint">{T("Трафік рахується від останнього запуску WireGuard: ↓ від локації, ↑ до локації.")}</p>')
 
@@ -3857,7 +3882,7 @@ class H(http.server.BaseHTTPRequestHandler):
                          f'<a class="btn" data-variant="outline" href="/services">{T("Сервіси")}</a>', small=True, crumb=T("Сайти"))
         cards = "".join(self.site_card(x) for x in groups[flt])
         if sites:
-            cards = f'<div class="filters">{fl}</div>' + f'<div class="keys sites-grid">{cards}</div>'
+            cards = f'<div class="bar"><div class="filters">{fl}</div>{self.find(T("Знайти сайт"), len(groups[flt]))}</div>' + f'<div class="keys sites-grid">{cards}</div>'
         body = T("<section>{0}</section>\n{1}\n<section data-m=\"add\" id=\"add\"><h2>Додати сайт</h2><div class=\"panel\"><form method=\"post\">{2}\n<div class=\"g2\"><div><label class=\"f\" for=\"sn\">Ім'я (стане ім'я.{3})</label><input type=\"text\" id=\"sn\" name=\"name\" required data-name maxlength=\"31\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" pattern=\"{4}\" title=\"{5}\"><p class=\"hint\">{6}</p></div>\n<div><label class=\"f\" for=\"sb\">Адреса сервісу</label><input type=\"text\" id=\"sb\" name=\"backend\" required placeholder=\"http://192.168.1.20:80\"></div></div>\n<label class=\"f\" for=\"snt\">Примітка</label><input type=\"text\" id=\"snt\" name=\"note\" maxlength=\"80\">\n<label class=\"f\" for=\"spa\">Пропускати на сервіс лише шляхи (через кому; порожньо — усі)</label><input type=\"text\" id=\"spa\" name=\"paths\" maxlength=\"400\" placeholder=\"/api/*, /hook/*\">\n<label class=\"check\"><input type=\"checkbox\" name=\"insecure\" value=\"1\">Сервіс на HTTPS із самопідписаним сертифікатом</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"upstream_host\" value=\"1\">Передавати сервісу його власну адресу (якщо видає «Invalid host»)</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"sso\" value=\"1\">Пускати лише після входу через SSO</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"tech\" value=\"1\">Технічний сайт (API, прийом даних): не показувати на головній</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"external\" value=\"1\">Зовнішній сервіс в інтернеті (https://ім'я): лише через VPN, сертифікат перевіряється</label>\n<p class=\"small muted\">У мережі локації: адреса з її мережі, роутер має пропускати з'єднання від хаба. На пристрої з ключем: http://{7}X:порт, пристрій має бути онлайн і пускати з {8}.</p>\n<div class=\"row\"><button class=\"btn\" data-tone=\"add\">Додати сайт</button></div></form></div></section>", cards or T("<p class=\"muted\">Додайте перший сайт.</p>"), "", self.csrf(s), DOMAIN, NAME_PATTERN, NAME_HINT, NAME_HINT, NET, HUB_IP)
         return self.layout(s, T("Сайти"), hero, body, "sites", self.sys_state()[0])
 
@@ -3922,7 +3947,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 tgt = f"{str(f.get('target', '')).strip()}:{str(f.get('tport', '')).strip()}"
                 self.act(s, ["tcp", "set", name, opt("target", tgt), opt("note", f.get("note", ""))], T("Сервіс збережено"))
             elif a == "delete":
-                if self.act(s, ["tcp", "rm", name], T("Сервіс видалено")):
+                if self.act(s, ["tcp", "rm", name], T("Сервіс {0} видалено", name), ("tcp", name)):
                     raise Redirect("/services")
             raise Redirect(f"/t/{name}")
         clients = wgj("list")
@@ -3949,7 +3974,7 @@ class H(http.server.BaseHTTPRequestHandler):
             togs.insert(0, T("<p class=\"hint\">Усі ключі з роллю адмін мають доступ автоматично{0}.</p>",
                              T(" (SSH для адмінів ключа {0})", e(sv["auto"])) if sv.get("auto") else ""))
         ready = "" if tcp["ready"] else (T("<div class=\"note warn\">Сервіс ще не працює: виконайте один раз на VPS <span class=\"mono\">sudo wgctl tcp setup</span>.</div>"))
-        body = T("{0}<section><h2>Як підключитися</h2><div class=\"panel\"><p class=\"mono\">{1}</p>\n<p class=\"hint\">Працює лише з пристроїв, яким нижче дано доступ, і лише через VPN. Ціль бачить підключення від {2}.</p></div></section>\n<section data-m=\"edit\"><h2>Доступ</h2><div class=\"panel\"><form method=\"post\">{3}<input type=\"hidden\" name=\"act\" value=\"access\">\n<input type=\"hidden\" name=\"cand\" value=\"{4}\"><div class=\"togs\">{5}</div>\n<div class=\"row\"><button class=\"btn\">Зберегти доступ</button></div></form></div></section>\n{6}\n<section data-m=\"edit\"><h2>Налаштування</h2><div class=\"panel\"><form method=\"post\">{7}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"ti\">Адреса цілі</label><input type=\"text\" id=\"ti\" name=\"target\" value=\"{8}\" required></div>\n<div><label class=\"f\" for=\"tp\">Порт цілі</label><input type=\"text\" id=\"tp\" name=\"tport\" value=\"{9}\" inputmode=\"numeric\" required></div></div>\n<label class=\"f\" for=\"tnt\">Примітка</label><input type=\"text\" id=\"tnt\" name=\"note\" maxlength=\"80\" value=\"{10}\">\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form>\n<div class=\"row\">{11}</div></div></section>", ready, e(svc_howto(sv)), HUB_IP, cs, ','.join(cands), ''.join(togs) or T("<p class=\"muted\">Ключів ще немає.</p>"), self.availability(f"/t/{name}", name), cs, e(sv['target']), sv['target_port'], e(sv.get('note') or ''), self.bform(s, "delete", T("Видалити сервіс"), "btn danger", T("Видалити {0}? Доступ до нього зникне в усіх.", sv['name'])))
+        body = T("{0}<section><h2>Як підключитися</h2><div class=\"panel\"><p class=\"mono\">{1}</p>\n<p class=\"hint\">Працює лише з пристроїв, яким нижче дано доступ, і лише через VPN. Ціль бачить підключення від {2}.</p></div></section>\n<section data-m=\"edit\"><h2>Доступ</h2><div class=\"panel\"><form method=\"post\">{3}<input type=\"hidden\" name=\"act\" value=\"access\">\n<input type=\"hidden\" name=\"cand\" value=\"{4}\"><div class=\"togs\">{5}</div>\n<div class=\"row\"><button class=\"btn\">Зберегти доступ</button></div></form></div></section>\n{6}\n<section data-m=\"edit\"><h2>Налаштування</h2><div class=\"panel\"><form method=\"post\">{7}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"ti\">Адреса цілі</label><input type=\"text\" id=\"ti\" name=\"target\" value=\"{8}\" required></div>\n<div><label class=\"f\" for=\"tp\">Порт цілі</label><input type=\"text\" id=\"tp\" name=\"tport\" value=\"{9}\" inputmode=\"numeric\" required></div></div>\n<label class=\"f\" for=\"tnt\">Примітка</label><input type=\"text\" id=\"tnt\" name=\"note\" maxlength=\"80\" value=\"{10}\">\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form>\n<div class=\"row\">{11}</div></div></section>", ready, e(svc_howto(sv)), HUB_IP, cs, ','.join(cands), ''.join(togs) or T("<p class=\"muted\">Ключів ще немає.</p>"), self.availability(f"/t/{name}", name), cs, e(sv['target']), sv['target_port'], e(sv.get('note') or ''), self.bform(s, "delete", T("Видалити сервіс"), "btn danger"))
         return self.layout(s, sv["name"], hero, body, "services", state)
 
     def page_site(self, s, name, method, f):
@@ -3972,7 +3997,7 @@ class H(http.server.BaseHTTPRequestHandler):
                              "--home", "on" if f.get("home") else "off",
                              opt("note", f.get("note", ""))], T("Сайт збережено"))
             elif a == "delete":
-                if self.act(s, ["site", "rm", name], T("Сайт видалено")):
+                if self.act(s, ["site", "rm", name], T("Сайт {0} видалено", name), ("site", name)):
                     raise Redirect("/sites")
             elif a == "sso_cfg":
                 self.sso_cfg(s, site, f)
@@ -4013,7 +4038,7 @@ class H(http.server.BaseHTTPRequestHandler):
         else:
             pub = (T("<p class=\"muted small\">Публічний сайт відкривається з інтернету через Cloudflare. Потрібні власний логін і регулярні оновлення сервісу.</p>"))
             pact, plabel, pcls = "public_on", T("Зробити публічним"), 'btn" data-tone="warn'
-        body = self.sso_block(s, site, sites) + T("{2}\n{3}\n<section><h2>Хто заходив <small>за 30 днів</small></h2>{4}</section>\n<section data-m=\"edit\"><h2>Публічний доступ</h2><div class=\"panel\">{5}<form method=\"post\" class=\"row\">{6}{7}\n<button class=\"{8}\" name=\"act\" value=\"{9}\">{10}</button></form></div></section>\n<section data-m=\"edit\"><h2>Налаштування</h2><div class=\"panel\"><form method=\"post\">{11}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"sb\">Адреса сервісу</label><input type=\"text\" id=\"sb\" name=\"backend\" value=\"{12}\" required></div>\n<div><label class=\"f\" for=\"sn\">Примітка</label><input type=\"text\" id=\"sn\" name=\"note\" maxlength=\"80\" value=\"{13}\"></div></div>\n<label class=\"check\"><input type=\"checkbox\" name=\"insecure\" value=\"1\"{14}>Сервіс на HTTPS із самопідписаним сертифікатом</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"upstream_host\" value=\"1\"{15}>Передавати сервісу його власну адресу</label>\n<label class=\"f\" for=\"slog\">Журнал звернень</label><select id=\"slog\" name=\"log\">{17}</select>\n<label class=\"f\" for=\"slsk\">Не записувати шляхи (через кому)</label><input type=\"text\" id=\"slsk\" name=\"log_skip\" maxlength=\"400\" placeholder=\"/s, /health\" value=\"{18}\">\n<label class=\"f\" for=\"spaths\">Пропускати на сервіс лише шляхи (через кому; порожньо — усі)</label><input type=\"text\" id=\"spaths\" name=\"paths\" maxlength=\"400\" placeholder=\"/api/*, /hook/*\" value=\"{20}\">\n{21}<p class=\"hint\">«Без шляху»: у журнал потрапляє лише перший сегмент адреси, напр. /hook/[hidden]. Секрети з адреси й параметрів запиту не записуються.</p>\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form>\n<div class=\"row\">{16}</div></div></section>", cs, "", self.who_card(site, clients, status["locations"]), self.availability(f"/s/{name}", name), self.visits_block(self.site_visits(name)), pub, cs, self.code_field('pc'), pcls, pact, plabel, cs, e(site['backend']), e(site.get('note') or ''), ' checked' if site.get('insecure') else '', ' checked' if site.get('upstream_host') else '', self.bform(s, "delete", T("Видалити сайт"), "btn danger", T("Видалити {0}? Доступ до нього зникне в усіх.", site['host'])),
+        body = self.sso_block(s, site, sites) + T("{2}\n{3}\n<section><h2>Хто заходив <small>за 30 днів</small></h2>{4}</section>\n<section data-m=\"edit\"><h2>Публічний доступ</h2><div class=\"panel\">{5}<form method=\"post\" class=\"row\">{6}{7}\n<button class=\"{8}\" name=\"act\" value=\"{9}\">{10}</button></form></div></section>\n<section data-m=\"edit\"><h2>Налаштування</h2><div class=\"panel\"><form method=\"post\">{11}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"sb\">Адреса сервісу</label><input type=\"text\" id=\"sb\" name=\"backend\" value=\"{12}\" required></div>\n<div><label class=\"f\" for=\"sn\">Примітка</label><input type=\"text\" id=\"sn\" name=\"note\" maxlength=\"80\" value=\"{13}\"></div></div>\n<label class=\"check\"><input type=\"checkbox\" name=\"insecure\" value=\"1\"{14}>Сервіс на HTTPS із самопідписаним сертифікатом</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"upstream_host\" value=\"1\"{15}>Передавати сервісу його власну адресу</label>\n<label class=\"f\" for=\"slog\">Журнал звернень</label><select id=\"slog\" name=\"log\">{17}</select>\n<label class=\"f\" for=\"slsk\">Не записувати шляхи (через кому)</label><input type=\"text\" id=\"slsk\" name=\"log_skip\" maxlength=\"400\" placeholder=\"/s, /health\" value=\"{18}\">\n<label class=\"f\" for=\"spaths\">Пропускати на сервіс лише шляхи (через кому; порожньо — усі)</label><input type=\"text\" id=\"spaths\" name=\"paths\" maxlength=\"400\" placeholder=\"/api/*, /hook/*\" value=\"{20}\">\n{21}<p class=\"hint\">«Без шляху»: у журнал потрапляє лише перший сегмент адреси, напр. /hook/[hidden]. Секрети з адреси й параметрів запиту не записуються.</p>\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form>\n<div class=\"row\">{16}</div></div></section>", cs, "", self.who_card(site, clients, status["locations"]), self.availability(f"/s/{name}", name), self.visits_block(self.site_visits(name)), pub, cs, self.code_field('pc'), pcls, pact, plabel, cs, e(site['backend']), e(site.get('note') or ''), ' checked' if site.get('insecure') else '', ' checked' if site.get('upstream_host') else '', self.bform(s, "delete", T("Видалити сайт"), "btn danger"),
                  "".join(f'<option value="{v}"{" selected" if site.get("log", "full") == v else ""}>{e(t)}</option>'
                          for v, t in (("full", T("Повний")), ("hide-path", T("Без шляху (ховати секрети в адресі)")),
                                       ("off", T("Не писати")))),
@@ -4088,7 +4113,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 role = g.get("role") or T("як у профілі")
                 rows.append((ic, who, "SSO", e(role + (" · " + ", ".join(g["groups"]) if g.get("groups") else ""))))
         pill = {"SSO": " sso", "VPN": " vpn"}
-        body = (f'<div class="table-container"><table class="table"><thead><tr><th>{T("Хто")}</th><th>{T("Як")}</th>'
+        body = (f'<div class="table-container"><table class="table" data-sort><thead><tr><th>{T("Хто")}</th><th>{T("Як")}</th>'
                 f'<th>{T("Роль і групи")}</th></tr></thead><tbody>'
                 + "".join(f'<tr><td class="who-c">{i}{w}</td><td><span class="pill{pill.get(h, " warn")}">{e(h)}</span></td>'
                           f'<td class="muted">{r}</td></tr>' for i, w, h, r in rows) + "</tbody></table></div>") if rows else \
@@ -4218,7 +4243,7 @@ class H(http.server.BaseHTTPRequestHandler):
                         f'{e(" · " + ", ".join(g.get("groups") or [])) if g.get("groups") else ""}</td><td class="muted">{e(via) or T("власне")}</td></tr>')
         href = "/access?" + urllib.parse.urlencode({"tab": "users", "q": name})
         sso_card = self.card(T("Сайти з SSO"), T("Куди цей користувач може зайти і з якою роллю; змінюється в «Доступах»"),
-                             (f'<div class="table-container"><table class="table"><thead><tr><th>{T("Сайт")}</th><th>{T("Роль і групи")}</th>'
+                             (f'<div class="table-container"><table class="table" data-sort><thead><tr><th>{T("Сайт")}</th><th>{T("Роль і групи")}</th>'
                               f'<th>{T("Призначення")}</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>') if rows else
                              f'<p class="muted">{T("Немає жодного сайту з SSO, куди він може зайти.")}</p>',
                              f'<a class="btn" data-variant="outline" data-size="sm" href="{e(href)}">{icon("lock-access")}{T("Доступи цього користувача")}</a>')

@@ -491,7 +491,7 @@ def test_idle_page_does_not_prolong_session(panel):
     m = panel.mod
     tok = m["new_session"]("10.77.0.10", "ua", 1)
     s, h = m["SESSIONS"][tok], m["H"].__new__(m["H"])
-    h.client_address = ("10.77.0.10", 0)
+    h.client_address, h.path = ("10.77.0.10", 0), "/"
 
     def visit(kind):
         h.headers = {"Cookie": f"{m['COOKIE']}={tok}", "X-Refresh": kind}
@@ -499,6 +499,8 @@ def test_idle_page_does_not_prolong_session(panel):
     s["seen"] = before = time.time() - 600
     assert visit("idle") is s and s["seen"] == before
     assert visit("active") is s and s["seen"] > before
+    s["seen"], h.path = before, "/api/live"
+    assert visit("active") is s and s["seen"] == before, "neither does the live data stream"
     s["seen"] = time.time() - m["IDLE_SEC"] - 5
     assert visit("idle") is None, "an idle page is signed out in time"
 
