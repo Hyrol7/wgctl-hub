@@ -79,6 +79,7 @@ wgctl-agent check sso --backend 127.0.0.1:1  # що агент відповів 
 | passkey або YubiKey | увійти з логіном, паролем і кодом та видалити ключ у Налаштуваннях → Панель, або `sudo vpnadmin reset-keys` (видаляє всі ключі) |
 | телефон із TOTP | увійти резервним кодом чи passkey, або `sudo vpnadmin reset-totp` (новий секрет і нові резервні коди) |
 | пароль | `sudo vpnadmin passwd` |
+| логін | `sudo vpnadmin login` |
 
 Пароль і TOTP завжди лишаються поруч із passkey, тож втрата одного фактора не закриває вхід.
 

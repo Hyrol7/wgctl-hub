@@ -2,11 +2,13 @@
 with login, password and a second factor. Lockouts, sessions bound to an address, notifications."""
 import json
 import re
+import subprocess
+import sys
 import time
 
 import pytest
 
-from conftest import PASSWORD, Client
+from conftest import PASSWORD, VPNADMIN, Client
 from softkey import SoftKey
 from test_devices import visit
 from test_panel import logged_in, wait_log
@@ -81,6 +83,24 @@ def test_login_name_is_checked(panel):
     assert c.req("POST", "/login", {"user": " Admin ", "password": PASSWORD, "code": panel.code()})[0] == 303
 
 
+def test_login_can_be_changed(panel):
+    c, tok = logged_in(panel)
+    other, _ = logged_in(panel)
+
+    def change(name, pw=PASSWORD, code=None):
+        c.req("POST", "/settings", {"act": "login", "csrf": tok, "login": name, "old": pw, "code": code or panel.code()})
+        return auth_json(panel)["user"]
+    assert change("oleh", pw="wrong") == "admin"
+    assert change("oleh", code="000000") == "admin"
+    assert change("a b") == "admin"
+    assert change("Oleh.K") == "oleh.k"
+    assert c.req("GET", "/")[0] == 200 and other.req("GET", "/")[1] == "/login"
+    wait_log(panel, "login was changed")
+    n = Client(panel)
+    assert n.req("POST", "/login", {"user": "admin", "password": PASSWORD, "code": panel.code()})[0] == 401
+    assert n.req("POST", "/login", {"user": "oleh.k", "password": PASSWORD, "code": panel.code()})[0] == 303
+
+
 def test_session_works_only_from_its_address(panel):
     c, _ = logged_in(panel)
     c.ip = "10.77.0.11"
@@ -109,3 +129,15 @@ def test_old_trusted_device_is_forgotten(panel):
     assert not {"trusted", "device_key"} & set(auth_json(panel))
     t = c.req("GET", "/settings?full=1")[2]
     assert "Where you can sign in from" in t and "(you are here)" in t and re.search(r'href="/c/phone"', t)
+
+
+def test_login_over_ssh(panel):
+    c, _ = logged_in(panel)
+
+    def cli(name):
+        return subprocess.run([sys.executable, "-I", str(VPNADMIN), "login", name], env=panel.env,
+                              capture_output=True, text=True, timeout=60)
+    assert cli("a b").returncode == 1 and auth_json(panel)["user"] == "admin"
+    r = cli("Oleh")
+    assert r.returncode == 0, r.stderr
+    assert auth_json(panel)["user"] == "oleh" and c.req("GET", "/")[1] == "/login", "all sessions end"

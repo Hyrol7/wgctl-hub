@@ -79,6 +79,7 @@ Every step runs over SSH on the hub and ends all panel sessions:
 | a passkey or YubiKey | sign in with login, password and code and remove the key in Settings → Panel, or `sudo vpnadmin reset-keys` (removes all keys) |
 | the phone with TOTP | sign in with a backup code or a passkey, or `sudo vpnadmin reset-totp` (new secret and new backup codes) |
 | the password | `sudo vpnadmin passwd` |
+| the login | `sudo vpnadmin login` |
 
 Password + TOTP always stays available next to passkeys, so losing one factor never locks you out.
 

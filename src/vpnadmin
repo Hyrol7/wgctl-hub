@@ -3,6 +3,7 @@
 
   vpnadmin setup         create the account (password + TOTP + backup codes)
   vpnadmin passwd        change the password (over SSH, without the old password)
+  vpnadmin login [NAME]  change the login (over SSH, without the password)
   vpnadmin reset-totp    new TOTP secret and new backup codes (if the phone is lost)
   vpnadmin backup-codes  new backup codes
   vpnadmin reset-keys    remove all passkeys (if a key is lost), ends all sessions
@@ -516,7 +517,7 @@ def cli_setup(force):
     if os.path.exists(AUTH_FILE) and not force:
         sys.exit(T("Обліковий запис уже є ({0}). Повторно: vpnadmin setup --force", AUTH_FILE))
     os.makedirs(AUTH_DIR, mode=0o700, exist_ok=True)
-    user = "admin"                       # one account: login is password + code, the name only labels the TOTP entry
+    user = "admin"                       # one account; the login can be changed in Settings or with `vpnadmin login`
     pw = ask_password()
     secret = enroll_totp(user)
     codes, recs = make_backup_codes()
@@ -533,6 +534,30 @@ def cli_passwd():
     auth["epoch"] = auth.get("epoch", 1) + 1          # ends all sessions
     save_auth(auth)
     print(T("Пароль змінено, усі сесії завершено (після перезапуску служби)."))
+
+
+LOGIN_RE = re.compile(r"[a-z0-9][a-z0-9._@-]{2,31}")
+
+
+def clean_login(v):
+    """The login in lower case, or "" if it is not allowed."""
+    v = str(v).strip().lower()
+    return v if LOGIN_RE.fullmatch(v) else ""
+
+
+def cli_login(name):
+    auth = load_auth()
+    if not name:
+        print(T("Поточний логін: {0}", auth["user"]))
+        name = input(T("Новий логін: "))
+    name = clean_login(name)
+    if not name:
+        sys.exit(T("Логін: від 3 до 32 символів, латинські літери, цифри та . _ @ -"))
+    auth["user"] = name
+    auth["epoch"] = auth.get("epoch", 1) + 1          # ends all sessions
+    save_auth(auth)
+    event(T("Через SSH змінено логін панелі"), "critical", "🔑")
+    print(T("Логін змінено: {0}. Усі сесії завершено.", name))
 
 
 def cli_reset_totp():
@@ -4315,7 +4340,7 @@ class H(http.server.BaseHTTPRequestHandler):
             elif a == "notify_test":
                 rc, out, err = wg("notify", "test")
                 self.flash(s, "ok" if rc == 0 else "bad", (out.strip() or T("Надіслано")) if rc == 0 else err)
-            elif a in ("passwd", "backup"):
+            elif a in ("passwd", "backup", "login"):
                 if not self.need_code(s, {"code": f.get("code", "")}):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
                 elif a == "passwd":
@@ -4336,6 +4361,25 @@ class H(http.server.BaseHTTPRequestHandler):
                                     SESSIONS.pop(t, None)
                             event(T("Змінено пароль панелі"), "critical", "🔑")
                             self.flash(s, "ok", T("Пароль змінено, інші сесії завершено"))
+                elif a == "login":
+                    with _auth_lock:
+                        auth, name = load_auth(), clean_login(f.get("login", ""))
+                        if not check_pw(auth["pw"], str(f.get("old", ""))[:1024]):
+                            self.flash(s, "bad", T("Поточний пароль невірний"))
+                        elif not name:
+                            self.flash(s, "bad", T("Логін: від 3 до 32 символів, латинські літери, цифри та . _ @ -"))
+                        elif name == auth["user"]:
+                            self.flash(s, "bad", T("Це вже поточний логін"))
+                        else:
+                            auth["user"] = name
+                            auth["epoch"] = auth.get("epoch", 1) + 1
+                            save_auth(auth)
+                            s["epoch"] = auth["epoch"]
+                            with _lock:
+                                for t in [t for t in SESSIONS if t != tok]:
+                                    SESSIONS.pop(t, None)
+                            event(T("Змінено логін панелі"), "critical", "🔑")
+                            self.flash(s, "ok", T("Логін змінено: {0}. Інші сесії завершено", name))
                 else:
                     with _auth_lock:
                         auth = load_auth()
@@ -4396,7 +4440,9 @@ class H(http.server.BaseHTTPRequestHandler):
         if codes:
             codes_html = (T("<div class=\"note warn\"><b>Нові резервні коди.</b> Збережіть їх зараз, більше вони не покажуться. Старі коди більше не діють.<div class=\"codes\">") + "".join(f"<div>{c}</div>" for c in codes) + "</div></div>")
         low = T("<div class=\"note warn\">Резервних кодів лишилось мало. Перевидайте їх.</div>") if left <= 3 else ""
-        return T("{0}{1}{2}\n<section data-m=\"edit\"><h2>Пароль</h2><div class=\"panel\"><form method=\"post\">{3}<input type=\"hidden\" name=\"act\" value=\"passwd\">\n<div class=\"g2\"><div><label class=\"f\" for=\"o\">Поточний пароль</label><input type=\"password\" id=\"o\" name=\"old\" autocomplete=\"current-password\" required></div>\n{4}\n<div><label class=\"f\" for=\"n1\">Новий пароль, мінімум 12 символів</label><input type=\"password\" id=\"n1\" name=\"new\" autocomplete=\"new-password\" minlength=\"12\" required></div>\n<div><label class=\"f\" for=\"n2\">Ще раз</label><input type=\"password\" id=\"n2\" name=\"new2\" autocomplete=\"new-password\" minlength=\"12\" required></div></div>\n<div class=\"row\"><button class=\"btn\" data-tone=\"warn\">Змінити пароль</button></div></form></div></section>\n{5}\n<section data-m=\"edit\"><h2>Резервні коди</h2><div class=\"panel\"><p class=\"muted small\">Кожен код діє один раз замість коду з телефона.</p>\n<form method=\"post\" class=\"row\" data-confirm=\"Старі резервні коди перестануть діяти. Продовжити?\">{6}<input type=\"hidden\" name=\"act\" value=\"backup\">\n{7}<button class=\"btn\" data-tone=\"warn\" data-variant=\"outline\">Перевидати коди</button></form>\n<p class=\"small muted\">Втратили телефон: увійдіть резервним кодом, відновіть коди із секрету TOTP з менеджера паролів або через SSH виконайте vpnadmin reset-totp.</p></div></section>\n<section><h2>Сесії</h2><div class=\"lines\">{8}</div>\n<div class=\"row\"><form method=\"post\">{9}<input type=\"hidden\" name=\"act\" value=\"logout_all\"><button class=\"btn\" data-tone=\"bad\" data-variant=\"outline\">Завершити інші сесії</button></form>\n<form method=\"post\" action=\"/logout\">{10}<button class=\"btn\" data-variant=\"outline\">Вийти з панелі</button></form></div></section>", codes_html, low, self.login_blocks(s, auth), cs, self.code_field('cd1', True), "", cs, self.code_field('cd2', True), sess, cs, cs)
+        login = T("<section data-m=\"edit\"><h2>Логін</h2><div class=\"panel\"><p class=\"muted small\">Зараз: <b class=\"mono\">{0}</b>. Логін потрібен для входу паролем, на вхід ключем не впливає.</p>\n<form method=\"post\">{1}<input type=\"hidden\" name=\"act\" value=\"login\">\n<div class=\"g2\"><div><label class=\"f\" for=\"lg\">Новий логін</label><input id=\"lg\" name=\"login\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" minlength=\"3\" maxlength=\"32\" required></div>\n<div><label class=\"f\" for=\"lo\">Поточний пароль</label><input type=\"password\" id=\"lo\" name=\"old\" autocomplete=\"current-password\" required></div>\n{2}</div>\n<div class=\"row\"><button class=\"btn\" data-tone=\"warn\">Змінити логін</button></div></form></div></section>",
+                  e(auth["user"]), cs, self.code_field("cd3", True))
+        return T("{0}{1}{2}\n<section data-m=\"edit\"><h2>Пароль</h2><div class=\"panel\"><form method=\"post\">{3}<input type=\"hidden\" name=\"act\" value=\"passwd\">\n<div class=\"g2\"><div><label class=\"f\" for=\"o\">Поточний пароль</label><input type=\"password\" id=\"o\" name=\"old\" autocomplete=\"current-password\" required></div>\n{4}\n<div><label class=\"f\" for=\"n1\">Новий пароль, мінімум 12 символів</label><input type=\"password\" id=\"n1\" name=\"new\" autocomplete=\"new-password\" minlength=\"12\" required></div>\n<div><label class=\"f\" for=\"n2\">Ще раз</label><input type=\"password\" id=\"n2\" name=\"new2\" autocomplete=\"new-password\" minlength=\"12\" required></div></div>\n<div class=\"row\"><button class=\"btn\" data-tone=\"warn\">Змінити пароль</button></div></form></div></section>\n{5}\n<section data-m=\"edit\"><h2>Резервні коди</h2><div class=\"panel\"><p class=\"muted small\">Кожен код діє один раз замість коду з телефона.</p>\n<form method=\"post\" class=\"row\" data-confirm=\"Старі резервні коди перестануть діяти. Продовжити?\">{6}<input type=\"hidden\" name=\"act\" value=\"backup\">\n{7}<button class=\"btn\" data-tone=\"warn\" data-variant=\"outline\">Перевидати коди</button></form>\n<p class=\"small muted\">Втратили телефон: увійдіть резервним кодом, відновіть коди із секрету TOTP з менеджера паролів або через SSH виконайте vpnadmin reset-totp.</p></div></section>\n<section><h2>Сесії</h2><div class=\"lines\">{8}</div>\n<div class=\"row\"><form method=\"post\">{9}<input type=\"hidden\" name=\"act\" value=\"logout_all\"><button class=\"btn\" data-tone=\"bad\" data-variant=\"outline\">Завершити інші сесії</button></form>\n<form method=\"post\" action=\"/logout\">{10}<button class=\"btn\" data-variant=\"outline\">Вийти з панелі</button></form></div></section>", codes_html, low, self.login_blocks(s, auth) + login, cs, self.code_field('cd1', True), "", cs, self.code_field('cd2', True), sess, cs, cs)
 
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -4452,6 +4498,8 @@ def main():
         cli_setup("--force" in sys.argv)
     elif cmd == "passwd":
         cli_passwd()
+    elif cmd == "login":
+        cli_login(sys.argv[2] if len(sys.argv) > 2 else "")
     elif cmd == "reset-totp":
         cli_reset_totp()
     elif cmd == "backup-codes":

@@ -2,7 +2,7 @@
 
 ## 1.17.0
 
-- **Signing in to the panel depends on where you are.** With a WireGuard admin key or from a pinned admin device of a location a passkey (Touch ID, YubiKey) is enough; login, password and a code stay as the spare way. From the rest of a location that may open the panel: login, password and a second factor, which may be a passkey. The login is checked now; it is `admin`.
+- **Signing in to the panel depends on where you are.** With a WireGuard admin key or from a pinned admin device of a location a passkey (Touch ID, YubiKey) is enough; login, password and a code stay as the spare way. From the rest of a location that may open the panel: login, password and a second factor, which may be a passkey. The login is checked now; it is `admin` until you change it in Settings → Panel or with `sudo vpnadmin login`.
 - **A TOTP code alone no longer signs in**, and "Remember this device for 30 days" is gone. Critical actions are confirmed as before, with a passkey or a code.
 - **Sessions work only from the address of the sign-in**: a stolen cookie is useless elsewhere. After switching between the VPN key and a location's network you sign in again.
 - **Lockouts** grow from 15 minutes to 1 and 4 hours, and failures from a location's network cannot close the sign-in for admin keys.
