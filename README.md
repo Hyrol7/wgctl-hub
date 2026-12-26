@@ -65,7 +65,7 @@ Full guide: [installation](docs/en/install.md) · [locations and routers](docs/e
 |---|---|
 | ![Overview, dark theme](docs/img/overview-dark.png) | ![Overview on a phone](docs/img/mobile.png) |
 
-![Server page](docs/img/server.png)
+![Access page](docs/img/access.png)
 
 ## Updating
 
