@@ -114,6 +114,7 @@ class Agent:
             if os.path.exists(self.sock):
                 break
             time.sleep(0.02)
+        time.sleep(0.05)                        # the file is there a moment before the agent listens
 
     def call(self, argv, stdin="", timeout=60, raw=None):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:

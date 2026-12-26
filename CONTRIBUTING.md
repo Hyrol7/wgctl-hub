@@ -11,8 +11,8 @@ Thank you for helping! Issues and pull requests are welcome in English or Ukrain
 ## Development setup
 
 ```bash
-pip install pytest pyflakes
-python3 -m pytest -q tests        # a throw-away hub in a temp dir; no root, no WireGuard needed
+pip install pytest pytest-xdist pyflakes
+python3 -m pytest -q -n auto tests        # a throw-away hub in a temp dir; no root, no WireGuard needed
 pyflakes src/wgctl src/vpnadmin src/wgctl-agent tools/*.py tests/*.py
 shellcheck install.sh uninstall.sh src/wgctl-update
 python3 tools/i18n.py check

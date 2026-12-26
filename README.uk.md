@@ -65,7 +65,7 @@ sudo wgctl backup init
 |---|---|
 | ![Огляд, темна тема](docs/img/overview-dark.png) | ![Огляд на телефоні](docs/img/mobile.png) |
 
-![Сторінка «Сервер»](docs/img/server.png)
+![Сторінка «Доступи»](docs/img/access.png)
 
 (Знімки зроблено з англійським інтерфейсом; з `language = "uk"` усе українською.)
 

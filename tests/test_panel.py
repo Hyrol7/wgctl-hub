@@ -456,7 +456,7 @@ def test_search_index_needs_session(panel):
 
 def test_static_assets(panel):
     c = Client(panel)
-    for path, ctype in (("/static/basecoat.css", "text/css"), ("/static/icons.svg", "image/svg+xml"),
+    for path, ctype in (("/static/app.css", "text/css"), ("/static/icons.svg", "image/svg+xml"),
                         ("/static/theme.js", "application/javascript")):
         st, _, t, r = c.req("GET", path)
         assert st == 200 and r.getheader("Content-Type").startswith(ctype), path
@@ -491,7 +491,7 @@ def test_idle_page_does_not_prolong_session(panel):
     m = panel.mod
     tok = m["new_session"]("10.77.0.10", "ua", 1)
     s, h = m["SESSIONS"][tok], m["H"].__new__(m["H"])
-    h.client_address = ("10.77.0.10", 0)
+    h.client_address, h.path = ("10.77.0.10", 0), "/"
 
     def visit(kind):
         h.headers = {"Cookie": f"{m['COOKIE']}={tok}", "X-Refresh": kind}
@@ -499,6 +499,8 @@ def test_idle_page_does_not_prolong_session(panel):
     s["seen"] = before = time.time() - 600
     assert visit("idle") is s and s["seen"] == before
     assert visit("active") is s and s["seen"] > before
+    s["seen"], h.path = before, "/api/live"
+    assert visit("active") is s and s["seen"] == before, "neither does the live data stream"
     s["seen"] = time.time() - m["IDLE_SEC"] - 5
     assert visit("idle") is None, "an idle page is signed out in time"
 
@@ -536,3 +538,16 @@ def test_second_factor_and_sign_in_look(panel):
     assert hub.state()["sso"]["users"]["anna"]["mfa"] is True, "turning it off needs a code"
     c.req("POST", "/apps", {"csrf": c.csrf(t), "act": "look", "theme": "dark", "logo": "hub"})
     assert hub.state()["sso"]["look"] == {"theme": "dark", "logo": "hub"}
+
+
+def test_messages_say_what_changed(panel):
+    """A saved form names the object and the fields that differ; many keys of a user are one message; nothing waits before the sign-in."""
+    hub = panel.hub
+    c, tok = logged_in(panel)
+    st, _, t, _ = c.req("GET", "/")
+    assert 'class="tst' not in t, "a new session starts without cards"
+    c.req("POST", "/s/nas", {"csrf": tok, "act": "save", "backend": hub.state()["sites"]["nas"]["backend"], "note": "The big disk", "home": "1"})
+    t = html.unescape(c.req("GET", "/s/nas")[2])
+    assert "Site nas saved." in t and "note: – → The big disk" in t and "address:" not in t
+    c.req("POST", "/s/nas", {"csrf": tok, "act": "save", "backend": hub.state()["sites"]["nas"]["backend"], "note": "The big disk", "home": "1"})
+    assert "The values are the same as before" in c.req("GET", "/s/nas")[2]

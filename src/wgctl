@@ -32,7 +32,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.17.0"
+VERSION = "1.18.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -2806,10 +2806,9 @@ border-radius:var(--r);padding:16px;text-decoration:none;box-shadow:0 1px 2px rg
 @media (max-width:560px){.who{display:none}h1{font-size:24px}main{padding-top:24px}.grid{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.card{transition:none}}
 """
-PORTAL_LOGO = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
-               'stroke-linejoin="round" aria-hidden="true"><path d="M10 19a2 2 0 1 0-4 0a2 2 0 0 0 4 0M18 5a2 2 0 1 0-4 0a2 2 0 0 0 4 0'
-               'M10 5a2 2 0 1 0-4 0a2 2 0 0 0 4 0M6 12a2 2 0 1 0-4 0a2 2 0 0 0 4 0M18 19a2 2 0 1 0-4 0a2 2 0 0 0 4 0'
-               'M14 12a2 2 0 1 0-4 0a2 2 0 0 0 4 0M22 12a2 2 0 1 0-4 0a2 2 0 0 0 4 0M6 12h4M14 12h4M15 7l-2 3M9 7l2 3M11 14l-2 3M13 14l2 3"/></svg>')
+PORTAL_LOGO = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">'
+               '<path d="M12 9.5V5.5M9.8 13.3l-3.5 2M14.2 13.3l3.5 2"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/>'
+               '<circle cx="12" cy="3.5" r="2"/><circle cx="4.6" cy="16.3" r="2"/><circle cx="19.4" cy="16.3" r="2"/></svg>')
 
 
 # Festive home page, 24 December to 7 January: snow, a garland, snow on the cards, an embroidered star for a logo, a
@@ -3569,11 +3568,92 @@ def cmd_oidc_client_list(a):
     table(rows)
 
 
+# A deleted site or TCP service can be brought back for a few minutes, with everybody who had access ("Undo" in the panel).
+TRASH_SEC, TRASH_MAX = 600, 10
+
+
+def trash_put(st, kind, name, entry, who=()):
+    st["trash"] = [x for x in st.get("trash", []) if now() - x["at"] < TRASH_SEC and (x["kind"], x["name"]) != (kind, name)][-TRASH_MAX + 1:]
+    st["trash"].append({"kind": kind, "name": name, "at": now(), "entry": entry, "who": list(who)})
+
+
+def trash_take(st, kind, name):
+    x = next((x for x in st.get("trash", []) if (x["kind"], x["name"]) == (kind, name) and now() - x["at"] < TRASH_SEC), None)
+    if not x:
+        die(T("{0}: повернути вже не можна, минуло понад {1} хв або його не видаляли", name, TRASH_SEC // 60))
+    if name in st["sites"] or name in st.get("services", {}):
+        die(T("Ім'я {0} вже зайняте сайтом або сервісом", name))
+    st["trash"].remove(x)
+    return x
+
+
+def access_holders(st):
+    """Everything with a list of sites: (label, record)."""
+    return [(f"key/{n}", c) for n, c in st["clients"].items()] + [(f"location/{n}", l) for n, l in st["locations"].items()] + \
+        [(f"device/{l}/{n}", d) for l, n, d in all_devices(st)]
+
+
+def cmd_site_restore(a):
+    with Lock():
+        st = load()
+        x = trash_take(st, "site", a.name)
+        s = x["entry"]
+        if not s.get("external"):
+            norm_backend(s["backend"], st)              # the location or the key may be gone by now
+        s["sso_grants"] = {w: g for w, g in (s.get("sso_grants") or {}).items()
+                           if w == "*" or w.startswith("group:") or w in sso_users(st)} if "sso_grants" in s else None
+        if s["sso_grants"] is None:
+            del s["sso_grants"]
+        public, s["public"], s["health"] = s.get("public"), False, {}
+        s.pop("cf_record", None)
+        st["sites"][a.name] = s
+        holders = dict(access_holders(st))
+        for label, field in x["who"]:
+            c = holders.get(label)
+            if c is None or c.get("status") == "revoked":
+                continue
+            if field == "except":
+                c["except"] = sorted({*(c.get("except") or []), a.name})
+            elif isinstance(c.get("sites"), list) and a.name not in c["sites"]:
+                c["sites"].append(a.name)
+        why = ""
+        if public:                                      # as before the deletion, a moment ago
+            try:
+                set_public(st, a.name, True)
+            except SystemExit as ex:
+                why = str(ex.code)
+        save(st)
+        apply(st, wg=False)
+    notify(T("Повернуто видалений сайт: {0}.{1}", a.name, DOMAIN), "access")
+    print(T("Сайт {0} повернуто разом із доступами.", a.name)
+          + (" " + T("Публічним він не став, відкрийте його знову вручну: {0}", why.strip()) if why else ""))
+
+
+def cmd_tcp_restore(a):
+    with Lock():
+        st = load()
+        x = trash_take(st, "tcp", a.name)
+        sv = x["entry"]
+        svc_target_ok(st, sv["target"])
+        if any(o["port"] == sv["port"] for o in st.get("services", {}).values()):
+            sv["port"] = free_port(st)
+        sv["allow"] = [k for k in sv.get("allow", []) if (st["clients"].get(k) or {}).get("status") in ("active", "disabled")]
+        sv["health"] = {}
+        st.setdefault("services", {})[a.name] = sv
+        save(st)
+        apply_tcp(st)
+    notify(T("Повернуто видалений TCP-сервіс: {0}", a.name), "access")
+    print(T("Сервіс {0} повернуто разом із доступами.", a.name))
+
+
 def cmd_site_rm(a):
     with Lock():
         st = load()
         get_site(st, a.name)
         no_linked_apps(st, a.name)
+        entry = json.loads(json.dumps(get_site(st, a.name)))
+        trash_put(st, "site", a.name, entry, [(n, f) for n, p in access_holders(st) for f in ("sites", "except")
+                                              if isinstance(p.get(f), list) and a.name in p[f]])
         if get_site(st, a.name).get("public"):
             set_public(st, a.name, False)
         del st["sites"][a.name]
@@ -4572,7 +4652,7 @@ def cmd_tcp_rm(a):
         st = load()
         if a.name not in st.get("services", {}):
             die(T("Сервісу {0} немає", a.name))
-        del st["services"][a.name]
+        trash_put(st, "tcp", a.name, st["services"].pop(a.name))
         save(st)
         apply_tcp(st)
     notify(T("Видалено TCP-сервіс: {0}", a.name), "access")
@@ -4649,15 +4729,48 @@ def hist_db():
     os.makedirs(os.path.dirname(HISTORY_DB), exist_ok=True)
     db = sqlite3.connect(HISTORY_DB, timeout=10)
     db.execute("PRAGMA journal_mode=WAL")
-    db.executescript("""
-CREATE TABLE IF NOT EXISTS m (ts INTEGER NOT NULL, k TEXT NOT NULL, v REAL NOT NULL);
-CREATE INDEX IF NOT EXISTS m_k_ts ON m(k, ts);
-CREATE TABLE IF NOT EXISTS h (ts INTEGER NOT NULL, k TEXT NOT NULL, avg REAL, min REAL, max REAL, sum REAL, n INTEGER,
-                              PRIMARY KEY (k, ts));
-CREATE TABLE IF NOT EXISTS last (k TEXT PRIMARY KEY, v REAL NOT NULL);
-CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-""")
+    db.execute("PRAGMA synchronous=NORMAL")                 # safe with WAL; one disk sync less every minute
+    if db.execute("PRAGMA user_version").fetchone()[0] < HIST_VERSION:
+        hist_upgrade(db)
     return db
+
+
+# The rows live in the primary key itself (WITHOUT ROWID): half the size of a table with an index, and everything is found
+# by key and time. An older wgctl works with these tables too.
+HIST_VERSION = 2
+HIST_TABLES = {
+    "m": "(ts INTEGER NOT NULL, k TEXT NOT NULL, v REAL NOT NULL, PRIMARY KEY (k, ts)) WITHOUT ROWID",
+    "h": "(ts INTEGER NOT NULL, k TEXT NOT NULL, avg REAL, min REAL, max REAL, sum REAL, n INTEGER, PRIMARY KEY (k, ts)) WITHOUT ROWID",
+    "last": "(k TEXT PRIMARY KEY, v REAL NOT NULL) WITHOUT ROWID",
+    "meta": "(k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID",
+    "visits": "(day TEXT NOT NULL, site TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL, denied INTEGER NOT NULL, "
+              "bytes INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (day, site, who)) WITHOUT ROWID",
+}
+
+
+def hist_upgrade(db):
+    """Creates the tables, or moves the rows of an older file into them, in one transaction."""
+    db.isolation_level = None
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if db.execute("PRAGMA user_version").fetchone()[0] < HIST_VERSION:      # another process may have done it meanwhile
+            have = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            for t, ddl in HIST_TABLES.items():
+                if t in have:
+                    db.execute(f"ALTER TABLE {t} RENAME TO {t}_old")
+                db.execute(f"CREATE TABLE {t} {ddl}")
+                if t in have:
+                    cols = ", ".join(r[1] for r in db.execute(f"PRAGMA table_info({t})"))
+                    db.execute(f"INSERT OR REPLACE INTO {t} ({cols}) SELECT {cols} FROM {t}_old")
+                    db.execute(f"DROP TABLE {t}_old")                           # with its indexes
+            db.execute("CREATE INDEX visits_who ON visits(who, day)")
+            db.execute("CREATE INDEX visits_site ON visits(site, day)")
+            db.execute(f"PRAGMA user_version = {HIST_VERSION}")
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    db.isolation_level = ""
 
 
 def hist_record(st, peers, srv):
@@ -4695,8 +4808,7 @@ def hist_record(st, peers, srv):
         if srv:
             rows += [(t, "load", srv["load"][0]), (t, "mem", srv["mem_pct"]), (t, "disk", srv["disk_pct"])]
         with db:
-            db.execute("DELETE FROM m WHERE ts = ?", (t,))           # a second run within the same minute
-            db.executemany("INSERT INTO m (ts, k, v) VALUES (?, ?, ?)", rows)
+            db.executemany("INSERT OR REPLACE INTO m (ts, k, v) VALUES (?, ?, ?)", rows)     # again within the same minute: the later
             db.executemany("INSERT OR REPLACE INTO last (k, v) VALUES (?, ?)", newlast.items())
             hour = t // 3600 * 3600
             done = int((db.execute("SELECT v FROM meta WHERE k='rolled'").fetchone() or ["0"])[0])
@@ -4793,17 +4905,6 @@ def caddy_log_lines(indent, mode="full", name=""):
             f"{t}\t\troll_keep 3", f"{t}\t}}"] + fmt + [f"{t}}}"]
 
 
-def visits_db():
-    db = hist_db()
-    db.executescript("""
-CREATE TABLE IF NOT EXISTS visits (day TEXT NOT NULL, site TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL,
-    denied INTEGER NOT NULL, bytes INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
-    PRIMARY KEY (day, site, who));
-CREATE INDEX IF NOT EXISTS visits_who ON visits(who, day);
-""")
-    return db
-
-
 def visits_ingest(st):
     """Reads Caddy's log from where it stopped last time (handles rotation)."""
     if not os.path.exists(ACCESS_LOG):
@@ -4851,7 +4952,7 @@ def visits_ingest(st):
         a[2] += int(r.get("size") or 0)
         a[3], a[4] = min(a[3], ts), max(a[4], ts)
     if agg:
-        db = visits_db()
+        db = hist_db()
         try:
             with db:
                 db.executemany("""INSERT INTO visits (day, site, who, n, denied, bytes, first, last) VALUES (?,?,?,?,?,?,?,?)
@@ -4880,7 +4981,7 @@ def cmd_visits(a):
     q += " GROUP BY site, who ORDER BY MAX(last) DESC LIMIT 200"
     rows = []
     if os.path.exists(HISTORY_DB):
-        db = visits_db()
+        db = hist_db()
         try:
             rows = [dict(zip(("site", "who", "n", "denied", "bytes", "first", "last", "days"), r))
                     for r in db.execute(q, args)]
@@ -6697,7 +6798,7 @@ def cmd_access_apply(a):
 PANEL_USER = "vpnadmin"
 PANEL_CMDS = {"status", "list", "show", "move", "rename", "log", "conf", "qr", "server", "config", "history", "visits",
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
-PANEL_SUBCMDS = {"location": {"add", "set", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rm", "device-check", "device-conf"}, "site": {"add", "set", "rm", "list", "grant", "revoke"}, "tcp": {"add", "set", "rm", "allow", "deny", "list"},
+PANEL_SUBCMDS = {"location": {"add", "set", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rm", "device-check", "device-conf"}, "site": {"add", "set", "rm", "restore", "list", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "allow", "deny", "list"},
              "notify": {"show", "set", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "access": {"apply"}}
 PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
@@ -6959,6 +7060,9 @@ def main():
     p = site.add_parser("rm", help=T("видалити сайт"))
     p.add_argument("name")
     p.set_defaults(f=cmd_site_rm)
+    p = site.add_parser("restore", help=T("повернути щойно видалений сайт разом із доступами (10 хв)"))
+    p.add_argument("name")
+    p.set_defaults(f=cmd_site_restore)
     p = site.add_parser("list", help=T("список сайтів"))
     p.add_argument("--json", action="store_true")
     p.set_defaults(f=cmd_site_list)
@@ -7018,6 +7122,9 @@ def main():
     p = tc.add_parser("rm", help=T("видалити сервіс"))
     p.add_argument("name")
     p.set_defaults(f=cmd_tcp_rm)
+    p = tc.add_parser("restore", help=T("повернути щойно видалений сервіс разом із доступами (10 хв)"))
+    p.add_argument("name")
+    p.set_defaults(f=cmd_tcp_restore)
     for n, deny in (("allow", False), ("deny", True)):
         p = tc.add_parser(n, help=T("дати доступ ключам") if not deny else T("забрати доступ"))
         p.add_argument("name")

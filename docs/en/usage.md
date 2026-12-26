@@ -53,6 +53,7 @@ sudo wgctl site add ha http://192.168.1.12:8123 --upstream-host     # backend ex
 sudo wgctl site list
 sudo wgctl site set nas --backend http://192.168.1.10:5001
 sudo wgctl site rm nas
+sudo wgctl site restore nas            # bring it back within 10 min, with its access
 ```
 
 The site is `https://nas.<domain>`. A backend is always an IPv4 address (no host names, so DNS tricks cannot point a site somewhere else; the exception is an [external backend](#external-backend)): inside a location's networks, a device with a key, or the VPS itself (`http://127.0.0.1:3000`). Sites on the VPS itself need no location: on the overview map they sit on their own "This VPS" planet. On the VPS only ports from 1024 are allowed, except Caddy's admin API (2019), the panel (8090) and the TCP service ports (2201–2999).

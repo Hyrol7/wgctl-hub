@@ -65,7 +65,7 @@ Full guide: [installation](docs/en/install.md) · [locations and routers](docs/e
 |---|---|
 | ![Overview, dark theme](docs/img/overview-dark.png) | ![Overview on a phone](docs/img/mobile.png) |
 
-![Server page](docs/img/server.png)
+![Access page](docs/img/access.png)
 
 ## Updating
 
@@ -84,8 +84,8 @@ English and Ukrainian: choose on the **Settings** page of the panel or with `sud
 ## Development
 
 ```bash
-pip install pytest pyflakes
-python3 -m pytest -q tests          # runs the CLI and the panel in a throw-away root, no root needed
+pip install pytest pytest-xdist pyflakes
+python3 -m pytest -q -n auto tests          # runs the CLI and the panel in a throw-away root, no root needed
 python3 tools/i18n.py check
 ```
 
