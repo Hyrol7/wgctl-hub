@@ -566,7 +566,7 @@ def test_sso_oidc_clients(hub_en):
     st = hub_en.state()["sso"]["oidc"]
     assert st["enabled"] and "BEGIN PRIVATE KEY" in st["key"] and len(st["hmac"]) >= 64
     dropin = hub_en.read("/etc/systemd/system/authelia.service.d/wgctl-oidc.conf")
-    assert "ExecStart=\n" in dropin and "--config /etc/authelia/configuration.yml --config /etc/authelia/oidc.yml" in dropin.replace(str(hub_en.root), "")
+    assert "ExecStart=\n" in dropin and "--config /etc/authelia/configuration.yml --config /etc/authelia/wgctl.yml --config /etc/authelia/oidc.yml" in dropin.replace(str(hub_en.root), "")
     assert hub_en.read("/etc/authelia/oidc.yml").strip().endswith("{}")      # no clients yet: nothing for Authelia
     out = hub_en.run("sso", "oidc", "client", "add", "grafana", "--redirect", "https://grafana.example.net/cb",
                      "--allow", "bob,group:ops").stdout
@@ -615,7 +615,7 @@ notifier: {{filesystem: {{filename: '{d}/n.txt'}}}}
         assert r.returncode == 0, r.stdout + r.stderr
     hub_en.run("sso", "oidc", "client", "rm", "spa")
     hub_en.run("sso", "oidc", "off")
-    assert not (hub_en.root / "etc/systemd/system/authelia.service.d/wgctl-oidc.conf").exists()
+    assert "oidc.yml" not in hub_en.read("/etc/systemd/system/authelia.service.d/wgctl-oidc.conf")
     assert "grafana" in hub_en.state()["sso"]["oidc"]["clients"]
 
 

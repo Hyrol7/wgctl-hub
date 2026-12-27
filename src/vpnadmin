@@ -5646,7 +5646,7 @@ class H(http.server.BaseHTTPRequestHandler):
         else:
             mfa = [self.card(T("Другий фактор (2FA)"), T("Не потрібен: досить пароля. Якщо ввімкнути, при наступному вході користувач додасть код із застосунку або ключ доступу. Одноразовий код для цього Authelia надсилає поштою або пише у свій файл сповіщень на сервері."),
                              first + f'<div class="mms">{self.bform(s, "mfa_on", T("Вимагати 2FA"), "btn")}{self.go("#reset2fa", T("Скинути, якщо загублено"))}</div>')]
-        mfa.append(code("reset2fa", "reset2fa", T("Скинути другий фактор"), "warn", T("Коди й ключі доступу буде видалено, при наступному вході користувач додасть їх знову.")))
+        mfa.append(code("reset2fa", "reset2fa", T("Скинути другий фактор"), "warn", T("Коди й ключі доступу буде видалено, при наступному вході користувач додасть їх знову. Усі користувачі SSO увійдуть заново.")))
         by = {c["name"]: c for c in clients}
         klines = "".join(f'<div class="ln"><a class="when" href="/c/{e(k)}">{e(k)}</a><span class="muted">{e(by[k].get("note") or "")}</span>'
                          f'<span class="muted small">{T("онлайн") if by[k]["online"] else ago(by[k]["last_seen"])}</span></div>' for k in u["keys"] if k in by)
@@ -5659,7 +5659,7 @@ class H(http.server.BaseHTTPRequestHandler):
             T("Вхід"), T("Як людина входить і чи були невдалі спроби."),
             self.card(T("Останні входи"), "", f'<div class="lines hist ins">{lines}</div>' if lines else f'<p class="muted">{T("У журналі входів ще немає.")}</p>',
                       f'<a class="btn" data-variant="outline" data-size="sm" href="/log?obj=users/{name}">{T("Журнал користувача")}</a>'),
-            self.card(T("Пароль"), T("Задайте свій або згенеруйте новий: він покажеться один раз."), "", self.go("#password", T("Змінити пароль"))),
+            self.card(T("Пароль"), T("Задайте свій або згенеруйте новий: він покажеться один раз. Після зміни всі користувачі SSO входять знову, щоб відкриті за старим паролем сесії закрилися."), "", self.go("#password", T("Змінити пароль"))),
             self.modal("password", T("Змінити пароль"), form("password", f'<label class="f" for="up">{T("Новий пароль (порожньо — згенерувати)")}</label><input type="password" id="up" name="password" minlength="10" maxlength="256" autocomplete="new-password">'
                                                              f'<div class="row"><button class="btn" data-tone="warn">{T("Змінити пароль")}</button></div>')),
             *mfa) + self.group(

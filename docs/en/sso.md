@@ -7,7 +7,9 @@ wgctl only configures Caddy. The portal itself is installed separately; the step
 ## What wgctl does
 
 - `sudo wgctl site set NAS --sso on|off` turns the check on or off for a site, on the VPN path and on the public one (with `--paths` the check sits inside the allowed paths).
-- Before the check Caddy removes `Remote-User`, `Remote-Groups`, `Remote-Email`, `Remote-Name` from the request; after sign-in only the portal sets them. The backend can trust them to know who came. On a site without SSO they are removed as well.
+- Before the check Caddy removes `Remote-User`, `Remote-Groups`, `Remote-Email`, `Remote-Name` from the request; after sign-in only the portal sets them. The backend can trust them to know who came. On a site without SSO they are removed as well, and so are the spellings with `_` (`Remote_User`), which PHP and Python applications cannot tell apart.
+- The session cookie of Authelia stays at the hub: no backend gets it, whether the site has SSO or not. Whoever has that cookie is signed in as its owner on every site.
+- A password in the `Authorization` header does not sign in to an SSO site. The header goes to the backend unchanged, so tokens of the application itself work.
 - `sudo wgctl sso` shows the portal address and the sites with SSO; `sudo wgctl sso --backend 127.0.0.1:9091` changes the address. The portal must run on the VPS itself (`127.0.0.1`).
 - A site with an external backend (`--external`) and the portal's own site cannot be put behind SSO.
 
@@ -52,6 +54,8 @@ wgctl only configures Caddy. The portal itself is installed separately; the step
        email: admin@example.com
        groups: ['admins']
    ```
+
+   wgctl adds `/etc/authelia/wgctl.yml` by itself: Authelia reads the users again after every change and asks for them at every request, and passwords are changed only in wgctl.
 
 5. Start and check: `sudo authelia validate-config --config /etc/authelia/configuration.yml`, then `sudo systemctl enable --now authelia` and `curl -s 127.0.0.1:9091/api/health`.
 
@@ -169,7 +173,9 @@ wgctl writes the `identity_providers.oidc` section to its own file `/etc/autheli
 
 **Who may sign in.** `--site SITE` lets in the same people as that SSO site, and the Access page then gives both with one cell. Or a list of its own: `--allow "anna,group:ops"` when adding, or `sudo wgctl sso oidc client set ID --allow ...`; without a list, every SSO user. Everyone else is refused by Authelia and never reaches the application. A new secret: `client set ID --new-secret` (the old one stops working at once). The same in the panel: SSO users → *Applications (OIDC)*; turning on, a new secret and deleting need a code.
 
-The application gets `preferred_username` (the login), `name`, `email` and `groups`, including the role, in the ID token. Tie the account in the application to `sub` or `preferred_username`.
+The application gets `preferred_username` (the login), `name`, `email` and `groups` in the ID token. For an application linked to a site (`--site`) the groups are the ones of that site; without a link they are the user's own role and groups. An application that checks the granted scopes strictly will see `wgctl_groups` there instead of `groups`; if it refuses to sign in because of that, unlink it (`--site none`). Per-site groups need Caddy 2.8 or newer. Tie the account in the application to `sub` or `preferred_username`. Do not give the login of a removed person to somebody else: applications would take the new user for the old one.
+
+**Ending access.** A disabled or removed user is out of the SSO sites at once and cannot sign in to an application again. A session already open in an application outside the hub is its own: end it there. A token it already has works for up to an hour. A new password or a reset of the second factor restarts Authelia, so everyone signs in again and no old session survives.
 
 ## Good to know
 

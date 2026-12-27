@@ -17,6 +17,21 @@
   place could have given a broken-in Authelia root's write access. Links are no longer followed.
 - Security: `Remote-User`, `Remote-Groups`, `Remote-Email` and `Remote-Name` from a visitor are removed on sites without SSO too, so nobody can
   call himself an admin to an application that trusts them.
+- Audit of SSO and OIDC against a real Authelia and Caddy:
+  - Security: every site of the domain received the session cookie of Authelia, so a broken-in backend could enter the other sites as its
+    visitors. The cookie now stays at the hub.
+  - Security: `Remote_User` and the like (with `_`) from a visitor are removed: PHP and Python applications read them as `Remote-User`.
+  - Security: a visitor could hide `Remote-User` or `Remote-Groups` from the backend by naming them in `Connection`.
+  - Security: an application linked to a site got the user's groups of the hub, not of the site: a `viewer` there who is `admin` on the hub
+    came as `admin`. It now gets the groups of its site.
+  - Security: with the configuration of the guide a disabled user, a removed one or an old password worked until Authelia restarted. wgctl now
+    adds `/etc/authelia/wgctl.yml`, and such changes count at once. Authelia restarts once after the update.
+  - Security: a new password and a reset of the second factor end the sessions opened before (of all users: Authelia cannot end only one).
+  - Security: two users cannot have the same email, since applications may tie accounts to it.
+  - A password in `Authorization` no longer signs in to an SSO site; it used to go on to the backend.
+  - Fixed: a grant "as in the profile" next to a grant for everyone kept the groups of the wider one.
+  - The guides tell how access ends in applications outside the hub.
+- The home page and the pages shown instead of a site have the logo and the icon of the panel, also in the festive look.
 - `--log hide-path` also drops the `Referer` and `Location` headers, which repeated the hidden address in the log.
 - The panel compresses its pages (three to ten times smaller), and several pages and the quick search read the hub's data at once.
 - The pages the hub shows instead of a site have the font, colours and shapes of the panel. Their font is at `/.wgctl-font/` of every address.
