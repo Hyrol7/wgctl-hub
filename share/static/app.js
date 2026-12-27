@@ -49,8 +49,9 @@ if(a.nodeType!==1){if(a.data!==b.data){var tick=L.ago&&a.data.indexOf(L.ago)>=0&
 if(a.dataset&&a.dataset.dirty||a.nodeType===1&&a.hasAttribute('data-lv')&&a.getAttribute('data-lv')===b.getAttribute('data-lv'))return;
 if(a._loaded&&b.hasAttribute('data-lazy'))return;
 if(a.nodeName==='DIALOG'&&a.open&&$('[data-dirty]',a))return;
-var i,at;for(i=a.attributes.length-1;i>=0;i--){at=a.attributes[i].name;if(!KEEP[at]&&!b.hasAttribute(at))a.removeAttribute(at)}
-for(i=0;i<b.attributes.length;i++){at=b.attributes[i];if(!KEEP[at.name]&&a.getAttribute(at.name)!==at.value)a.setAttribute(at.name,at.value)}
+/* a lane of the map keeps its state: taken away and put back, it would start its run anew at every refresh */
+var i,at,lane=a.hasAttribute('data-flow')&&['data-flow','data-i'].every(function(k){return a.getAttribute(k)===b.getAttribute(k)});if(!lane){for(i=a.attributes.length-1;i>=0;i--){at=a.attributes[i].name;if(!KEEP[at]&&!b.hasAttribute(at))a.removeAttribute(at)}
+for(i=0;i<b.attributes.length;i++){at=b.attributes[i];if(!KEEP[at.name]&&a.getAttribute(at.name)!==at.value)a.setAttribute(at.name,at.value)}}
 if(a.hasAttribute('data-chart'))return;
 if(a.nodeName==='TEXTAREA'){if(a.defaultValue!==b.defaultValue)a.defaultValue=b.defaultValue;return}
 if(a.isEqualNode(b))return;
@@ -83,16 +84,20 @@ box.addEventListener('pointerenter',function(){over=true;$$('.tst',box).forEach(
 box.addEventListener('pointerleave',function(){over=false;$$('.tst',box).forEach(run1)});
 $$('.tst',box).forEach(function(t){var w=$('span',t);t._x=w?w.textContent:'';arm(t)});
 var ICON={ok:'circle-check',bad:'circle-x',warn:'alert-triangle',info:'info-circle'};
-var card=function(cls,text){var t=el(d,'div','tst '+cls),k=cls.split(' ')[0],m=/^(.{6,90}?[.!?:])\s+(\S[^]*)$/.exec(text),w=el(d,'span');t.appendChild(/\brun\b/.test(cls)?el(d,'i','sp'):glyph(ICON[k]||ICON.info));
+/* under the icon: the time, and the date when it was not today; "at" is dd.mm.yyyy hh:mm */
+var stampNow=function(){var n=new Date(),z=function(x){return ('0'+x).slice(-2)};return z(n.getDate())+'.'+z(n.getMonth()+1)+'.'+n.getFullYear()+' '+z(n.getHours())+':'+z(n.getMinutes())};
+var stamp=function(ico,at){var i=el(d,'div','tst-i'),now=stampNow();at=at||now;i.appendChild(ico);i.appendChild(el(d,'time','',at.slice(11)));
+if(at.slice(0,10)!==now.slice(0,10))i.appendChild(el(d,'time','',at.slice(0,5)));i.title=at;return i};
+var card=function(cls,text,at){var t=el(d,'div','tst '+cls),k=cls.split(' ')[0],m=/^(.{6,90}?[.!?:])\s+(\S[^]*)$/.exec(text),w=el(d,'span');t.appendChild(stamp(/\brun\b/.test(cls)?el(d,'i','sp'):glyph(ICON[k]||ICON.info),at));
 w.appendChild(el(d,'b','',m?m[1]:text));if(m)w.appendChild(d.createTextNode(' '+m[2]));t.appendChild(w);return t};
 var say=function(cls,text,ms){var t=card(cls,text),x=el(d,'button','tst-x');x.type='button';x.setAttribute('aria-label',L.close);x.appendChild(glyph('x'));t.appendChild(x);
-if(cls==='bad')WG.local.unshift({t:'',k:'bad',x:text});return toast(t,ms)};WG.say=say;
+if(cls==='bad')WG.local.unshift({t:stampNow(),k:'bad',x:text});return toast(t,ms)};WG.say=say;
 var takeToasts=function(doc){return $$('.toasts .tst',doc).map(function(t){t.remove();return d.importNode(t,true)})};
 var bell=function(on){$$('[data-bell]').forEach(function(b){b.classList.toggle('new',on)})};
 /* the bell: the last messages of this session, kept by the server */
 var notes=function(){bell(false);read0('/api/notes').then(function(l){var g=dialog(d,'m-notes',L.notes),b=$('.mdl-b',g);g.classList.add('notes');g.setAttribute('data-once','');
 l=WG.local.concat(l).slice(0,50);if(!l.length)b.appendChild(el(d,'p','muted',L.nonotes));
-l.forEach(function(n){var t=card(n.k,n.x);if(n.t){var m=el(d,'time','',n.t);$('span',t).appendChild(d.createElement('br'));$('span',t).appendChild(m)}b.appendChild(t)});
+l.forEach(function(n){b.appendChild(card(n.k,n.x,n.t))});
 body.appendChild(g);g.showModal()}).catch(function(e){say('bad',L.fail)})};
 var read0=function(u){return fetch(u,{credentials:'same-origin'}).then(function(r){if(!r.ok||r.redirected)throw r;return r.json()})};
 
@@ -120,7 +125,7 @@ var agos=[],clock=function(){agos=[];if(bare||!AGO.length)return;var w=d.createT
 setInterval(function(){if(d.hidden)return;var now=Date.now();agos.forEach(function(n){if(n._at===undefined||n._was!==n.data){n._at=undefined;AGO.some(function(a){var m=a.re.exec(n.data);if(m){n._at=now-m[1]*a.k*1000;return true}});if(n._at===undefined)n._at=null}
 if(n._at!==null){var s=Math.floor((now-n._at)/1000),t=s<60?AGO[0]:s<3600?AGO[1]:AGO[2];if(t&&s<86400){AGO.some(function(a){if(a.re.test(n.data)){var v=n.data.replace(a.re,Math.floor(s/t.k)+t.end);if(v!==n.data)n.data=v;return true}})}}n._was=n.data})},1000);
 var after=function(){sites();if(WG.charts)WG.charts();tabs();lists();WG.show();clock();d.dispatchEvent(new Event('wg:live'))};
-var menu=function(doc){['.net','.nav','.tabbar'].forEach(function(q){var a=$(q),b=$(q,doc);if(a&&b)morph(a,b)})};
+var menu=function(doc){['.side .brand','.mobilebar .brand','.net','.nav','.tabbar'].forEach(function(q){var a=$(q),b=$(q,doc);if(a&&b)morph(a,b)})};
 var apply=function(doc){takeToasts(doc).forEach(function(t){toast(t)});var m=$('.main'),n=$('.main',doc);if(!m||!n||going)return;menu(doc);
 var tb=$('.toasts',n);if(tb)tb.remove();enhance(n);morph(m,n);d.title=doc.title;body.className=doc.body.className;after()};
 
@@ -129,7 +134,7 @@ var secs=function(){return $$('.set-sec')},active=null;
 var tabs=function(){var all=secs();if(!all.length)return;var id=location.hash.slice(1),t=id&&d.getElementById(id);
 var on=t&&t.closest('.set-sec')||(active&&all.filter(function(s){return s.id===active})[0])||all[0];active=on.id;
 all.forEach(function(s){s.classList.toggle('on',s===on)});
-$$('.subnav a').forEach(function(a){a.classList.toggle('on',a.hash==='#'+on.id)});
+$$('.subnav a').forEach(function(a){var c=a.hash==='#'+on.id;a.classList.toggle('on',c);if(c)a.parentNode.scrollLeft=a.offsetLeft-60});
 if(on.hasAttribute('data-lazy')&&!on._loaded)part(on)};
 var part=function(s,bg){if(s._busy)return Promise.resolve();s._busy=true;var u=new URL(location.href);u.searchParams.set('part',s.id);u.hash='';
 return read(u,bg?BG():{}).then(function(x){takeToasts(x.doc).forEach(function(t){toast(t)});var n=$('.set-sec',x.doc);if(n){enhance(x.doc.body);s._loaded=true;morph(s,n);s.classList.add('on');sites();WG.charts()}})
@@ -155,8 +160,9 @@ d.addEventListener('visibilitychange',function(){if(bare||!body.hasAttribute('da
 var src=null,live=0,ver=null,heard=0,tries=0,due=0,P={};WG.live=P;
 var unit=function(v){var u=['B','KiB','MiB','GiB','TiB'],i=0;while(v>=1000&&i<4){v/=1024;i++}return (i?v.toFixed(v<10?1:0):Math.round(v))+' '+u[i]+L.ps};
 var speed=function(k){if(k!=='*')return P[k]&&[P[k][3],P[k][4]];var a=0,b=0,n=0;Object.keys(P).forEach(function(x){if(x[0]!=='c')return;n++;a+=P[x][3];b+=P[x][4]});return n?[a,b]:null};WG.speed=speed;WG.unit=unit;
+var glue=function(n){return unit(n).replace(' ','\u00a0').replace('/','/\u2060')};
 /* ↓ what the hub receives, ↑ what it sends, as in the tables */
-WG.show=function(){$$('[data-lv]').forEach(function(e){var k=e.getAttribute('data-lv'),v=live===1&&speed(k),t=v&&(k==='*'||v[0]+v[1]>0)?'↓ '+unit(v[0])+'  ↑ '+unit(v[1]):'';if(e.textContent!==t)e.textContent=t})};
+WG.show=function(){$$('[data-lv]').forEach(function(e){var k=e.getAttribute('data-lv'),v=live===1&&speed(k),t=v&&(k==='*'||v[0]+v[1]>0)?'↓\u00a0'+glue(v[0])+'  ↑\u00a0'+glue(v[1]):'';if(e.textContent!==t)e.textContent=t})};
 var unplug=function(){if(src){src.close();src=null}clearTimeout(due);due=0};
 var plug=function(){if(src||bare||d.hidden||!window.EventSource||!body.hasAttribute('data-live'))return;src=new EventSource('/api/live');heard=Date.now();
 src.onmessage=function(ev){var j=JSON.parse(ev.data);heard=Date.now();tries=0;if(j.off){if(live!==-1){live=-1;WG.show();next()}return}
@@ -166,13 +172,34 @@ if(j.v){if(ver&&ver!==j.v&&!due)due=setTimeout(function(){due=0;refresh()},400);
 src.addEventListener('bye',function(){unplug();d.dispatchEvent(new Event('wg:bye'))});
 src.onerror=function(){unplug();if(live!==-1){live=-1;WG.show();next()}setTimeout(plug,Math.min(60000,2000*Math.pow(2,tries++)))}};
 d.addEventListener('wg:lost',function(){bare=true;unplug()});
-/* the last minute of traffic on the overview, and the links of the map that carry some right now */
-var H=[],MIN=60;
-var now=function(){var on=live===1,v=on&&speed('*');
-$$('.flow').forEach(function(l){var s=on&&speed(l.getAttribute('data-flow')),x=s&&s[0]+s[1]>=1000;l.classList.toggle('on',!!x);l.classList.toggle('fast',!!x&&s[0]+s[1]>5e5)});
-$$('[data-now]').forEach(function(b){b.hidden=!v;if(!v)return;var top=Math.max.apply(0,H.map(function(p){return Math.max(p[0],p[1])}).concat(2000));
-$$('path',b).forEach(function(p,i){p.setAttribute('d',H.map(function(q,j){return (j?'L':'M')+((MIN-H.length+j)*300/(MIN-1)).toFixed(1)+' '+(42-40*q[i]/top).toFixed(1)}).join(''))})})};
-d.addEventListener('wg:tick',function(){var v=speed('*');H.push(v||[0,0]);if(H.length>MIN)H.shift();now()});d.addEventListener('wg:live',now);
+/* the last minute of traffic, and the links of the map: a lane per direction, wider and quicker with more traffic */
+var H={},MIN=60,calm=matchMedia('(prefers-reduced-motion:reduce)');
+var spark=function(box,q){var top=Math.max.apply(0,q.map(function(p){return Math.max(p[0],p[1])}).concat(2000));
+$$('path',box).forEach(function(p,i){p.setAttribute('d',q.map(function(v,j){return (j?'L':'M')+((MIN-q.length+j)*300/(MIN-1)).toFixed(1)+' '+(32-30*v[i]/top).toFixed(1)}).join(''))})};
+var lanes=function(tick){$$('.flow').forEach(function(l){var s=live===1&&speed(l.getAttribute('data-flow')),v=s?s[+l.getAttribute('data-i')]:0;
+if(v>=1000)l._n=3;else if(tick||!s)l._n=s?(l._n||0)-1:0;l.classList.toggle('on',l._n>0);if(v<1000)return;
+var k=Math.min(4,Math.log(v/1000)/Math.LN10);l.style.strokeWidth=(2.5+(l.closest('.msys')?.8:1.4)*k).toFixed(1);
+if(!calm.matches&&l.getAnimations)l.lastChild.getAnimations().forEach(function(a){if(a.animationName==='flow')a.updatePlaybackRate(.8+.5*k)})})};
+var now=function(tick){lanes(tick===true);$$('[data-now]').forEach(function(b){spark(b,H['*']||[])});tip()};
+d.addEventListener('wg:tick',function(){Object.keys(P).concat('*').forEach(function(k){var q=H[k]||(H[k]=[]);q.push(speed(k)||[0,0]);if(q.length>MIN)q.shift()});now(true)});
+d.addEventListener('wg:live',now);
+/* the map does not move while it is scrolled out of sight */
+var seen=null,eye=window.IntersectionObserver&&new IntersectionObserver(function(l){h.classList.toggle('map-away',!l[l.length-1].isIntersecting)});
+var watch=function(){var m=$('.map-card');if(!eye||m===seen)return;eye.disconnect();h.classList.remove('map-away');seen=m;if(m)eye.observe(m)};d.addEventListener('wg:live',watch);watch();
+
+/* a place on the map that is pointed at: its name, state and live numbers */
+var spot=null;
+var tip=function(){var m=$('.map'),b=m&&$('.map-tip',m);if(spot&&!spot.isConnected)spot=null;if(!spot||!m){if(b)b.classList.remove('on');return}
+if(!b){b=el(d,'div','map-tip');b.setAttribute('aria-hidden','true');b.innerHTML='<b></b><span></span><dl><dt class="t0"></dt><dd></dd><dt class="t1"></dt><dd></dd></dl><svg viewBox="0 0 300 34" preserveAspectRatio="none"><path class="cl c1"/><path class="cl c2"/></svg><small></small>';
+$$('dt',b)[0].textContent=L.tohub;$$('dt',b)[1].textContent=L.fromhub;m.appendChild(b)}
+var k=spot.getAttribute('data-k'),v=k&&live===1&&speed(k),q=P[k],dd=$$('dd',b),size=function(n){return unit(n).replace(L.ps,'')};
+$('b',b).textContent=spot.getAttribute('data-t');$('span',b).textContent=spot.getAttribute('data-s');$('dl',b).hidden=!v;$('svg',b).toggleAttribute('hidden',!v);
+if(v){dd[0].textContent=unit(v[0]);dd[1].textContent=unit(v[1]);spark(b,H[k]||[])}
+$('small',b).textContent=v&&q?L.total+': ↓ '+size(q[1])+'  ↑ '+size(q[2]):'';
+var c=($('.pl,.hubr,.dv,.dt',spot)||spot).getBoundingClientRect(),o=m.getBoundingClientRect(),x=c.left+c.width/2-o.left,y=c.top-o.top-b.offsetHeight-10;
+if(c.top-b.offsetHeight<10)y=c.bottom-o.top+10;b.style.left=Math.max(4,Math.min(o.width-b.offsetWidth-4,x-b.offsetWidth/2))+'px';b.style.top=y+'px';b.classList.add('on')};
+var point=function(ev){var a=ev.target.closest&&ev.target.closest('.map a[data-t]');if(a!==spot){spot=a;tip()}};
+d.addEventListener('pointerover',point);d.addEventListener('focusin',point);d.documentElement.addEventListener('pointerleave',function(){spot=null;tip()});
 
 /* ---- lists: search as you type, tables sorted by a click on a heading; both survive the background refresh ---- */
 var ORD={};
@@ -259,7 +286,7 @@ if(u.hash&&$('.set-sec')){ev.preventDefault();history.pushState(null,'',u);tabs(
 return}
 if(a.target==='_blank'||a.hasAttribute('download'))return;ev.preventDefault();go(u,true)});
 /* a click on the backdrop closes a dialog, unless something was typed in it */
-d.addEventListener('pointerdown',function(ev){var g=ev.target;if(g.nodeName==='DIALOG'&&g.classList.contains('mdl')&&!$('[data-dirty]',g)&&!g.hasAttribute('data-once')){
+d.addEventListener('pointerdown',function(ev){var g=ev.target;if(g.nodeName==='DIALOG'&&g.classList.contains('mdl')&&!$('[data-dirty]',g)&&(!g.hasAttribute('data-once')||g.id==='m-notes')){
 var r=g.getBoundingClientRect();if(ev.clientX<r.left||ev.clientX>r.right||ev.clientY<r.top||ev.clientY>r.bottom)shut(g)}});
 addEventListener('hashchange',function(){tabs();fromHash()});
 
@@ -315,12 +342,15 @@ if(side)tips();
 d.addEventListener('click',function(ev){var t=ev.target;
 if(t.closest('.theme')){var on=!h.classList.contains('dark'),dev=matchMedia('(prefers-color-scheme:dark)').matches;
 h.classList.toggle('dark',on);h.classList.toggle('light',!on);save('vpnadmin-theme',on===dev?'':on?'dark':'light');return}
-if(t.closest('.fold')){save('vpnadmin-rail',h.classList.toggle('rail')?'1':'');tips();return}
+if(t.closest('.fold')){$('.me').open=false;save('vpnadmin-rail',h.classList.toggle('rail')?'1':'');tips();return}
 if(!side)return;
+/* the user's menu closes on a click anywhere else */
+var me=$('.me[open]');if(me&&!t.closest('.me'))me.open=false;
 /* without JS the link opens the menu through :target */
 if(t.closest('[data-burger]')){ev.preventDefault();side.classList.toggle('open');return}
 if(t.closest('.side-close')){ev.preventDefault();side.classList.remove('open');if(location.hash==='#side')history.replaceState(null,'',location.pathname+location.search);return}
 if(side.classList.contains('open')&&!side.contains(t))side.classList.remove('open')},true);
+d.addEventListener('keydown',function(ev){var me=ev.key==='Escape'&&$('.me[open]');if(me){me.open=false;$('summary',me).focus()}});
 /* quick search: pages, keys, sites, services, locations, users from /api/search (session cookie) */
 var dlg=$('dialog.cmd');if(!dlg||!dlg.showModal)return;var q=$('.cmd-q',dlg),ul=$('.cmd-l',dlg),none=$('.cmd-e',dlg),data=null,cur=0,shown=[];
 var open1=function(x){dlg.close();WG.go(new URL(x.u,location.href))};
@@ -359,8 +389,8 @@ if(o.allowCredentials)pk.allowCredentials=ids(o.allowCredentials);return navigat
 var asr=function(c){var r=c.response;return {id:c.id,cdj:b2u(r.clientDataJSON),ad:b2u(r.authenticatorData),sig:b2u(r.signature),
 uh:r.userHandle&&r.userHandle.byteLength?b2u(r.userHandle):''}};
 var say=function(box,msg){if(box){box.textContent=msg||'';box.hidden=!msg}};
-/* a cancelled or timed-out browser prompt is not an error worth a message */
-var oops=function(box){return function(e){say(box,e&&e.name==='NotAllowedError'?'':(e&&(e.error||e.message))||'Error')}};
+/* a cancelled or timed-out browser prompt is not an error worth a message; InvalidStateError: this device already holds one of the listed keys */
+var oops=function(box){return function(e){var n=e&&e.name,l=WG.L||{};say(box,n==='NotAllowedError'?'':n==='InvalidStateError'&&l.wahave||(e&&(e.error||e.message))||'Error')}};
 var wl=d.querySelector('[data-wa-login]'),nx=d.querySelector('input[name=next]');
 if(wl){wl.hidden=false;var lb=wl.querySelector('[data-wa-login-btn]'),lbox=wl.querySelector('.wa-err');
 /* "full": the key is the second factor, login and password go with it */
@@ -578,9 +608,14 @@ var out=function(){gone=true;clearTimeout(timer);d.documentElement.classList.add
 var lost=function(){if(gone)return;gone=true;d.dispatchEvent(new Event('wg:lost'));clearTimeout(timer);var b=d.body;[].slice.call(d.querySelectorAll('dialog[open]')).forEach(function(x){x.close()});
 b.textContent='';b.className='bare';b.removeAttribute('data-live');d.title=L.lost;d.documentElement.classList.remove('locked');
 var w=d.createElement('div'),p=d.createElement('div'),h=d.createElement('h2'),q=d.createElement('p');w.className='login';p.className='panel';
-h.textContent=L.lost;q.textContent=L.lost2;p.setAttribute('role','alert');p.appendChild(h);p.appendChild(q);w.appendChild(p);b.appendChild(w);
-var back=function(){ask('/logout',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:csrf,why:'tunnel'}).toString()})
-.then(function(r){if(r.status>=500)throw r;location.replace(WG.login())}).catch(function(){setTimeout(back,3000)})};back()};
+h.textContent=L.lost;q.textContent=L.lost2;p.setAttribute('role','alert');var k=d.createElement('button');k.type='button';k.className='btn';k.textContent=L.retry;p.appendChild(h);p.appendChild(q);p.appendChild(k);w.appendChild(p);b.appendChild(w);
+/* outside the VPN the hub drops every request, and the browser logs each one as an error: ask rarely, only while the page is
+   seen, stop after eight tries; coming back to the tab, a new network and the button ask again */
+var n=0,again,asking=false;
+var back=function(){if(asking)return;asking=true;clearTimeout(again);k.classList.add('busy');ask('/logout',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:csrf,why:'tunnel'}).toString()})
+.then(function(r){if(r.status>=500)throw r;location.replace(WG.login())}).catch(function(){asking=false;k.classList.remove('busy');if(++n<8&&!d.hidden)again=setTimeout(back,Math.min(60000,1500*Math.pow(2,n)))})};
+k.addEventListener('click',back);addEventListener('online',function(){n=0;back()});addEventListener('focus',back);
+d.addEventListener('visibilitychange',function(){if(d.hidden)clearTimeout(again);else back()});if(!d.hidden)back()};
 var plan=function(ms){clearTimeout(timer);if(!gone)timer=setTimeout(beat,ms)};
 var beat=function(stay){if(busy||gone)return;busy=true;clearTimeout(timer);
 ask('/api/session',{headers:{'X-Refresh':stay===true||(!d.hidden&&!WG.idle())?'active':'idle'}}).then(function(r){

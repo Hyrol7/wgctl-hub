@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.19.0
+
+- **Overview** keeps general facts at the top: devices, locations, sites, the certificate and four tiles of the server.
+  Everything that needs a person is in one wide block, "Needs attention": what happened, what it means, how to fix it and
+  a link there. It covers services of the VPS, locations, sites, keys, the disk, memory, updates, backups, the certificate,
+  notifications and recovery codes. Several sites down in one place are one line; advice is listed apart.
+- A phone gets a simpler map instead of a list; the list opens under it.
+- The menu says "failure", not "attention", when a site does not respond.
+- **Devices on the map**: the colour and the sign say the role (admin, server, client), a pulsing ring says the state: green
+  online, orange needs attention, red a problem. A device that is not connected is pale and has no ring.
+- **Locations on the map** are cards: the name and a mark per site or service, each a link; what does not answer is named beside the card.
+- **Network map**: a lane per direction (to the hub, from the hub): a pale band with dashes running the way the data goes, wider and quicker with more traffic. Pointing at the
+  hub, a location or a device shows its live speed, the last minute and the total.
+- The map holds up to seven locations; with more, those in trouble come first and the last card stands for the rest. It does
+  not move while it is scrolled out of sight, and a background refresh no longer restarts the running lines.
+- **The name of the hub** is set in Settings → Name and language, or with `wgctl config --brand "My VPN"`. It is in the menu,
+  on the browser tab, on the sign-in page, on the SSO home page and in notifications.
+- The bottom of the menu is one button with your login; theme, folding and sign-out are in its menu. The bell moved to the top.
+- "Recent notifications" closes on a click outside it, and every card has the colour of its kind.
+- Adding a sign-in key on a device that already has one (iCloud Keychain shares it between a Mac and an iPhone) says so,
+  instead of "The object is in an invalid state".
+- On a phone the tabs of Settings are one row that scrolls and no longer cover the page.
+- Notification cards show the time under the icon, in the log also the date of older ones.
+- The page "VPN connection lost" no longer fills the browser console with errors: it asks the hub rarely and only while it is
+  seen, stops after a few minutes, and has a "Check the connection" button.
+- Filters and tabs are separate buttons with a border; the chosen one is solid.
+- **The log is a page of its own** in the menu, with the same filters. Old links to it on the overview lead there.
+
 ## 1.18.0
 
 - **A new look of the panel.** One menu in groups (Network, Access, System) with counters and failures, which folds to icons; a bar at the bottom of a phone. One kind of button, its colour says what it does: green adds, blue extends, shows or downloads, orange changes, red disables or deletes, black is the main action.

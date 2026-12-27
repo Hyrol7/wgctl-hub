@@ -123,7 +123,7 @@ def test_negative_content_length(panel):
 
 def test_pages_render_in_english(panel):
     c, _ = logged_in(panel)
-    for p in ("/", "/?cat=security", "/keys", "/keys?f=online", "/keys?f=server", "/keys/new", "/sites", "/s/nas",
+    for p in ("/", "/log", "/log?cat=security", "/keys", "/keys?f=online", "/keys?f=server", "/keys/new", "/sites", "/s/nas",
               "/services", "/c/phone", "/settings", "/locations", "/l/home", "/users", "/access", "/access?tab=users",
               "/access?tab=check&k=phone&s=nas"):
         st, _, t, _ = c.req("GET", p)
@@ -250,7 +250,7 @@ def test_underscore_key_on_site_and_log_pages(panel):
     c, tok = logged_in(panel)
     c.req("POST", "/access/apply", {"csrf": tok, "tab": "keys", "on": ["key|phone|s|nas", "key|macbook_m2|s|nas"]})
     assert "nas" in panel.hub.state()["clients"]["macbook_m2"]["sites"]
-    st, _, t, _ = c.req("GET", "/?client=macbook_m2")
+    st, _, t, _ = c.req("GET", "/log?client=macbook_m2")
     assert st == 200 and "Traceback" not in t
 
 
@@ -304,7 +304,7 @@ def test_sites_page_sso_filters_and_add_form(panel):
     w = panel.hub.state()["sites"]["wiki"]
     assert w["sso"] is True and w["paths"] == ["/app/*", "/api/*"]
     st, _, t, _ = c.req("GET", "/sites?f=sso")
-    assert 'href="/sites?f=sso">SSO 2</a>' in t and ">wiki<" in t and ">nas<" in t and ">auth<" not in t
+    assert 'href="/sites?f=sso">SSO <b>2</b></a>' in t and ">wiki<" in t and ">nas<" in t and ">auth<" not in t
     st, _, t, _ = c.req("GET", "/sites")
     assert ">auth<" in t and "paths only" in t
 
@@ -395,9 +395,9 @@ def test_apps_oidc(panel):
 
 
 def test_old_addresses_redirect(panel):
-    """1.x addresses keep working: the log is on the overview, server and OIDC apps are in the settings."""
+    """Old addresses keep working: the log is a page again, server and OIDC apps are in the settings."""
     c, tok = logged_in(panel)
-    for old, new in (("/log", "/#log"), ("/log?client=phone&cat=security", "/?client=phone&cat=security#log"),
+    for old, new in (("/?client=phone&cat=security", "/log?client=phone&cat=security"),
                      ("/server", "/settings#vps"), ("/apps", "/settings#sso"), ("/new", "/keys/new"),
                      ("/?f=server", "/keys?f=server"), ("/c/phone/conf", "/c/phone")):
         st, loc, _, _ = c.req("GET", old)
@@ -408,15 +408,80 @@ def test_old_addresses_redirect(panel):
 
 
 def test_overview_is_read_only(panel):
-    """The overview shows state, server, sites, users and the log, and has no form that changes anything."""
+    """The overview: the map, the server, and what needs attention, and no form that changes anything."""
     c, _ = logged_in(panel)
     st, _, t, _ = c.req("GET", "/")
     main = t.split('<main class="main">', 1)[1].split("</main>", 1)[0]
-    assert st == 200 and 'id="log"' in main and "Network map" in main and "<table" in main
+    assert st == 200 and all(x in main for x in ("Network map", "Needs attention")) and "<table" not in main
     assert not re.search(r'<form[^>]*method="post"', main, re.I), "no POST forms on the overview"
     assert 'action="/logout"' in t, "only the sidebar has the sign-out form"
-    st, _, t, _ = c.req("GET", "/?cat=security&n=999")
-    assert st == 200 and 'class="on" href="/?cat=security#log"' in t
+    st, _, t, _ = c.req("GET", "/log?cat=security&n=999")
+    assert st == 200 and 'class="on" href="/log?cat=security"' in t
+
+
+def test_overview_attention_and_map_links(panel):
+    """A site that does not answer is named with a link; a link of the map has a lane per direction."""
+    hub = panel.hub
+    hub.run("site", "add", "wiki", "http://127.0.0.1:8800")
+    st = hub.state()
+    st["sites"]["wiki"]["health"] = {"ok": False, "ts": int(time.time())}
+    (hub.root / "etc/wgctl/state.json").write_text(json.dumps(st))
+    c, _ = logged_in(panel)                              # after the changes: the panel caches what it read
+    main = c.req("GET", "/")[2].split('<main class="main">', 1)[1]
+    for k in hub.state()["clients"]:
+        assert re.findall(rf'data-flow="c/{k}" data-i="(\d)"', main) == ["0", "1"] * 2, "to the hub and from it, on the map and on its phone version"
+        assert f'data-k="c/{k}"' in main
+    card = re.search(r'<g class="dm lc ok">.*?This VPS.*?</g>', main).group(0)
+    assert re.search(r'<a href="/s/wiki"[^>]*data-s="not responding', card)
+    assert '<circle class="dt bad"' in card and re.search(r'<text class="mi bad"[^>]*>wiki<', main), "red on the card and named beside it"
+    assert re.search(r'<div class="pb bad">.*?Site wiki does not respond.*?href="/s/wiki"', main)
+
+
+def test_map_with_more_locations_than_places(panel):
+    """No card is drawn over another: the last one stands for the rest, a silent location is always seen."""
+    st = panel.hub.state()
+    base = st["locations"]["home"]
+    for i in range(9):
+        st["locations"][f"branch{i}"] = {**base, "title": f"Branch {i}", "ip": f"10.9.0.{230 + i}", "networks": [f"172.20.{i}.0/24"]}
+    (panel.hub.root / "etc/wgctl/state.json").write_text(json.dumps(st))
+    c, _ = logged_in(panel)
+    page = c.req("GET", "/")[2]
+    for svg, room in ((page.split('<div class="map">', 1)[1].split("</svg>", 1)[0], 7), (page.split('<div class="msys">', 1)[1].split("</svg>", 1)[0], 6)):
+        cards = re.findall(r'<rect class="pl \w+" x="(\d+)" y="(\d+)"', svg)
+        assert len(cards) == len(set(cards)) == room
+        assert re.search(r'<a href="/locations" data-t="\d+ more"', svg)
+
+
+def problems(c):
+    main = c.req("GET", "/")[2].split('id="attention"', 1)[1].split("</section></section>", 1)[0]
+    return re.findall(r'<div class="pb (\w+)">.*?<b>(.*?)</b><p>(.*?)</p>', main)
+
+
+def test_overview_groups_problems_by_their_cause(panel):
+    """Sites of a silent location are named with it; three and more in one place are one line; words of a key are escaped."""
+    hub = panel.hub
+    hub.run("location", "add", "attic", "--title", "Attic", "--networks", "10.44.0.0/24")
+    for i in range(3):
+        hub.run("site", "add", f"far{i}", f"http://10.44.0.{5 + i}:80")
+        hub.run("site", "add", f"own{i}", f"http://127.0.0.1:{8800 + i}")
+    st = hub.state()
+    for i in range(3):
+        for n in (f"far{i}", f"own{i}"):
+            st["sites"][n]["health"] = {"ok": False, "ts": int(time.time())}
+    st["clients"]["phone"].update(suspect="<b>Tor</b>", suspect_at=int(time.time()))
+    (hub.root / "etc/wgctl/state.json").write_text(json.dumps(st))
+    c, _ = logged_in(panel)
+    found = problems(c)
+    levels = [k for k, *_ in found]
+    assert levels == sorted(levels, key=["bad", "warn", "info"].index), "the worst first"
+    attic = [w for k, t, w in found if "Attic" in t]
+    assert len(attic) == 1 and "far0, far1, far2" in attic[0]
+    assert ("bad", "Sites and services not responding on the VPS itself: 3", "own0, own1, own2.") in found
+    assert not any("Site own" in t or "Site far" in t for _, t, _ in found)
+    assert any("phone" in t and w == "&lt;b&gt;Tor&lt;/b&gt;." for _, t, w in found)
+    t = c.req("GET", "/")[2]
+    n = sum(k != "info" for k in levels)
+    assert f'href="#attention">Needs attention: {n}</a>' in t
 
 
 def test_navigation_and_new_pages(panel):
@@ -551,3 +616,20 @@ def test_messages_say_what_changed(panel):
     assert "Site nas saved." in t and "note: – → The big disk" in t and "address:" not in t
     c.req("POST", "/s/nas", {"csrf": tok, "act": "save", "backend": hub.state()["sites"]["nas"]["backend"], "note": "The big disk", "home": "1"})
     assert "The values are the same as before" in c.req("GET", "/s/nas")[2]
+
+
+def test_hub_name_is_changed_in_settings(panel):
+    c, tok = logged_in(panel)
+    cfg = lambda: panel.hub.read("/etc/wgctl/config.toml")
+    assert 'name="brand" value="Test VPN"' in c.req("GET", "/settings?full=1")[2]
+    c.req("POST", "/settings", {"csrf": tok, "act": "brand", "brand": "  Home  & Co "})
+    assert 'brand = "Home & Co"' in cfg()
+    t = c.req("GET", "/")[2]
+    assert "· Home &amp; Co</title>" in t and "<span>Home &amp; Co</span>" in t and "Test VPN" not in t.split('class="toasts"')[0]
+    stub = next((panel.hub.root / "var/lib/wgctl/stub").glob("*.html")).read_text()
+    assert "Home &amp; Co" in stub, "pages served by Caddy carry the new name too"
+    for bad in ('a"b', "a\\b", "<b>", "{{.Host}}", "$(x)", "", "x" * 41):
+        c.req("POST", "/settings", {"csrf": tok, "act": "brand", "brand": bad})
+        assert 'brand = "Home & Co"' in cfg(), bad
+    c.req("POST", "/settings", {"csrf": "x", "act": "brand", "brand": "Other"})
+    assert 'brand = "Home & Co"' in cfg()
