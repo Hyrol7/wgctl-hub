@@ -9,6 +9,10 @@
 - The log searches the text of events as you type, 2000 events back, not only by the name of a key.
 - **Locations**: networks and addresses are one column that says what each address is; the title, the short name and the
   description are shown together. In a narrow place the table becomes cards.
+- **The page of a location** is three groups, each with a line about what it is for: what is in the network (connection, sites and
+  services, devices), access (sites the whole network may open, this panel) and the router (names and addresses, config, danger
+  zone). Every form opens in a window. Opening the panel to the whole network of a location is an action of its own and needs a
+  code or a key; saving names no longer touches it.
 - **Rename a location or a device in it**: the title, the short name and the description, in the panel or with
   `wgctl location rename home flat` and `wgctl location device-rename home laptop studio`. Keys, addresses, rights and charts
   stay, nothing changes on the router. A device now has a description: `wgctl location device-set home laptop --note "Desk"`.

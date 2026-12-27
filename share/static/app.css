@@ -546,6 +546,13 @@ i.c1{background:var(--c1)}i.c2{background:var(--c2)}
 .ctip-t{color:var(--soft);font-size:12px}.ctip-r{display:flex;align-items:center;gap:7px;margin-top:3px}.ctip-r span{color:var(--soft)}
 .sc:hover{opacity:.7}
 
+/* a page in named groups: what the group is about on the left, its cards on the right */
+.grp{display:grid;grid-template-columns:220px minmax(0,1fr);gap:16px 28px;padding-top:24px;border-top:1px solid var(--line)}.hero+.facts+.grp,.hero+.grp{border:0;padding-top:4px}
+.grp>header h2{font-size:18px;margin:0 0 4px}.grp>header p{margin:0;color:var(--soft);font-size:13.5px}.stack{display:grid;gap:14px;align-content:start}.stack>*{margin:0}
+.card-action .filters{margin:0}.stack dl.adr{gap:7px 20px;font-size:14px;grid-template-columns:auto minmax(0,1fr);justify-content:stretch}.stack .adr dt{font-size:13.5px}.stack .adr dd{overflow-wrap:anywhere}
+@media (max-width:1100px){.grp{grid-template-columns:1fr;gap:12px;padding-top:20px}}
+@media (max-width:640px){.stack .card>header{display:grid;grid-template-columns:minmax(min-content,1fr) minmax(0,auto)}.stack .card-action .filters{justify-content:flex-end}.stack .card>header p{grid-column:1/-1}}
+
 /* locations table */
 .panel.flush{padding:0;overflow:hidden;container-type:inline-size}
 .table.locs{width:100%}

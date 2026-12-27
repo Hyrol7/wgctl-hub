@@ -195,6 +195,42 @@ def test_rename_in_the_panel(panel):
     assert "Desk" in c.req("GET", "/l/flat/studio")[2]
 
 
+def test_location_page_groups_and_panel_access(panel):
+    hub = panel.hub
+    c = Client(panel)
+    c.login()
+
+    def opened():
+        return bool(hub.state()["locations"]["home"].get("panel"))
+
+    page = c.req("GET", "/l/home")[2]
+    tok = c.csrf(page)
+    for cid in ("act", "devices", "sites", "panel-on", "edit", "reissue", "remove"):
+        assert page.count(f'id="{cid}"') == 1, cid
+    assert page.count('class="grp"') == 3
+    was = opened()
+    if was:
+        c.req("POST", "/l/home", {"csrf": tok, "act": "panel_off"})
+    c.req("POST", "/l/home", {"csrf": tok, "act": "panel_on", "code": "000000"})
+    assert not opened(), "opening the panel to a network needs a code"
+    c.req("POST", "/l/home", {"csrf": tok, "act": "panel_on", "code": panel.code()})
+    assert opened()
+    c.req("POST", "/l/home", {"csrf": tok, "act": "save", "title": "Home", "name": "home", "networks": ""})
+    assert opened(), "saving names keeps the access to the panel"
+    c.req("POST", "/l/home", {"csrf": tok, "act": "panel_off"})
+    assert not opened()
+    # a router set up by hand: the page works and offers no forms the hub would refuse
+    p = hub.root / "etc/wgctl/state.json"
+    st = json.loads(p.read_text())
+    st["locations"]["home"].update(managed=False, networks=[])
+    p.write_text(json.dumps(st))
+    c.req("POST", "/l/home", {"csrf": tok, "act": "sites", "all": "1"})
+    st, _, page, _ = c.req("GET", "/l/home")
+    assert st == 200 and "location adopt home" in page
+    for cid in ("panel-on", "edit", "reissue", "remove", "conf"):
+        assert f'id="{cid}"' not in page and f'"#{cid}"' not in page, cid
+
+
 def test_lists_have_filters_and_search(panel):
     hub = panel.hub
     hub.run("location", "set", "home", "--title", "Home", "--networks", "192.168.1.0/24")
