@@ -107,10 +107,12 @@ ALLOW = {
     # locations
     ("location", "add"): Spec(NAME, {"--title": V, "--networks": V, "--panel": B}),
     ("location", "set"): Spec(NAME, {"--title": V, "--note": V, "--panel": V, "--networks": V, "--sites": V}),
+    ("location", "rename"): Spec((2, 2)),
     ("location", "rm"): Spec(NAME, {"-y": B}),
     ("location", "reissue"): Spec(NAME),
     ("location", "device-add"): Spec((2, 2), {"--ip": V, "--title": V, "--sites": V, "--pinned": B}),
-    ("location", "device-set"): Spec((2, 2), {"--ip": V, "--title": V, "--sites": V, "--pinned": B, "--admin": V}),
+    ("location", "device-rename"): Spec((3, 3)),
+    ("location", "device-set"): Spec((2, 2), {"--ip": V, "--title": V, "--note": V, "--sites": V, "--pinned": B, "--admin": V}),
     ("location", "device-rm"): Spec((2, 2)),
     ("location", "device-check"): Spec((2, 2)),
     ("location", "device-conf"): Spec((2, 2)),

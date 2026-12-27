@@ -1425,7 +1425,7 @@ def rename_history(old, new):
     try:
         if os.path.exists(HISTORY_DB):
             db = hist_db()
-            for d in ("rx", "tx", "on"):
+            for d in ("rx", "tx", "on", "loc"):
                 for tbl in ("m", "h", "last"):
                     db.execute(f"UPDATE OR IGNORE {tbl} SET k = ? WHERE k = ?", (f"{d}:{new}", f"{d}:{old}"))
             db.execute("UPDATE OR IGNORE visits SET who = ? WHERE who = ?", (new, old))
@@ -3776,7 +3776,7 @@ def location_view(name, l, peers):
             "rx": (p or {}).get("rx", 0), "tx": (p or {}).get("tx", 0),
             "sites": l.get("sites", []), "except": l.get("except", []), "networks": l.get("networks", []), "managed": bool(l.get("managed")),
             "panel": bool(l.get("panel")), "has_conf": os.path.exists(f"{CONF_DIR}/location-{name}.conf"),
-            "devices": [{"name": n, "title": d.get("title") or n, "ip": d["ip"], "admin": bool(d.get("admin")),
+            "devices": [{"name": n, "title": d.get("title") or n, "note": d.get("note", ""), "ip": d["ip"], "admin": bool(d.get("admin")),
                          "verified": d.get("verified", 0), "pinned": d.get("pinned", 0), "sites": d.get("sites", []),
                          "except": d.get("except", []), "firewall": tcp_ready()} for n, d in sorted(l.get("devices", {}).items())]}
 
@@ -6475,6 +6475,20 @@ def cmd_device(a):
             notify(T("Видалено пристрій локації: {0}", full), "access", level="warning", icon="💻")
             print(T("Пристрій {0} видалено", full))
             return
+        if a.lcmd == "device-rename":
+            if not NAME_RE.match(a.new) or a.new == "conf":
+                die(T("Ім'я пристрою: малі латинські літери, цифри, дефіс"))
+            if a.new in l["devices"]:
+                die(T("Пристрій {0} уже є", f"{a.name}/{a.new}"))
+            l["devices"][a.new] = l["devices"].pop(a.device)
+            if d.get("title") == a.device:              # the title was only the name again
+                d["title"] = a.new
+            save(st)
+            apply(st, wg=False)
+            rename_history(full, f"{a.name}/{a.new}")
+            notify(T("Перейменовано пристрій локації: {0} -> {1}", full, f"{a.name}/{a.new}"), "access", icon="💻")
+            print(T("Пристрій {0} тепер {1}. Адреса й доступи ті самі.", full, a.new))
+            return
         if a.lcmd == "device-check":
             seen = device_seen(d["ip"], d["since"])
             if not seen:
@@ -6487,6 +6501,8 @@ def cmd_device(a):
             return
         if a.title is not None:
             d["title"] = clean_note(a.title) or a.device
+        if a.note is not None:
+            d["note"] = clean_note(a.note)
         if a.ip is not None and a.ip.strip() != d["ip"]:
             if not a.pinned:
                 die(T("Спершу закріпіть адресу за пристроєм на роутері (статична оренда DHCP), потім підтвердьте це параметром --pinned"))
@@ -6570,6 +6586,27 @@ def cmd_location(a):
             apply(st)
             notify(T("Видалено локацію {0}", name), "access", level="warning", icon="📍")
             print(T("Локацію {0} видалено", name))
+        elif a.lcmd == "rename":
+            new = a.new
+            if not NAME_RE.match(new):
+                die(T("Ім'я локації: малі латинські літери, цифри, дефіс"))
+            if new == name:
+                die(T("Це те саме ім'я"))
+            if new in locs or new in st["clients"] or new in RESERVED:
+                die(T("Ім'я {0} уже зайняте", new))
+            st["locations"] = {(new if k == name else k): v for k, v in locs.items()}
+            if l.get("title") == name:                  # the title was only the name again
+                l["title"] = new
+            old_conf = f"{CONF_DIR}/location-{name}.conf"
+            if os.path.exists(old_conf):
+                os.replace(old_conf, f"{CONF_DIR}/location-{new}.conf")
+            save(st)
+            apply(st)
+            rename_history(name, new)
+            for dev in l["devices"]:
+                rename_history(f"{name}/{dev}", f"{new}/{dev}")
+            notify(T("Перейменовано локацію: {0} -> {1}", name, new), "access", icon="📍")
+            print(T("Локація {0} тепер {1}. На роутері нічого міняти не треба.", name, new))
         elif a.lcmd == "reissue":
             if not l.get("managed"):
                 die(T("Локацію {0} налаштовано вручну у {1}. Спершу: wgctl location adopt {2}", name, WG_CONF, name))
@@ -6819,7 +6856,7 @@ def cmd_access_apply(a):
 PANEL_USER = "vpnadmin"
 PANEL_CMDS = {"status", "list", "show", "move", "rename", "log", "conf", "qr", "server", "config", "history", "visits",
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
-PANEL_SUBCMDS = {"location": {"add", "set", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rm", "device-check", "device-conf"}, "site": {"add", "set", "rm", "restore", "list", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "allow", "deny", "list"},
+PANEL_SUBCMDS = {"location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf"}, "site": {"add", "set", "rm", "restore", "list", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "allow", "deny", "list"},
              "notify": {"show", "set", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "access": {"apply"}}
 PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
@@ -7212,6 +7249,10 @@ def main():
     p.add_argument("--panel", choices=("on", "off"))
     p.add_argument("--sites", help=T("сайти, які відкриває мережа локації (потрібен NAT на роутері): через кому, * або none"))
     p.set_defaults(f=cmd_location)
+    p = lc.add_parser("rename", help=T("перейменувати локацію (ключі, адреса й мережі лишаються)"))
+    p.add_argument("name")
+    p.add_argument("new")
+    p.set_defaults(f=cmd_location)
     p = lc.add_parser("rm", help=T("видалити локацію"))
     p.add_argument("name")
     p.add_argument("-y", "--yes", action="store_true")
@@ -7227,6 +7268,7 @@ def main():
     p.add_argument("name")
     p.set_defaults(f=cmd_location)
     for sub, h in (("device-add", T("пристрій у мережі локації, який хаб упізнає за закріпленою адресою")), ("device-set", T("змінити пристрій локації")),
+                   ("device-rename", T("перейменувати пристрій локації")),
                    ("device-rm", T("видалити пристрій локації")), ("device-check", T("перевірити, що хаб бачить власну адресу пристрою")),
                    ("device-conf", T("команди MikroTik для пристрою: закріпити адресу, виняток з NAT"))):
         p = lc.add_parser(sub, help=h)
@@ -7237,7 +7279,10 @@ def main():
             p.add_argument("--pinned", action="store_true", help=T("підтверджую: на роутері цю адресу закріплено за цим пристроєм"))
             p.add_argument("--title")
             p.add_argument("--sites", help=T("сайти через кому, * або none; для нового пристрою типово ті самі, що в локації"))
+        if sub == "device-rename":
+            p.add_argument("new", help=T("нове ім'я"))
         if sub == "device-set":
+            p.add_argument("--note")
             p.add_argument("--admin", choices=("on", "off"), help=T("пускати пристрій у панель (після device-check)"))
         p.set_defaults(f=cmd_location)
     p = lc.add_parser("list", help=T("список локацій"))

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.20.0
+
+- **Every page has one layout**: the name, a mark when something needs a look (it opens the filter that shows it), one line of
+  description, tiles with the main numbers, then one row with filters on the left and the search on the right. A narrow screen
+  puts them on several rows. Page names are the same as in the menu.
+- Locations, services and SSO users have filters and a search; the search is always there, whatever the filter.
+- The log searches the text of events as you type, 2000 events back, not only by the name of a key.
+- **Locations**: networks and addresses are one column that says what each address is; the title, the short name and the
+  description are shown together. In a narrow place the table becomes cards.
+- **Rename a location or a device in it**: the title, the short name and the description, in the panel or with
+  `wgctl location rename home flat` and `wgctl location device-rename home laptop studio`. Keys, addresses, rights and charts
+  stay, nothing changes on the router. A device now has a description: `wgctl location device-set home laptop --note "Desk"`.
+
 ## 1.19.0
 
 - **Overview** keeps general facts at the top: devices, locations, sites, the certificate and four tiles of the server.

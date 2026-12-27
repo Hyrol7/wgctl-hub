@@ -3774,17 +3774,20 @@ class H(http.server.BaseHTTPRequestHandler):
             ep = "" if ep == "(none)" else ep
             mine = hosted.get(l["name"], [])
             links = "".join(f'<a class="mm {self.item_cls(x)}{" svc" if x.get("svc") else ""}" href="{item_href(x)}">{e(x["name"])}</a>' for x in mine)
-            nets = "<br>".join(f'<span class="mono">{e(n)}</span>' for n in l["networks"]) or f'<span class="muted">{T("мережі не задано")}</span>'
-            note = l.get("note") or l["name"]
+            nets = "<br>".join(e(n) for n in l["networks"])
+            adr = "".join(f'<dt>{k}</dt><dd>{f"""<span class="mono">{v}</span>""" if v else f"""<span class="muted">{no}</span>"""}</dd>' for k, v, no in (
+                (T("За роутером"), nets, T("не задано")), (T("Роутер у VPN"), e(l.get("ip") or ""), "-"),
+                (T("Зовнішня"), e(ep), T("невідомо"))))
             rows.append(
-                f'<tr data-href="/l/{l["name"]}"><td data-t="{T("Локація")}"><a href="/l/{l["name"]}"><b>{e(l["title"])}</b></a><small>{e(note)}</small></td>'
+                f'<tr data-href="/l/{l["name"]}"><td data-t="{T("Локація")}"><a href="/l/{l["name"]}"><b>{e(l["title"])}</b></a><small class="mono">{e(l["name"])}</small>'
+                + (f'<small>{e(l["note"])}</small>' if l.get("note") else "")
+                + (f'<a class="ren" href="/l/{l["name"]}#edit">{icon("pencil")}{T("Перейменувати")}</a>' if l["managed"] else "") + "</td>"
                 f'<td data-t="{T("Стан")}" data-s="{("bad", "warn", "idle", "off", "ok").index(cls) if cls in ("bad", "warn", "idle", "off", "ok") else 9}"><span class="pill {cls if cls != "idle" else ""}">{e(text)}</span><small>{e(when)}</small></td>'
-                f'<td data-t="{T("Мережі")}">{nets}</td>'
-                f'<td data-t="{T("Адреси")}"><span class="mono">{e(l.get("ip") or "")}</span><small>{e(T("ззовні {0}", ep) if ep else T("зовнішня адреса невідома"))}</small></td>'
+                f'<td data-t="{T("Мережі й адреси")}"><dl class="adr">{adr}</dl></td>'
                 f'<td data-t="{T("Сайти й сервіси")}" data-s="{len(mine)}">{f"""<div class="mms">{links}</div>""" if links else none}</td>'
                 f'<td data-t="{T("Трафік")}" data-s="{(l.get("rx") or 0) + (l.get("tx") or 0)}" class="num"><span>↓ {human(l.get("rx"))}</span><small>↑ {human(l.get("tx"))}</small><small class="lv" data-lv="l/{l["name"]}"></small></td>'
                 f'<td data-t="{T("24 год")}">{self.mini_strip(h, "loc:" + l["name"])}</td></tr>')
-        heads = "".join(f"<th>{x}</th>" for x in (T("Локація"), T("Стан"), T("Мережі"), T("Адреси"), T("Сайти й сервіси"), T("Трафік"), T("24 год")))
+        heads = "".join(f"<th>{x}</th>" for x in (T("Локація"), T("Стан"), T("Мережі й адреси"), T("Сайти й сервіси"), T("Трафік"), T("24 год")))
         return (f'<div class="panel flush"><div class="table-container"><table class="table locs" data-sort><thead><tr>{heads}</tr></thead>'
                 f'<tbody>{"".join(rows)}</tbody></table></div></div>'
                 f'<p class="hint">{T("Трафік рахується від останнього запуску WireGuard: ↓ від локації, ↑ до локації.")}</p>')
@@ -3866,6 +3869,14 @@ class H(http.server.BaseHTTPRequestHandler):
                                                (T("примітка"), cur and cur.get("note"), f.get("note")),
                                                (T("мережі"), had, nets if cur and cur["managed"] else had),
                                                (T("доступ до панелі"), bool(cur and cur.get("panel")), bool(f.get("panel")))))
+                new = norm_name(f.get("name", "") or name)
+                if new != name:
+                    if not NAME_RE.match(new):
+                        self.flash(s, "bad", T("Ім'я локації: малі латинські літери, цифри, дефіс"))
+                    elif self.act(s, ["location", "rename", name, new], T("Локація {0} тепер {1}. На роутері нічого міняти не треба.", name, new)):
+                        if f"loc:{name}" in s["made"]:
+                            s["made"][f"loc:{new}"] = s["made"].pop(f"loc:{name}")
+                        raise Redirect(f"/l/{new}")
             elif a == "sites":
                 self.act(s, ["location", "set", name, opt("sites", self.sites_value(f))], self.sites_said(name, f))
             elif a == "dev_add":
@@ -3926,9 +3937,9 @@ class H(http.server.BaseHTTPRequestHandler):
         parts.append(T("<section id=\"act\"><h2>Зв'язок</h2>{0}<div class=\"panel\">", self.range_tabs(f"/l/{name}", "act"))
                      + self.strip(h, f"loc:{name}", "status", T("частка часу, коли роутер був на зв'язку")) + "</div></section>")
         if l["managed"]:
-            parts.append(T("<section data-m=\"edit\"><h2>Налаштування</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"lt\">Назва в панелі</label><input type=\"text\" id=\"lt\" name=\"title\" maxlength=\"80\" value=\"{1}\"></div>\n<div><label class=\"f\" for=\"lno\">Примітка</label><input type=\"text\" id=\"lno\" name=\"note\" maxlength=\"80\" value=\"{2}\"></div></div>\n<label class=\"f\" for=\"lnet\">Мережі за роутером (через кому)</label><input type=\"text\" id=\"lnet\" name=\"networks\" value=\"{3}\">\n<label class=\"check\"><input type=\"checkbox\" name=\"panel\" value=\"1\"{4}>Пускати мережу локації в цю панель</label>\n<p class=\"hint\">Зміна мереж потребує коду із застосунку.</p>\n<div class=\"row\">{5}<button class=\"btn\">Зберегти</button></div></form></div></section>",
+            parts.append(T("<section data-m=\"edit\" id=\"edit\"><h2>Назви й мережі</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"lt\">Назва</label><input type=\"text\" id=\"lt\" name=\"title\" maxlength=\"80\" value=\"{1}\"></div>\n<div><label class=\"f\" for=\"lna\">Ім'я латиницею</label><input type=\"text\" id=\"lna\" name=\"name\" required data-name maxlength=\"31\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" pattern=\"{6}\" value=\"{7}\"></div></div>\n<label class=\"f\" for=\"lno\">Опис</label><input type=\"text\" id=\"lno\" name=\"note\" maxlength=\"80\" value=\"{2}\">\n<p class=\"hint\">Ім'я латиницею видно в адресі сторінки, журналі й командах wgctl. Ключі, адреса й доступи після перейменування ті самі.</p>\n<label class=\"f\" for=\"lnet\">Мережі за роутером (через кому)</label><input type=\"text\" id=\"lnet\" name=\"networks\" value=\"{3}\">\n<label class=\"check\"><input type=\"checkbox\" name=\"panel\" value=\"1\"{4}>Пускати мережу локації в цю панель</label>\n<p class=\"hint\">Зміна мереж потребує коду із застосунку.</p>\n<div class=\"row\">{5}<button class=\"btn\">Зберегти</button></div></form></div></section>",
                            cs, e(l["title"]), e(l.get("note") or ""), e(", ".join(l["networks"])), " checked" if l["panel"] else "",
-                           self.code_field("lsc")))
+                           self.code_field("lsc"), NAME_PATTERN, name))
         parts.append(self.devices_section(s, l))
         sites = wgj("site", "list")
         parts.append(T("<section data-m=\"edit\"><h2>Сайти для мережі локації</h2><div class=\"panel\"><p class=\"muted small\">Які сайти можуть відкривати пристрої в мережі локації без власного ключа. Потрібен NAT на роутері, див. документацію, розділ «Локації».</p><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"sites\">\n{1}<div class=\"row\"><button class=\"btn\">Зберегти доступ</button></div></form></div></section>",
@@ -3949,7 +3960,7 @@ class H(http.server.BaseHTTPRequestHandler):
         """Location page: devices the hub knows by their pinned address, and a form to add one."""
         rows = "".join(
             f'<div class="ln"><span class="when">{icon("devices")} <a href="/l/{l["name"]}/{d["name"]}">{e(d["title"])}</a></span>'
-            f'<span class="muted"><span class="mono">{e(d["ip"])}</span></span>'
+            f'<span class="muted"><span class="mono">{e(d["ip"])}</span> · {e(d["name"])}{e(" · " + d["note"] if d["note"] else "")}</span>'
             f'<span class="pill {self.dev_state(d)[0]}">{e(self.dev_state(d)[1])}</span></div>' for d in l.get("devices") or [])
         lst = f'<div class="lines">{rows}</div>' if rows else f'<p class="muted">{T("Пристроїв ще немає. Уся мережа локації для хаба виглядає як один роутер.")}</p>'
         btn = f'<div class="row"><a class="btn" data-tone="add" href="#add-device">{icon("plus")}{T("Додати пристрій")}</a></div>'
@@ -3984,7 +3995,7 @@ class H(http.server.BaseHTTPRequestHandler):
             elif a == "sites":
                 self.act(s, run("device-set", opt("sites", self.sites_value(f))), self.sites_said(dev, f))
             elif a == "save":
-                args, cur = [opt("title", f.get("title", ""))], self.find_device(loc, dev)[1]
+                args, cur = [opt("title", f.get("title", "")), opt("note", f.get("note", ""))], self.find_device(loc, dev)[1]
                 ip = f.get("ip", "").strip()
                 if cur and ip != cur["ip"]:
                     if not f.get("pinned"):
@@ -3995,7 +4006,14 @@ class H(http.server.BaseHTTPRequestHandler):
                         raise Redirect(base)
                     args += [opt("ip", ip), "--pinned"]
                 self.act(s, run("device-set", *args),
-                         self.changed(T("Пристрій {0}", dev), (T("назва"), cur and cur["title"], f.get("title") or dev), (T("адреса"), cur and cur["ip"], ip)))
+                         self.changed(T("Пристрій {0}", dev), (T("назва"), cur and cur["title"], f.get("title") or dev), (T("опис"), cur and cur["note"], f.get("note")),
+                                      (T("адреса"), cur and cur["ip"], ip)))
+                new = norm_name(f.get("name", "") or dev)
+                if new != dev:
+                    if not NAME_RE.match(new) or new == "conf":
+                        self.flash(s, "bad", T("Ім'я пристрою: малі латинські літери, цифри, дефіс"))
+                    elif self.act(s, run("device-rename", new), T("Пристрій {0} тепер {1}. Адреса й доступи ті самі.", dev, new)):
+                        raise Redirect(f"/l/{loc}/{new}")
             elif a in ("admin_on", "admin_off", "rm"):
                 if a != "admin_off" and not self.need_code(s, f):
                     self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
@@ -4013,7 +4031,7 @@ class H(http.server.BaseHTTPRequestHandler):
         facts = [(d["ip"], T("закріплена адреса")), (fmt_ts(d["verified"]) if d["verified"] else T("ще ні"), T("хаб бачив цю адресу")),
                  (T("так") if d["admin"] else T("ні"), T("адмін-пристрій"))]
         hero = self.hero(d["title"], T("Пристрій у локації {0}. Хаб упізнає його за адресою, а не за ключем, тому довіряє йому менше, ніж ключу WireGuard.",
-                                      e(l["title"])), "", facts, chip=word[:1].upper() + word[1:], crumb=f'<a href="/locations">{T("Локації")}</a> / <a href="/l/{e(loc)}">{e(l["title"])}</a>')
+                                      e(l["title"])) + (f" {e(d['note'])}." if d["note"] else ""), "", facts, chip=word[:1].upper() + word[1:], crumb=f'<a href="/locations">{T("Локації")}</a> / <a href="/l/{e(loc)}">{e(l["title"])}</a>')
         parts = []
         if not d["firewall"]:
             parts.append(f'<section><div class="note warn">{T("Брандмауер хаба ще не пускає пристрої локацій. Виконайте один раз через SSH:")} '
@@ -4042,8 +4060,12 @@ class H(http.server.BaseHTTPRequestHandler):
                      f'{T("Лише ці сайти, незалежно від сайтів локації. Діє, коли хаб бачить власну адресу пристрою.")}</p><form method="post">{cs}'
                      f'<input type="hidden" name="act" value="sites">{self.toggles(wgj("site", "list"), d["sites"], d.get("except"))}'
                      f'<div class="row"><button class="btn">{T("Зберегти доступ")}</button></div></form></div></section>')
-        parts.append(f'<section data-m="edit"><h2>{T("Налаштування")}</h2><div class="panel"><form method="post">{cs}<input type="hidden" name="act" value="save"><div class="g2">'
-                     f'<div><label class="f" for="dt">{T("Назва в панелі")}</label><input type="text" id="dt" name="title" maxlength="80" value="{e(d["title"])}"></div>'
+        lat = T("Ім'я латиницею")
+        parts.append(f'<section data-m="edit" id="edit"><h2>{T("Назви й адреса")}</h2><div class="panel"><form method="post">{cs}<input type="hidden" name="act" value="save"><div class="g2">'
+                     f'<div><label class="f" for="dt">{T("Назва")}</label><input type="text" id="dt" name="title" maxlength="80" value="{e(d["title"])}"></div>'
+                     f'<div><label class="f" for="dna">{lat}</label><input type="text" id="dna" name="name" required data-name maxlength="31" '
+                     f'autocapitalize="none" autocomplete="off" spellcheck="false" pattern="{NAME_PATTERN}" value="{e(dev)}"></div>'
+                     f'<div><label class="f" for="dno">{T("Опис")}</label><input type="text" id="dno" name="note" maxlength="80" value="{e(d["note"])}"></div>'
                      f'<div><label class="f" for="dip">{T("Адреса в мережі локації")}</label><input type="text" id="dip" name="ip" required value="{e(d["ip"])}"></div></div>'
                      f'<label class="check"><input type="checkbox" name="pinned" value="1">{T("Підтверджую: на роутері нову адресу закріплено за цим пристроєм")}</label>'
                      f'<p class="hint">{T("Нова адреса потребує коду й нової перевірки, а доступ до панелі знімається.")}</p>'

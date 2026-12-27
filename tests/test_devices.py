@@ -151,3 +151,60 @@ def test_panel_flow(panel):
     _, to2, _, _ = c.req("POST", to, {"csrf": cs, "act": "rm", "code": panel.code()})
     assert to2.startswith("/l/home")
     assert not panel.hub.state()["locations"]["home"]["devices"]
+
+
+def test_rename_a_location_and_its_device(hub_en):
+    """Names change, keys, address, rights and the router's config do not."""
+    home(hub_en)
+    add(hub_en, "--sites", "wiki")
+    hub_en.run("location", "device-set", "home", "laptop", "--note", "Desk by the window")
+    before, conf = hub_en.state()["locations"]["home"], hub_en.read("/etc/wgctl/clients/location-home.conf")
+    hub_en.run("add", "phone")
+    hub_en.run("location", "add", "office", "--networks", "10.20.0.0/24")
+    for bad in ("office", "phone", "home", "Bad Name"):
+        assert hub_en.run("location", "rename", "home", bad, ok=False).returncode, bad
+    hub_en.run("location", "rename", "home", "flat")
+    st = hub_en.state()["locations"]
+    assert "home" not in st and {k: st["flat"][k] for k in ("ip", "pubkey", "networks", "sites", "title")} == \
+        {k: before[k] for k in ("ip", "pubkey", "networks", "sites", "title")}
+    assert hub_en.read("/etc/wgctl/clients/location-flat.conf") == conf
+    assert not (hub_en.root / "etc/wgctl/clients/location-home.conf").exists()
+    assert "PrivateKey" in hub_en.run("location", "conf", "flat").stdout
+    assert hub_en.run("location", "device-rename", "flat", "laptop", "conf", ok=False).returncode
+    hub_en.run("location", "device-rename", "flat", "laptop", "studio-mac")
+    d = {l["name"]: l for l in json.loads(hub_en.run("location", "list", "--json").stdout)}["flat"]["devices"]
+    assert [(x["name"], x["title"], x["note"], x["ip"], x["sites"]) for x in d] == [("studio-mac", "studio-mac", "Desk by the window", IP, ["wiki"])]
+    assert allow(hub_en, "wiki") == [IP]
+
+
+def test_rename_in_the_panel(panel):
+    hub = panel.hub
+    hub.run("location", "set", "home", "--networks", "192.168.1.0/24")
+    add(hub)
+    c = Client(panel)
+    c.login()
+    tok = c.csrf(c.req("GET", "/l/home")[2])
+    form = {"csrf": tok, "act": "save", "title": "Flat", "note": "Ground floor", "networks": "192.168.1.0/24"}
+    st, loc, _, _ = c.req("POST", "/l/home", {**form, "name": "flat"})
+    assert (st, loc) == (303, "/l/flat")
+    page = c.req("GET", "/locations")[2]
+    for word in ("Flat", "flat", "Ground floor", "192.168.1.0/24", 'href="/l/flat#edit"'):
+        assert word in page, word
+    st, loc, _, _ = c.req("POST", "/l/flat/laptop", {"csrf": tok, "act": "save", "title": "Studio", "name": "studio", "note": "Desk", "ip": IP})
+    assert (st, loc) == (303, "/l/flat/studio")
+    assert "Desk" in c.req("GET", "/l/flat/studio")[2]
+
+
+def test_lists_have_filters_and_search(panel):
+    hub = panel.hub
+    hub.run("location", "set", "home", "--title", "Home", "--networks", "192.168.1.0/24")
+    hub.run("tcp", "add", "nas-ssh", "192.168.1.10:22")
+    c = Client(panel)
+    c.login()
+    for path, name in (("/locations", "Home"), ("/keys", "phone"), ("/sites", "nas"), ("/services", "nas-ssh")):
+        page = c.req("GET", path)[2]
+        assert page.index('class="hero"') < page.index('class="facts"') < page.index('class="bar"') < page.index(name, page.index('class="bar"')), path
+    assert "nas-ssh" not in c.req("GET", "/services?f=rdp")[2].split('class="bar"')[1].split("data-m=")[0]
+    found = c.req("GET", "/log?q=NAS-ssh")[2].split('class="evs"')[1]
+    assert "nas-ssh" in found and "phone" not in found.split("</section>")[0]
+    assert 'value="&lt;b&gt;"' in c.req("GET", "/log?q=%3Cb%3E")[2]
