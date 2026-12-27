@@ -15,6 +15,7 @@ import copy
 import datetime as dt
 import fcntl
 import fnmatch
+import functools
 import glob
 import hashlib
 import html
@@ -34,7 +35,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.23.0"
+VERSION = "1.24.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -1251,6 +1252,19 @@ def site_proxy_lines(site, indent, m, strip_cf=False, sso=None):
             + [f"{t}}}", f"{t}handle {{"] + stub_lines("notfound", 404, indent + 1) + [f"{t}}}"])
 
 
+@functools.lru_cache(maxsize=1)
+def caddy_logs_user():
+    """log_append came with Caddy 2.8: with an older one the log stays without the names of SSO users."""
+    r = run([CADDY_BIN, "list-modules"], check=False)
+    return r.returncode == 0 and "http.handlers.log_append" in r.stdout.split()
+
+
+def sso_log_lines(t):
+    """The user the portal has just confirmed goes to the access log, for the Activity page. After forward_auth only: before it
+    the header is whatever the visitor sent."""
+    return [f"{t}log_append sso_user {{http.request.header.Remote-User}}"] if caddy_logs_user() else []
+
+
 def sso_auth_lines(backend, t):
     """Identity headers from the visitor are removed, then the portal checks the session (forward_auth)."""
     return ([f"{t}request_header -{h}" for h in SSO_HEADERS]
@@ -1265,7 +1279,7 @@ def proxy_lines(site, indent, strip_cf=False, sso=None, m="x"):
         # first, so only the portal can set them for the backend. Only users with a grant on this site reach the
         # backend, with Remote-Groups for this site; the rest get the hub's 403 page.
         t = "\t" * indent
-        L = [f"{t}route {{"] + sso_auth_lines(sso["backend"], t + "\t") + sso_grant_lines(sso["site"], m, t + "\t")
+        L = [f"{t}route {{"] + sso_auth_lines(sso["backend"], t + "\t") + sso_log_lines(t + "\t") + sso_grant_lines(sso["site"], m, t + "\t")
         px = proxy_lines(site, indent + 1, strip_cf)
         px[0] = px[0].replace("reverse_proxy ", f"reverse_proxy @sso_ok_{m} ", 1)
         return L + px + stub_lines("ssodeny", 403, indent + 1) + [f"{t}}}"]
@@ -1895,7 +1909,8 @@ def rename_history(old, new):
             for d in ("rx", "tx", "on", "loc"):
                 for tbl in ("m", "h", "last"):
                     db.execute(f"UPDATE OR IGNORE {tbl} SET k = ? WHERE k = ?", (f"{d}:{new}", f"{d}:{old}"))
-            db.execute("UPDATE OR IGNORE visits SET who = ? WHERE who = ?", (new, old))
+            for tbl in ("act", "acth"):
+                db.execute(f"UPDATE OR IGNORE {tbl} SET who = ? WHERE who = ?", (new, old))
             db.commit()
             db.close()
     except Exception as ex:
@@ -4311,9 +4326,11 @@ def location_view(name, l, peers):
             "rx": (p or {}).get("rx", 0), "tx": (p or {}).get("tx", 0),
             "sites": l.get("sites", []), "except": l.get("except", []), "networks": l.get("networks", []), "managed": bool(l.get("managed")),
             "panel": bool(l.get("panel")), "has_conf": os.path.exists(f"{CONF_DIR}/location-{name}.conf"),
+            "wake_ip": l.get("wake_ip", ""),
             "devices": [{"name": n, "title": d.get("title") or n, "note": d.get("note", ""), "ip": d["ip"], "admin": bool(d.get("admin")),
                          "verified": d.get("verified", 0), "pinned": d.get("pinned", 0), "sites": d.get("sites", []),
-                         "except": d.get("except", []), "firewall": tcp_ready()} for n, d in sorted(l.get("devices", {}).items())]}
+                         "except": d.get("except", []), "firewall": tcp_ready(),
+                         "wake": device_wake(l, f"{name}/{n}", d)} for n, d in sorted(l.get("devices", {}).items())]}
 
 
 def topology(st, peers):
@@ -4897,6 +4914,10 @@ def cmd_monitor(a):
         visits_ingest(st)
     except Exception as ex:
         log(f"visits: {ex!r}")
+    try:
+        awake_check(st)
+    except Exception as ex:
+        log(f"awake: {ex!r}")
     if now() // 60 % 10 == 0:                  # every 10 minutes: VPS health
         try:
             server_alerts(server_info())
@@ -5484,14 +5505,18 @@ def hist_db():
 
 # The rows live in the primary key itself (WITHOUT ROWID): half the size of a table with an index, and everything is found
 # by key and time. An older wgctl works with these tables too.
-HIST_VERSION = 2
+HIST_VERSION = 3
 HIST_TABLES = {
     "m": "(ts INTEGER NOT NULL, k TEXT NOT NULL, v REAL NOT NULL, PRIMARY KEY (k, ts)) WITHOUT ROWID",
     "h": "(ts INTEGER NOT NULL, k TEXT NOT NULL, avg REAL, min REAL, max REAL, sum REAL, n INTEGER, PRIMARY KEY (k, ts)) WITHOUT ROWID",
     "last": "(k TEXT PRIMARY KEY, v REAL NOT NULL) WITHOUT ROWID",
     "meta": "(k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID",
-    "visits": "(day TEXT NOT NULL, site TEXT NOT NULL, who TEXT NOT NULL, n INTEGER NOT NULL, denied INTEGER NOT NULL, "
-              "bytes INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (day, site, who)) WITHOUT ROWID",
+    # who used which site: by days (a year) and by hours (90 days). who: a key, a location, a device of it, "web:UA" or an address;
+    # usr: the SSO user, "" when the site is without SSO
+    "act": "(day TEXT NOT NULL, site TEXT NOT NULL, who TEXT NOT NULL, usr TEXT NOT NULL, n INTEGER NOT NULL, denied INTEGER NOT NULL, "
+           "bytes INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (day, site, who, usr)) WITHOUT ROWID",
+    "acth": "(day TEXT NOT NULL, hr INTEGER NOT NULL, site TEXT NOT NULL, who TEXT NOT NULL, usr TEXT NOT NULL, n INTEGER NOT NULL, denied INTEGER NOT NULL, "
+            "bytes INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (day, hr, site, who, usr)) WITHOUT ROWID",
 }
 
 
@@ -5501,8 +5526,10 @@ def hist_upgrade(db):
     db.execute("BEGIN IMMEDIATE")
     try:
         if db.execute("PRAGMA user_version").fetchone()[0] < HIST_VERSION:      # another process may have done it meanwhile
-            have = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            have = dict(db.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'"))
             for t, ddl in HIST_TABLES.items():
+                if have.get(t) == f"CREATE TABLE {t} {ddl}":                    # already as it should be
+                    continue
                 if t in have:
                     db.execute(f"ALTER TABLE {t} RENAME TO {t}_old")
                 db.execute(f"CREATE TABLE {t} {ddl}")
@@ -5510,8 +5537,11 @@ def hist_upgrade(db):
                     cols = ", ".join(r[1] for r in db.execute(f"PRAGMA table_info({t})"))
                     db.execute(f"INSERT OR REPLACE INTO {t} ({cols}) SELECT {cols} FROM {t}_old")
                     db.execute(f"DROP TABLE {t}_old")                           # with its indexes
-            db.execute("CREATE INDEX visits_who ON visits(who, day)")
-            db.execute("CREATE INDEX visits_site ON visits(site, day)")
+            db.execute("CREATE INDEX act_who ON act(who, day)")
+            db.execute("CREATE INDEX act_site ON act(site, day)")
+            db.execute("CREATE INDEX act_usr ON act(usr, day) WHERE usr != ''")
+            if "visits" in have:            # up to 1.23. The table itself stays: a return to that version goes on with it
+                db.execute("INSERT INTO act SELECT day, site, who, '', n, denied, bytes, first, last FROM visits")
             db.execute(f"PRAGMA user_version = {HIST_VERSION}")
         db.execute("COMMIT")
     except BaseException:
@@ -5586,11 +5616,11 @@ def hist_bytes():
 
 
 # ---- site visit journal -----------------------------------------------------
-# Caddy writes its access log as JSON; every minute the monitor reads what is new and keeps only a daily summary:
+# Caddy writes its access log as JSON; every minute the monitor reads what is new and keeps only sums by hours and days:
 # who (key, location or country for public sites), which site, how many requests and refusals, first and last time.
 ACCESS_LOG = P("/var/log/caddy/wgctl-access.log")
 ACCESS_POS = P("/var/lib/wgctl/access.pos")
-VISITS_KEEP_DAYS = 90
+ACT_KEEP_DAYS, ACTH_KEEP_DAYS = 366, 90       # daily sums, hourly sums
 ACCESS_CHUNK = 8 * 1024 * 1024
 
 
@@ -5671,6 +5701,7 @@ def visits_ingest(st):
     by_ip.update({l["ip"]: n for n, l in st["locations"].items() if l.get("ip")})
     by_ip.update({d["ip"]: n for n, _, d in all_devices(st)})
     public = {n for n, s in st["sites"].items() if s.get("public")}
+    sso = {n for n, s in st["sites"].items() if s.get("sso")}
     agg, came = {}, {}
     for ln in chunk[:cut].splitlines():
         try:
@@ -5694,8 +5725,10 @@ def visits_ingest(st):
         ts = int(r.get("ts", now()))
         if site not in public:
             came.setdefault((site, who, ip, r.get("status") == 403), []).append(ts)
-        day = dt.datetime.fromtimestamp(ts, TZ).date().isoformat()
-        a = agg.setdefault((day, site, who), [0, 0, 0, ts, ts])
+        usr = r.get("sso_user") if site in sso else ""
+        usr = usr if isinstance(usr, str) and USER_RE.fullmatch(usr) else ""
+        t = dt.datetime.fromtimestamp(ts, TZ)
+        a = agg.setdefault((t.date().isoformat(), t.hour, site, who, usr), [0, 0, 0, ts, ts])
         a[0] += 1
         a[1] += 1 if r.get("status") == 403 else 0
         a[2] += int(r.get("size") or 0)
@@ -5704,12 +5737,12 @@ def visits_ingest(st):
         db = hist_db()
         try:
             with db:
-                db.executemany("""INSERT INTO visits (day, site, who, n, denied, bytes, first, last) VALUES (?,?,?,?,?,?,?,?)
-                    ON CONFLICT(day, site, who) DO UPDATE SET n = n + excluded.n, denied = denied + excluded.denied,
-                    bytes = bytes + excluded.bytes, first = MIN(first, excluded.first), last = MAX(last, excluded.last)""",
-                               [(k[0], k[1], k[2], *v) for k, v in agg.items()])
-                keep = (dt.datetime.now(TZ).date() - dt.timedelta(days=VISITS_KEEP_DAYS)).isoformat()
-                db.execute("DELETE FROM visits WHERE day < ?", (keep,))
+                for tbl, key, days in (("acth", "day, hr, site, who, usr", ACTH_KEEP_DAYS), ("act", "day, site, who, usr", ACT_KEEP_DAYS)):
+                    rows = [(*(k if tbl == "acth" else k[:1] + k[2:]), *v) for k, v in agg.items()]
+                    db.executemany(f"""INSERT INTO {tbl} ({key}, n, denied, bytes, first, last) VALUES ({", ".join("?" * len(rows[0]))})
+                        ON CONFLICT({key}) DO UPDATE SET n = n + excluded.n, denied = denied + excluded.denied,
+                        bytes = bytes + excluded.bytes, first = MIN(first, excluded.first), last = MAX(last, excluded.last)""", rows)
+                    db.execute(f"DELETE FROM {tbl} WHERE day < ?", ((dt.datetime.now(TZ).date() - dt.timedelta(days=days)).isoformat(),))
         finally:
             db.close()
     write_file(ACCESS_POS, json.dumps({"ino": stt.st_ino, "off": off + cut}) + "\n", 0o600)
@@ -5747,7 +5780,7 @@ def visit_events(st, came):
 
 def cmd_visits(a):
     since = (dt.datetime.now(TZ).date() - dt.timedelta(days=a.days - 1)).isoformat()
-    q = ("SELECT site, who, SUM(n), SUM(denied), SUM(bytes), MIN(first), MAX(last), COUNT(DISTINCT day) FROM visits "
+    q = ("SELECT site, who, SUM(n), SUM(denied), SUM(bytes), MIN(first), MAX(last), COUNT(DISTINCT day) FROM act "
          "WHERE day >= ?")
     args = [since]
     if a.site:
@@ -5782,6 +5815,133 @@ def cmd_visits(a):
         return
     table([(T("САЙТ"), T("ХТО"), T("ЗАПИТІВ"), T("ВІДМОВ"), T("ДНІВ"), T("ВОСТАННЄ"))] +
           [(r["site"], r["who"], r["n"], r["denied"], r["days"], fmt_ts(r["last"])) for r in rows])
+
+
+# ---- activity: who uses which site, when and how much --------------------------
+ACT_RANGES = {"24h": 1, "7d": 7, "30d": 30, "90d": 90, "1y": 365}
+ACT_CELLS = 3000                            # pairs "person, site" in one answer; the busiest first
+SUMS = "SUM(n), SUM(denied), SUM(bytes)"
+
+
+def act_person(st):
+    """(who, usr) -> the person: u:NAME for an SSO user, also behind a key that belongs to that user alone; otherwise the key,
+    location, device, country or address itself."""
+    own = {n: o[0] for n, c in st["clients"].items() if len(o := key_owners(c)) == 1}
+    return lambda who, usr: "u:" + usr if usr else "u:" + own[who] if who in own else who
+
+
+def act_where(st, a):
+    """SQL for the filters: the site, the person, the place. Anonymous visitors of public sites only when asked for."""
+    q, args = "", []
+
+    def among(names):
+        args.append(json.dumps(sorted(names)))
+        return "who IN (SELECT value FROM json_each(?))"
+    if a.site:
+        q += " AND site = ?"
+        args.append(a.site)
+    if a.who and a.who.startswith("u:"):
+        q += " AND (usr = ? OR (usr = '' AND "
+        args.append(a.who[2:])
+        q += among(n for n, c in st["clients"].items() if key_owners(c) == [a.who[2:]]) + "))"
+    elif a.who:
+        q += " AND who = ? AND usr = ''"
+        args.append(a.who)
+    if a.place == "web":
+        q += " AND who LIKE 'web:%'"
+    elif a.place == "keys":
+        q += " AND " + among(st["clients"])
+    elif a.place:
+        q += " AND " + among([a.place] + [n for n, l, _ in all_devices(st) if l == a.place])
+    elif not a.who:
+        q += " AND (usr != '' OR who NOT LIKE 'web:%')"
+    return q, args
+
+
+def act_visits(rows, person, limit):
+    """Hours of one person on one site joined into visits; a pause of VISIT_GAP starts a new one. New first."""
+    out, open_ = [], {}
+    for site, who, usr, n, denied, first, last in rows:
+        k = (site, person(who, usr), n == denied)
+        v = open_.get(k)
+        if v and first - v["to"] <= VISIT_GAP:
+            v.update(to=max(v["to"], last), n=v["n"] + n, denied=v["denied"] + denied)
+        else:
+            v = open_[k] = {"from": first, "to": last, "site": site, "who": k[1], "via": who, "n": n, "denied": denied}
+            out.append(v)
+    return sorted(out, key=lambda v: -v["to"])[:limit]
+
+
+def cmd_activity(a):
+    st, days, now_ = load(), ACT_RANGES[a.range], dt.datetime.now(TZ)
+    today, hourly, person = now_.date(), a.range == "24h", act_person(st)
+    where, args = act_where(st, a)
+    d0 = today - dt.timedelta(days=days - 1)
+    if hourly:                                  # the last 24 hours, the current one included
+        h0 = now_ - dt.timedelta(hours=23)
+        tbl, period, pargs = "acth", "(day > ? OR (day = ? AND hr >= ?))", [h0.date().isoformat()] * 2 + [h0.hour]
+        b0 = h0 - dt.timedelta(hours=24)
+        before, bargs = "(day > ? OR (day = ? AND hr >= ?)) AND (day < ? OR (day = ? AND hr < ?))", \
+            [b0.date().isoformat()] * 2 + [b0.hour] + [h0.date().isoformat()] * 2 + [h0.hour]
+        b0 = b0.date()
+    else:
+        tbl, period, pargs = "act", "day >= ?", [d0.isoformat()]
+        b0 = d0 - dt.timedelta(days=days)
+        before, bargs = "day >= ? AND day < ?", [b0.isoformat(), d0.isoformat()]
+    db = hist_db()
+    try:
+        one = lambda t: db.execute(f"SELECT MIN(day) FROM {t}").fetchone()[0] or ""
+        since, since_h = one("act"), one("acth")
+        cells = {}
+        for site, who, usr, n, denied, size, last, nd in db.execute(
+                f"SELECT site, who, usr, {SUMS}, MAX(last), COUNT(DISTINCT day) FROM {tbl} WHERE {period}{where} GROUP BY site, who, usr", pargs + args):
+            c = cells.setdefault((person(who, usr), site), {"who": person(who, usr), "site": site, "n": 0, "denied": 0, "bytes": 0, "last": 0, "days": 0, "via": []})
+            c["n"], c["denied"], c["bytes"] = c["n"] + n, c["denied"] + denied, c["bytes"] + size
+            c["last"], c["days"] = max(c["last"], last), max(c["days"], nd)
+            if who not in c["via"] and len(c["via"]) < 8:
+                c["via"].append(who)
+        cells = sorted(cells.values(), key=lambda c: (-c["n"], c["who"], c["site"]))
+        prev = None
+        if (since_h if hourly else since) and (since_h if hourly else since) <= b0.isoformat():
+            prev = dict(zip(("n", "denied", "bytes"), (x or 0 for x in db.execute(f"SELECT {SUMS} FROM {tbl} WHERE {before}{where}", bargs + args).fetchone())))
+        if hourly:
+            got = {(d, h): (n, x) for d, h, n, x in db.execute(f"SELECT day, hr, SUM(n), SUM(denied) FROM acth WHERE {period}{where} GROUP BY day, hr", pargs + args)}
+            steps = [h0 + dt.timedelta(hours=i) for i in range(24)]
+            series = [[int(x.replace(minute=0, second=0, microsecond=0).timestamp()), *got.get((x.date().isoformat(), x.hour), (0, 0))] for x in steps]
+        else:
+            got = {d: (n, x) for d, n, x in db.execute(f"SELECT day, SUM(n), SUM(denied) FROM act WHERE {period}{where} GROUP BY day", pargs + args)}
+            wide = 7 if a.range == "1y" else 1
+            series = []
+            for i in range(0, days, wide):
+                part = [got.get((d0 + dt.timedelta(days=i + j)).isoformat(), (0, 0)) for j in range(wide) if i + j < days]
+                day = dt.datetime.combine(d0 + dt.timedelta(days=i), dt.time(), TZ)
+                series.append([int(day.timestamp()), sum(x[0] for x in part), sum(x[1] for x in part)])
+        # requests by the day of the week and the hour, the average of the days there is data for
+        hd = max(d0 if days > 7 else today - dt.timedelta(days=6), today - dt.timedelta(days=ACTH_KEEP_DAYS - 1)).isoformat()
+        heat = [[0] * 24 for _ in range(7)]
+        for d, h, n in db.execute(f"SELECT day, hr, SUM(n) FROM acth WHERE day >= ?{where} GROUP BY day, hr", [hd] + args):
+            heat[dt.date.fromisoformat(d).weekday()][h] += n
+        start = dt.date.fromisoformat(max(hd, since_h or today.isoformat()))
+        seen = [0] * 7
+        for i in range((today - start).days + 1):
+            seen[(start + dt.timedelta(days=i)).weekday()] += 1
+        heat = [[round(v / max(1, seen[i]), 1) for v in r] for i, r in enumerate(heat)]
+        recent = act_visits(db.execute(
+            f"SELECT site, who, usr, n, denied, first, last FROM acth WHERE day >= ?{where} ORDER BY first",
+            [(today - dt.timedelta(days=1)).isoformat()] + args), person, a.recent)
+    finally:
+        db.close()
+    devs = {n: l for n, l, _ in all_devices(st)}
+    ids = {c["who"] for c in cells} | {v["who"] for v in recent}
+    kind = lambda w: ("user" if w.startswith("u:") else "web" if w.startswith("web:") else "client" if w in st["clients"] else
+                      "location" if w in st["locations"] else "device" if w in devs else "ip")
+    title = lambda w: w[2:] if w.startswith("u:") else (st["locations"][w].get("title") or w) if w in st["locations"] else w
+    print(json.dumps({
+        "range": a.range, "since": since, "since_h": since_h, "logging": os.path.exists(ACCESS_LOG),
+        "total": {k: sum(c[k] for c in cells) for k in ("n", "denied", "bytes")} | {"people": len({c["who"] for c in cells}), "sites": len({c["site"] for c in cells})},
+        "prev": prev, "series": series, "cells": cells[:ACT_CELLS], "heat": heat, "recent": recent,
+        "people": {w: {"kind": kind(w), "title": title(w)} for w in sorted(ids)},
+        "places": {n: l.get("title") or n for n, l in sorted(st["locations"].items())}}, ensure_ascii=False))
 
 
 # ---- history for charts -----------------------------------------------------
@@ -5875,28 +6035,162 @@ def apt_updates(cache):
     return res
 
 
-def release_check(cache):
-    """Latest release on GitHub via `wgctl-update --check`, at most once a day. Returns the newer version or ""."""
-    if cache.get("rel_ts", 0) > now() - 86400 and "rel" in cache:
-        return cache["rel"]
-    if from_panel():                                    # the panel never waits for GitHub: the monitor refreshes it
-        return cache.get("rel", "")
-    tool = shutil.which("wgctl-update", path=f"/usr/local/sbin:{os.environ.get('PATH', '')}")
+# ---- new versions of wgctl ----------------------------------------------------
+RELEASES = P("/var/lib/wgctl/releases.json")    # what GitHub offered last time
+UPDATE_LOG = P("/var/lib/wgctl/update.json")    # written by wgctl-update: the run in progress or the last one, and the history
+ROLLBACK_DIR = P("/var/lib/wgctl/rollback")
+UPDATE_UNIT = "wgctl-update-run"
+TAG_RE = re.compile(r"v?(\d+\.\d+(?:\.\d+)?)")
+NOTES_MAX = 20000
+
+
+def ver_key(v):
+    return tuple(int(x) for x in v.split("."))
+
+
+def update_repo():
+    repo = CFG.get("update", {}).get("repo", "Hyrol7/wgctl-hub")
+    return repo if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) else "Hyrol7/wgctl-hub"
+
+
+def update_pre():
+    return str(CFG.get("update", {}).get("pre", "off")).lower() in ("on", "true")
+
+
+def notes_since(text, cur, new):
+    """The CHANGELOG sections newer than the installed version, up to the offered one."""
+    out = []
+    for part in re.split(r"(?m)^(?=## )", text):
+        m = re.match(r"## \[?v?(\d+(?:\.\d+)+)", part)
+        if m and ver_key(cur) < ver_key(m.group(1)) <= ver_key(new):
+            out.append(part.strip())
+    return "\n\n".join(out)[:NOTES_MAX]
+
+
+def release_fetch():
+    """Asks GitHub for the newest release (pre-releases only when wanted) and keeps the answer."""
+    pre, repo = update_pre(), update_repo()
     if DRY:
-        res = os.environ.get("WGCTL_FAKE_RELEASE", "")
-    elif not tool:
-        return ""
+        fake = read_json(P("/fake-releases.json"), None)
+        rows = fake if fake is not None else [{"tag_name": "v" + v} for v in [os.environ.get("WGCTL_FAKE_RELEASE", "")] if v]
     else:
+        rows = json.loads(fetch(f"https://api.github.com/repos/{repo}/releases?per_page=20", 30))
+    best = {}
+    for r in rows:
+        m = TAG_RE.fullmatch(str(r.get("tag_name", "")))
+        if m and not r.get("draft") and (pre or not r.get("prerelease")) and (not best or ver_key(m.group(1)) > ver_key(best["version"])):
+            best = {"version": m.group(1), "tag": r["tag_name"], "pre": bool(r.get("prerelease")), "date": str(r.get("published_at") or "")[:10]}
+    if best and ver_key(best["version"]) > ver_key(VERSION):
         try:
-            r = subprocess.run([tool, "--check"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.TimeoutExpired):
-            return cache.get("rel", "")
-        m = re.search(r"-> (\d+(?:\.\d+)+)", r.stdout) if r.returncode == 10 else None
-        if r.returncode not in (0, 10):
-            return cache.get("rel", "")
-        res = m.group(1) if m else ""
-    cache["rel"], cache["rel_ts"] = res, now()
-    return res
+            text = read_json(P("/fake-changelog.json"), "") if DRY else \
+                fetch(f"https://raw.githubusercontent.com/{repo}/{best['tag']}/CHANGELOG.md", 30).decode("utf-8", "replace")
+            best["notes"] = notes_since(text, VERSION, best["version"])
+        except (OSError, ValueError) as ex:
+            log(f"release notes: {ex!r}")
+    got = {"ts": now(), "asked_pre": pre, **best}
+    write_file(RELEASES, json.dumps(got, ensure_ascii=False) + "\n", 0o600)
+    return got
+
+
+def release_info():
+    """The newer version GitHub offers, as last read, or {}. After an update the old answer means nothing."""
+    r = read_json(RELEASES, {})
+    ok = r.get("version") and ver_key(r["version"]) > ver_key(VERSION) and (update_pre() or not r.get("pre"))
+    return r if ok else {}
+
+
+def release_check():
+    """The newer version or "". GitHub is asked at most once a day, and never while the panel waits."""
+    r = read_json(RELEASES, {})
+    if not from_panel() and (r.get("ts", 0) < now() - 86400 or r.get("asked_pre") != update_pre()):
+        try:
+            release_fetch()
+        except (OSError, ValueError, TypeError, AttributeError) as ex:
+            log(f"release check: {ex!r}")
+    return release_info().get("version", "")
+
+
+def update_state():
+    """The update in progress or the last one. A run whose unit is gone without a result was cut off."""
+    u = read_json(UPDATE_LOG, {})
+    if u.get("state") == "running" and now() - max(u.get("started", 0), u.get("ts", 0)) > 15 and not DRY and not service_active(UPDATE_UNIT) \
+            and u.get("by") == "panel":
+        u.update(state="failed", error="interrupted")
+    return u
+
+
+def update_view():
+    u, prev = update_state(), ""
+    try:
+        with open(f"{ROLLBACK_DIR}/wgctl", errors="replace") as f:
+            m = re.search(r'^VERSION = "([\d.]+)"$', f.read(4000), re.M)
+        prev = m.group(1) if m and m.group(1) != VERSION else ""
+    except OSError:
+        pass
+    r = read_json(RELEASES, {})
+    return {"version": VERSION, "new": {k: v for k, v in release_info().items() if k in ("version", "pre", "date", "notes")}, "checked": r.get("ts", 0),
+            "pre": update_pre(), "prev": prev, "run": {k: v for k, v in u.items() if k != "history"}, "history": u.get("history", [])[:10]}
+
+
+def cmd_update(a):
+    if a.ucmd == "status":
+        print(json.dumps(update_view(), ensure_ascii=False))
+        return
+    if a.ucmd == "check":
+        try:
+            release_fetch()
+        except (OSError, ValueError, TypeError, AttributeError) as ex:
+            die(T("GitHub не відповів: {0}", ex))
+        v = release_info().get("version")
+        print(T("Є нова версія {0}", v) if v else T("Встановлено найновішу версію {0}", VERSION))
+        return
+    if a.ucmd == "pre":
+        set_config_value("update", "pre", a.value)
+        CFG.setdefault("update", {})["pre"] = a.value
+        log(T("EVENT:info Пререлізи wgctl: {0}", T("пропонувати") if a.value == "on" else T("не пропонувати")))
+        try:
+            release_fetch()
+        except (OSError, ValueError, TypeError, AttributeError) as ex:
+            log(f"release check: {ex!r}")
+        return
+    if a.ucmd == "finish":                       # called by wgctl-update at its end, by the program that is installed now
+        u = read_json(UPDATE_LOG, {})
+        words = {"ok": T("wgctl оновлено: {0} -> {1}", u.get("from"), u.get("to")),
+                 "rolledback": T("Оновлення до {1} не вдалося, хаб повернувся на {0}", u.get("from"), u.get("to")),
+                 "broken": T("Оновлення до {1} не вдалося, і повернення на {0} теж. Потрібна перевірка на VPS через SSH", u.get("from"), u.get("to"))}
+        if u.get("mode") == "rollback" and u.get("state") == "ok":
+            words["ok"] = T("wgctl повернуто на {1} (було {0})", u.get("from"), u.get("to"))
+        if u.get("state") in words:
+            bad = u["state"] != "ok"
+            tell("srv.bad" if bad else "srv.ok", {"text": words[u["state"]]}, "system", level="critical" if bad else "info", icon="⬆️")
+            flush_outbox()
+        return
+    # start, rollback: a unit of its own, because the update restarts both the panel and the agent that runs this command
+    v = update_view()
+    if v["run"].get("state") == "running":
+        die(T("Оновлення вже триває"))
+    if a.ucmd == "start":
+        if not v["new"] or a.version != v["new"]["version"]:
+            die(T("Версії {0} немає серед запропонованих. Спершу: wgctl update check", a.version))
+        target, args = a.version, ["--to", "v" + a.version]
+    else:
+        if not v["prev"]:
+            die(T("Немає збереженої попередньої версії"))
+        target, args = v["prev"], ["--rollback"]
+    u = read_json(UPDATE_LOG, {})
+    write_file(UPDATE_LOG, json.dumps({"state": "running", "mode": "rollback" if a.ucmd == "rollback" else "update", "from": VERSION, "to": target, "by": "panel" if from_panel() else "shell",
+                                       "started": now(), "ts": now(), "steps": [], "history": u.get("history", [])}) + "\n", 0o600)
+    cmd = ["systemd-run", "--collect", f"--unit={UPDATE_UNIT}", "--description=wgctl update", "/usr/local/sbin/wgctl-update", *args, "--yes", "--auto"]
+    if DRY:
+        write_file(P("/update-cmd.json"), json.dumps(cmd), 0o600)
+    else:
+        r = run(cmd, check=False)
+        if r.returncode:
+            u.update(state="failed", error=r.stderr.strip()[-300:], ts=now())
+            write_file(UPDATE_LOG, json.dumps(u) + "\n", 0o600)
+            die(T("Оновлення не запустилося: {0}", r.stderr.strip()[-300:]))
+    log(T("EVENT:info Почато оновлення wgctl: {0} -> {1}", VERSION, target))
+    print(T("Оновлення до {0} почато", target))
 
 
 def systemd_units():
@@ -5978,8 +6272,8 @@ def server_info(slow=True):
         exp = cert_expiry()
         info["cert_days"] = (exp - now()) // 86400 if exp else None
         info["backup"] = backup_status()
-        info["release"] = release_check(cache)
-        write_file(SERVER_CACHE, json.dumps({k: cache[k] for k in ("apt", "apt_ts", "rel", "rel_ts") if k in cache}) + "\n", 0o644)
+        info["release"] = release_check()
+        write_file(SERVER_CACHE, json.dumps({k: cache[k] for k in ("apt", "apt_ts") if k in cache}) + "\n", 0o644)
     return info
 
 
@@ -6003,7 +6297,7 @@ def server_checks(info):
         elif now() - (b.get("last_ok") or 0) > 36 * 3600:
             out.append(("backup", "warn", T("Резервної копії не було понад 36 год")))
     if info.get("release"):
-        out.append((f"release:{info['release']}", "info", T("Доступна нова версія wgctl {0} (зараз {1}): sudo wgctl-update", info["release"], VERSION)))
+        out.append((f"release:{info['release']}", "info", T("Доступна нова версія wgctl {0} (зараз {1}). Оновити: панель, Налаштування, Сервер, або sudo wgctl-update", info["release"], VERSION)))
     if info.get("cert_days") is not None and info["cert_days"] <= 14:
         out.append(("cert", "warn", T("Сертифікат *.{0} закінчиться через {1} дн", DOMAIN, info['cert_days'])))
     return out
@@ -7062,7 +7356,7 @@ def cmd_report(a):
     if b["configured"]:
         lines.append(T("💾 Резервна копія: {0}", fmt_ts(b['last_ok']) if b['last_ok'] else T("ще не було"))
                      + (T(", помилка: {0} ❌", b['last_error']) if b["last_error"] else " ✅"))
-    rel = read_json(SERVER_CACHE, {}).get("rel")
+    rel = release_info().get("version")
     if rel:
         lines.append(T("⬆️ Доступна версія {0}: sudo wgctl-update", rel))
     lines.append(T("🧾 Події за добу: ") + (", ".join(f"{CAT_UA.get(k, k)} {v}" for k, v in sorted(cnt.items()))
@@ -7156,7 +7450,8 @@ AUDIT = {
     "sso": (T("Змінено налаштування SSO"), "system"), "sso user": (T("Змінено користувача SSO"), "access"),
     "sso oidc": (T("Змінено застосунок SSO"), "access"), "notify": (T("Змінено налаштування сповіщень"), "system"),
     "notify test": (T("Надіслано пробне сповіщення"), "system"), "notify flush": ("", ""), "notify show": ("", ""), "notify groups": ("", ""),
-    "backup": (T("Резервні копії: виконано дію"), "system"), "backup run": (T("Створено резервну копію"), "system"),
+    "update": (T("Оновлення wgctl"), "system"), "update status": ("", ""), "update check": ("", ""), "update finish": ("", ""), "location device-state": ("", ""),
+    "location wake-conf": ("", ""), "backup": (T("Резервні копії: виконано дію"), "system"), "backup run": (T("Створено резервну копію"), "system"),
 }
 AUDIT_HIDE = ("--phone", "--admins", "--email", "--group", "--log-skip", "--paths", "--redirect")      # people's data and secret paths
 READS = {"list", "show", "status", "check"}
@@ -7444,6 +7739,8 @@ def device_ip(st, loc, ip, skip=""):
     other = next((n for n, _, d in all_devices(st) if d["ip"] == str(a) and n != skip), None)
     if other:
         die(T("Адреса {0} уже належить пристрою {1}", a, other))
+    if skip is not None and str(a) == st["locations"][loc].get("wake_ip"):
+        die(T("Адреса {0} зайнята під сигнал увімкнення ПК", a))
     return str(a)
 
 
@@ -7476,6 +7773,145 @@ def mikrotik_device(name, ip):
             f"place-before=([find chain=srcnat dynamic=no]->0) comment=\"wgctl: {name} keeps its address\"\n")
 
 
+# ---- waking a sleeping PC (Wake-on-LAN) ---------------------------------------
+# A magic packet has to reach the whole network of the location, and a tunnel carries no broadcasts. So the router keeps one spare
+# address of that network ("wake_ip") tied to the MAC ff:ff:ff:ff:ff:ff: a packet for it goes to everybody there. The hub needs no
+# password of the router, and the router lets through only this one kind of packet.
+AWAKE = P("/var/lib/wgctl/awake.json")          # device -> {"up", "since", "ts"}: does it answer, and since when
+WAKE_WAIT = 180                                 # seconds after the packet while the panel keeps asking
+AWAKE_QUIET = 600
+AWAKE_PORTS = (22, 80, 135, 443, 445, 3389)
+MAC_RE = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+
+
+def parse_mac(s):
+    m = re.sub(r"[-.\s]", ":", s.strip().lower())
+    if re.fullmatch(r"[0-9a-f]{12}", m.replace(":", "")):
+        m = ":".join(re.findall("..", m.replace(":", "")))
+    if not MAC_RE.fullmatch(m) or m == "00:00:00:00:00:00" or int(m[:2], 16) & 1:       # an odd first byte: a group address
+        die(T("MAC-адреса: шість пар цифр і літер a-f, напр. a4:bb:6d:10:20:30"))
+    return m
+
+
+def mikrotik_wake(wake_ip, ip):
+    return (f"/ip arp add address={wake_ip} mac-address=FF:FF:FF:FF:FF:FF "
+            f"interface=[/ip arp get [find address={ip}] interface] comment=\"wgctl: wake\"\n"
+            f"/ip firewall filter add chain=forward action=accept protocol=udp src-address={HUB_IP} dst-address={wake_ip} dst-port=9 "
+            f"place-before=([find chain=forward dynamic=no]->0) comment=\"wgctl: wake\"\n"
+            f"/ip firewall filter add chain=forward action=accept protocol=icmp src-address={HUB_IP} dst-address={ip} "
+            f"place-before=([find chain=forward dynamic=no]->0) comment=\"wgctl: is {ip} awake\"\n")
+
+
+def send_wake(mac, wake_ip):
+    import socket
+    data = b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
+    if DRY:
+        return
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        for _ in range(3):                      # UDP may be lost on the way
+            s.sendto(data, (wake_ip, 9))
+            time.sleep(.1)
+
+
+def answers(ip, ports):
+    """Is this address awake: it answers a ping, or accepts or refuses a TCP connection."""
+    import errno
+    import socket
+    if DRY:
+        return ip in read_json(P("/fake-awake.json"), [])
+
+    def ping():
+        tool = shutil.which("ping")
+        return bool(tool) and run([tool, "-n", "-q", "-c", "1", "-W", "1", ip], check=False).returncode == 0
+
+    def tcp(port):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(1)
+            return s.connect_ex((ip, port)) in (0, errno.ECONNREFUSED)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(12) as pool:
+        jobs = [pool.submit(ping)] + [pool.submit(tcp, p) for p in ports]
+        return any([j.result() for j in jobs])
+
+
+def awake_check(st, only=None):
+    """Asks the devices that can be woken whether they answer, and keeps since when. only: these alone."""
+    from concurrent.futures import ThreadPoolExecutor
+    was, t = read_json(AWAKE, {}), now()
+    # a card may be set to wake up from any packet, so a silent PC is asked only every AWAKE_QUIET seconds
+    due = lambda n, d: (n in only) if only is not None else (
+        was.get(n, {}).get("up") is not False or t - was[n]["ts"] > AWAKE_QUIET or t - d.get("woken", 0) < WAKE_WAIT)
+    todo = [(n, d) for n, _, d in all_devices(st) if d.get("mac") and due(n, d)]
+    ports = {}
+    for s in list(st["sites"].values()) + list(st.get("services", {}).values()):       # what the hub reaches there anyway
+        m = re.match(r"^(https?)://([^/:]+)(?::(\d+))?", s.get("backend", ""))
+        if m:
+            ports.setdefault(m.group(2), set()).add(int(m.group(3) or (443 if m.group(1) == "https" else 80)))
+        elif s.get("target"):
+            ports.setdefault(s["target"], set()).add(int(s["target_port"]))
+    out = {n: was[n] for n, _, d in all_devices(st) if d.get("mac") and n in was}
+    if todo:
+        with ThreadPoolExecutor(8) as pool:
+            for (n, _), up in zip(todo, pool.map(lambda x: answers(x[1]["ip"], ports.get(x[1]["ip"], set()) | set(AWAKE_PORTS)), todo)):
+                old = was.get(n) or {}
+                out[n] = {"up": up, "since": old["since"] if old.get("up") == up else t, "ts": t}
+    if out != was:
+        write_file(AWAKE, json.dumps(out) + "\n", 0o600)
+    return out
+
+
+def device_wake(l, name, d):
+    """What the panel shows about waking this device; None: not set up."""
+    if not d.get("mac"):
+        return None
+    s = read_json(AWAKE, {}).get(name) or {}
+    woken = d.get("woken", 0)
+    return {"mac": d["mac"], "ip": l.get("wake_ip", ""), "up": s.get("up"), "since": s.get("since", 0), "woken": woken,
+            "waiting": bool(woken and not s.get("up") and now() - woken < WAKE_WAIT)}
+
+
+def cmd_wake(a, full):
+    st = load()
+    if a.lcmd == "device-state":
+        awake_check(st, {full})
+        w = device_wake(st["locations"][a.name], full, get_device(st, full))
+        print(json.dumps(w))
+        return
+    if a.lcmd == "wake-conf":
+        d, ip = get_device(st, full), a.wake_ip or st["locations"][a.name].get("wake_ip")
+        if not ip:
+            die(T("Спершу вкажіть адресу сигналу: --wake-ip"))
+        print(mikrotik_wake(wake_address(st, a.name, ip), d["ip"]), end="")
+        return
+    with Lock():
+        st = load()
+        d, l = get_device(st, full), st["locations"][a.name]
+        if not d.get("mac") or not l.get("wake_ip"):
+            die(T("Спершу налаштуйте: wgctl location device-set {0} {1} --mac MAC --wake-ip АДРЕСА", a.name, a.device))
+        d["woken"] = now()
+        save(st)
+        mac, ip = d["mac"], l["wake_ip"]
+    try:
+        send_wake(mac, ip)
+    except OSError as ex:
+        die(T("Сигнал не надіслано: {0}", ex))
+    log(T("EVENT:info Надіслано сигнал увімкнення: {0}", full))
+    print(T("Сигнал надіслано: {0}. Чекаю відповіді до {1} хв.", full, WAKE_WAIT // 60))
+
+
+def wake_address(st, loc, ip):
+    """A spare address of the location's network: no device may live there."""
+    ip = device_ip(st, loc, ip, skip=None)
+    if any(ip in (s.get("target"), site_host_ip(s)) for s in list(st["sites"].values()) + list(st.get("services", {}).values())):
+        die(T("За адресою {0} вже працює сайт або сервіс. Потрібна вільна адреса", ip))
+    return ip
+
+
+def site_host_ip(s):
+    m = re.match(r"^https?://([^/:]+)", s.get("backend", ""))
+    return m.group(1) if m else ""
+
+
 def cmd_device(a):
     full = f"{a.name}/{a.device}"
     if not NAME_RE.match(a.device) or a.device == "conf":
@@ -7483,6 +7919,8 @@ def cmd_device(a):
     if a.lcmd == "device-conf":
         print(mikrotik_device(full, get_device(load(), full)["ip"]), end="")
         return
+    if a.lcmd in ("device-wake", "device-state", "wake-conf"):
+        return cmd_wake(a, full)
     with Lock():
         st = load()
         l = st["locations"].get(a.name) or die(T("Локації {0} немає", a.name))
@@ -7551,6 +7989,16 @@ def cmd_device(a):
                 die(T("Спершу закріпіть адресу за пристроєм на роутері (статична оренда DHCP), потім підтвердьте це параметром --pinned"))
             # a new address is a new device for the hub: checked again, and an admin again only after that
             d.update(ip=device_ip(st, a.name, a.ip, skip=full), pinned=now(), since=now(), verified=0, admin=False)
+        if a.wake_ip is not None:
+            l["wake_ip"] = wake_address(st, a.name, a.wake_ip) if a.wake_ip.strip() not in ("", "none") else ""
+        if a.mac is not None:
+            if a.mac.strip() in ("", "none"):
+                d.pop("mac", None)
+            else:
+                if not l.get("wake_ip"):
+                    die(T("Спершу вкажіть адресу сигналу: --wake-ip"))
+                d["mac"] = parse_mac(a.mac)
+            d.pop("woken", None)
         if a.sites is not None:
             new = parse_sites(st, a.sites)
             if not (new == "*" and d.get("sites") == "*"):
@@ -7587,7 +8035,7 @@ def cmd_location(a):
     name = a.name
     if not NAME_RE.match(name):
         die(T("Ім'я локації: малі латинські літери, цифри, дефіс"))
-    if a.lcmd.startswith("device-"):
+    if a.lcmd.startswith(("device-", "wake-")):
         return cmd_device(a)
     if a.lcmd == "conf":
         st = load()
@@ -7682,6 +8130,8 @@ def cmd_location(a):
                 if lost:
                     die(T("Адреси пристроїв не входять у нові мережі: {0}. Спершу видаліть ці пристрої або змініть їхні адреси", ", ".join(lost)))
                 l["networks"] = nets
+                if l.get("wake_ip") and not in_networks(l["wake_ip"], nets):
+                    l["wake_ip"] = ""
             if a.panel is not None:
                 l["panel"] = onoff(a.panel)
             if a.note is not None:
@@ -7897,9 +8347,9 @@ def cmd_access_apply(a):
 # Commands that change the system beyond VPN state (init, tcp setup, backup init/restore/verify, location adopt,
 # panel, cloudflare, geo update, render, monitor) are available from a terminal only.
 PANEL_USER = "vpnadmin"
-PANEL_CMDS = {"status", "addresses", "list", "show", "move", "rename", "log", "conf", "qr", "server", "config", "history", "visits",
+PANEL_CMDS = {"status", "addresses", "activity", "list", "show", "move", "rename", "log", "conf", "qr", "server", "config", "history", "visits",
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
-PANEL_SUBCMDS = {"location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "allow", "deny", "list"},
+PANEL_SUBCMDS = {"update": {"status", "check", "pre", "start", "rollback"}, "location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf", "device-wake", "device-state", "wake-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "allow", "deny", "list"},
              "notify": {"show", "set", "apply", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "access": {"apply"}}
 PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
@@ -7915,7 +8365,7 @@ def panel_allowed(a):
     if a.cmd == "sso":                       # users and the home page; the portal address stays SSH-only
         return getattr(a, "backend", None) is None and (
             a.sso_cmd in (None, "portal", "oidc", "look") or getattr(a, "ucmd", None) in PANEL_SSO_USER)
-    sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "notify": "ncmd", "backup": "bcmd", "access": "acmd"}.get(a.cmd)
+    sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "notify": "ncmd", "backup": "bcmd", "access": "acmd", "update": "ucmd"}.get(a.cmd)
     return bool(sub) and getattr(a, sub, None) in PANEL_SUBCMDS.get(a.cmd, ())
 
 
@@ -8268,6 +8718,15 @@ def main():
     p.add_argument("--json", action="store_true")
     p.set_defaults(f=cmd_ssh_show)
 
+    p = sp.add_parser("activity", help=T("хто якими сайтами користується: дані сторінки «Активність», JSON"))
+    p.add_argument("--range", choices=list(ACT_RANGES), default="7d")
+    p.add_argument("--site", default="")
+    p.add_argument("--who", default="", help=T("u:КОРИСТУВАЧ, ключ, локація або пристрій"))
+    p.add_argument("--place", default="", help=T("keys, web або назва локації"))
+    p.add_argument("--recent", type=int, default=30)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(f=cmd_activity)
+
     p = sp.add_parser("visits", help=T("журнал відвідувань сайтів (підсумки за дні)"))
     p.add_argument("--site")
     p.add_argument("--client")
@@ -8327,6 +8786,8 @@ def main():
     for sub, h in (("device-add", T("пристрій у мережі локації, який хаб упізнає за закріпленою адресою")), ("device-set", T("змінити пристрій локації")),
                    ("device-rename", T("перейменувати пристрій локації")),
                    ("device-rm", T("видалити пристрій локації")), ("device-check", T("перевірити, що хаб бачить власну адресу пристрою")),
+                   ("device-wake", T("увімкнути сплячий ПК: сигнал Wake-on-LAN")), ("device-state", T("чи відповідає ПК, JSON")),
+                   ("wake-conf", T("команди MikroTik для сигналу увімкнення")),
                    ("device-conf", T("команди MikroTik для пристрою: закріпити адресу, виняток з NAT"))):
         p = lc.add_parser(sub, help=h)
         p.add_argument("name", help=T("локація"))
@@ -8338,13 +8799,31 @@ def main():
             p.add_argument("--sites", help=T("сайти через кому, * або none; для нового пристрою типово ті самі, що в локації"))
         if sub == "device-rename":
             p.add_argument("new", help=T("нове ім'я"))
+        if sub == "device-state":
+            p.add_argument("--json", action="store_true")
+        if sub in ("device-set", "wake-conf"):
+            p.add_argument("--wake-ip", help=T("вільна адреса в мережі локації, на яку йде сигнал увімкнення"))
         if sub == "device-set":
+            p.add_argument("--mac", help=T("MAC-адреса мережевої карти для увімкнення, або none"))
             p.add_argument("--note")
             p.add_argument("--admin", choices=("on", "off"), help=T("пускати пристрій у панель (після device-check)"))
         p.set_defaults(f=cmd_location)
     p = lc.add_parser("list", help=T("список локацій"))
     p.add_argument("--json", action="store_true")
     p.set_defaults(f=cmd_location, name="")
+
+    up = sp.add_parser("update", help=T("нові версії wgctl: перевірити, встановити, повернути попередню")).add_subparsers(dest="ucmd", required=True)
+    p = up.add_parser("status", help=T("встановлена й доступна версії, хід оновлення, історія, JSON"))
+    p.add_argument("--json", action="store_true")
+    up.add_parser("check", help=T("запитати GitHub зараз"))
+    p = up.add_parser("pre", help=T("чи пропонувати пререлізи"))
+    p.add_argument("value", choices=("on", "off"))
+    p = up.add_parser("start", help=T("встановити запропоновану версію у фоні; якщо вона не запрацює, хаб поверне попередню"))
+    p.add_argument("version")
+    up.add_parser("rollback", help=T("повернути попередню версію у фоні"))
+    up.add_parser("finish", help=argparse.SUPPRESS)
+    for p in up.choices.values():
+        p.set_defaults(f=cmd_update)
 
     p = sp.add_parser("server", help=T("стан самого VPS: диск, пам'ять, оновлення, служби, копії"))
     p.add_argument("--json", action="store_true")

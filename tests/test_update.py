@@ -1,5 +1,6 @@
 """wgctl-update: release check and download validation (with a fake curl, nothing leaves the machine)."""
 import io
+import json
 import os
 import subprocess
 import tarfile
@@ -17,6 +18,7 @@ while [ $# -gt 0 ]; do
 done
 case "$url" in
   https://api.github.com/repos/*/releases/latest) printf '{"tag_name": "%s"}' "$FAKE_TAG" ;;
+  http://127.0.0.1:*) [ ! -e "$WGCTL_ROOT/panel-dead" ] || exit 7 ;;
   https://github.com/*/archive/refs/tags/*.tar.gz) cp "$FAKE_TARBALL" "$out" ;;
   *) echo "unexpected url $url" >&2; exit 22 ;;
 esac
@@ -44,7 +46,8 @@ def setup(tmp_path, installed="1.0.0", tag="v1.1.0", released=None):
             ti.size = len(data)
             t.addfile(ti, io.BytesIO(data))
     env = dict(os.environ, WGCTL_ROOT=str(root), PATH=f"{bin_}:{os.environ['PATH']}",
-               FAKE_TAG=tag, FAKE_TARBALL=str(tb))
+               FAKE_TAG=tag, FAKE_TARBALL=str(tb),
+               WGCTL_UPDATE_TRIES="2", WGCTL_UPDATE_WAIT="0")
     return env
 
 
@@ -92,7 +95,6 @@ def test_bad_tag_and_repo_are_refused(tmp_path):
 
 
 def test_server_page_mentions_new_release(hub_en):
-    import json
     hub_en.env["WGCTL_FAKE_RELEASE"] = "9.9.9"
     info = json.loads(hub_en.run("server", "--json").stdout)
     assert info["release"] == "9.9.9"
@@ -174,3 +176,113 @@ def test_update_installs_with_install_sh_upgrade(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "install.sh --upgrade" in (root / "calls").read_text()
     assert (root / "var/lib/wgctl/rollback/vpnadmin").read_text().startswith("WGCTL = \"sudo"), "the 1.x panel is kept"
+
+
+# --- the panel's button: steps, going back by itself, the history --------------------------------------------
+def button_setup(tmp_path, install="exit 0"):
+    env = setup(tmp_path, installed="1.24.0", tag="v1.25.0")
+    root = Path(env["WGCTL_ROOT"])
+    for name, body in FAKE_TOOLS.items():
+        f = tmp_path / "bin" / name
+        f.write_text("#!/bin/sh\n" + body)
+        f.chmod(0o755)
+    (root / "usr/local/share/wgctl").mkdir(parents=True)
+    (root / "usr/local/share/wgctl/x").write_text("old")
+    (root / "usr/local/sbin/vpnadmin").write_text('AGENT = "/run/wgctl/agent.sock"\n')
+    with tarfile.open(env["FAKE_TARBALL"], "w:gz") as t:
+        sh = ("#!/bin/bash\nset -e\nD=$(cd \"$(dirname \"$0\")\" && pwd)\ncp \"$D/src/wgctl\" \"$WGCTL_ROOT/usr/local/sbin/wgctl\"\n"
+              "echo new > \"$WGCTL_ROOT/usr/local/share/wgctl/x\"\n" + install + "\n")
+        for name, text in {"install.sh": sh, "src/wgctl": 'VERSION = "1.25.0"\n', "src/vpnadmin": 'VERSION = "1.25.0"\n'}.items():
+            data = text.encode()
+            ti = tarfile.TarInfo(f"wgctl-hub-v1.25.0/{name}")
+            ti.size = len(data)
+            t.addfile(ti, io.BytesIO(data))
+    return env, root
+
+
+def seen(root):
+    u = json.loads((root / "var/lib/wgctl/update.json").read_text())
+    return u, [(s["k"], s["state"]) for s in u["steps"]], (root / "usr/local/sbin/wgctl").read_text()
+
+
+def test_auto_update_that_works(tmp_path):
+    env, root = button_setup(tmp_path)
+    r = run(env, "--to", "v1.25.0", "--yes", "--auto")
+    u, steps, prog = seen(root)
+    assert r.returncode == 0 and u["state"] == "ok" and "1.25.0" in prog, r.stdout + r.stderr
+    assert steps == [(k, "ok") for k in ("download", "verify", "backup", "install", "check")]
+    assert u["history"][0]["to"] == "1.25.0" and u["history"][0]["by"] == "shell"
+
+
+@pytest.mark.parametrize("install,why", [("exit 3", "install.sh"), ('touch "$WGCTL_ROOT/panel-dead"', "panel")])
+def test_auto_update_goes_back(tmp_path, install, why):
+    env, root = button_setup(tmp_path, install)
+    # the old version brings the panel back
+    f = tmp_path / "bin/systemctl"
+    f.write_text('#!/bin/sh\nif [ "$1 $2" = "restart vpnadmin" ]; then rm -f "$WGCTL_ROOT/panel-dead"; fi\n')
+    r = run(env, "--to", "v1.25.0", "--yes", "--auto")
+    u, steps, prog = seen(root)
+    assert r.returncode == 1 and u["state"] == "rolledback" and why in u["error"], r.stdout + r.stderr
+    assert "1.24.0" in prog and (root / "usr/local/share/wgctl/x").read_text() == "old"
+    assert steps[-3][1] == "bad" and steps[-2:] == [("rollback", "ok"), ("check2", "ok")]
+
+
+def test_auto_update_says_when_nothing_works(tmp_path):
+    env, root = button_setup(tmp_path, 'touch "$WGCTL_ROOT/panel-dead"')
+    assert run(env, "--to", "v1.25.0", "--yes", "--auto").returncode == 1
+    u, steps, _ = seen(root)
+    assert u["state"] == "broken" and steps[-1] == ("check2", "bad")
+
+
+def test_a_failed_download_changes_nothing(tmp_path):
+    env, root = button_setup(tmp_path)
+    env["FAKE_TARBALL"] = "/nonexistent"
+    assert run(env, "--to", "v1.25.0", "--yes", "--auto").returncode == 1
+    u, steps, prog = seen(root)
+    assert u["state"] == "failed" and u["error"] == "download failed" and steps == [("download", "bad")] and "1.24.0" in prog
+
+
+def test_two_updates_at_once(tmp_path):
+    import fcntl
+    env, root = button_setup(tmp_path)
+    (root / "run").mkdir(exist_ok=True)
+    with open(root / "run/wgctl-update.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        r = run(env, "--to", "v1.25.0", "--yes", "--auto")
+    assert r.returncode == 1 and "Another update" in r.stderr and not (root / "var/lib/wgctl/update.json").exists()
+
+
+def offer(hub, *versions, notes=""):
+    (hub.root / "fake-releases.json").write_text(json.dumps([{"tag_name": f"v{v}", "prerelease": pre, "published_at": "2027-01-03T10:00:00Z"} for v, pre in versions]))
+    (hub.root / "fake-changelog.json").write_text(json.dumps(notes))
+    hub.run("update", "check")
+    return json.loads(hub.run("update", "status", "--json").stdout)
+
+
+def test_only_offered_versions_and_prereleases_on_demand(hub_en):
+    h = hub_en
+    v = offer(h, ("8.0.0", False), ("9.0.0", True), ("0.1.0", False), notes="# Changelog\n\n## 9.0.0\n\n- nine\n\n## 8.0.0\n\n- eight\n\n## 0.1.0\n\n- old\n")
+    assert v["new"]["version"] == "8.0.0" and "eight" in v["new"]["notes"] and "nine" not in v["new"]["notes"] and "old" not in v["new"]["notes"]
+    for bad in ("9.0.0", "7.7.7", "0.1.0", "8.0.0;id", "--rollback"):
+        assert h.run("update", "start", bad, ok=False).returncode != 0, bad
+    h.run("update", "pre", "on")
+    v = json.loads(h.run("update", "status", "--json").stdout)
+    assert v["new"]["version"] == "9.0.0" and v["new"]["pre"] is True
+    h.run("update", "start", "9.0.0")
+    cmd = json.loads((h.root / "update-cmd.json").read_text())
+    assert cmd[0] == "systemd-run" and cmd[-5:] == ["/usr/local/sbin/wgctl-update", "--to", "v9.0.0", "--yes", "--auto"]
+    assert h.run("update", "start", "9.0.0", ok=False).returncode != 0, "one at a time"
+    assert h.run("update", "rollback", ok=False).returncode != 0
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_only_its_own_temporary_directory_is_deleted(tmp_path, back):
+    """TMP, TMPDIR and WORK of the caller are not the script's to delete, whichever way it ends."""
+    env, root = button_setup(tmp_path)
+    assert run(env, "--to", "v1.25.0", "--yes", "--auto").returncode == 0
+    keep = tmp_path / "caller"
+    keep.mkdir()
+    (keep / "file").write_text("x")
+    env.update(TMP=str(keep), TMPDIR=str(keep), WORK=str(keep))
+    run(env, *(["--rollback"] if back else ["--to", "v1.25.0"]), "--yes", "--auto")
+    assert (keep / "file").read_text() == "x"

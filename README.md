@@ -72,6 +72,7 @@ Full guide: [installation](docs/en/install.md) · [locations and routers](docs/e
 ```bash
 sudo wgctl-update            # shows what changed, makes a backup, installs the latest release
 sudo wgctl-update --check    # only check; the Server page and the daily report also say when a release is out
+# or in the panel: Settings, Server, wgctl versions
 sudo wgctl-update --rollback # back to the previous version
 ```
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.24.0
+
+- **Activity**, a new page: who opens which sites. Requests over a day, a week, a month, 90 days or a year with the change to the period
+  before, a matrix of people and sites, the busiest sites and people, working hours by weekday, refusals and recent visits. Filters by
+  person, site and place; every person has a page with the last 24 hours. `wgctl activity --json` gives the same data. Page addresses
+  inside the sites are not stored. Hours are kept for 90 days, daily totals for a year.
+- On sites with SSO the statistics know the signed-in user, not only the key (needs Caddy 2.8 or newer).
+- **Waking a PC**: a device of a location gets a "Turn on" button, which sends a Wake-on-LAN packet through the location's router and shows
+  when the PC answers. It needs the PC's MAC address, one free address in the location's network and commands to run once on the
+  router; the panel shows them for MikroTik. The hub gets no access to the router.
+- **Updating from the panel**: Settings, Server, wgctl versions. The page shows what is new, asks for a code or a key, and then shows every
+  step. If the new version does not start, the hub returns to the previous one and checks itself again. Pre-releases are offered only
+  when switched on. In the terminal: `wgctl update status|check|start|rollback`, and `wgctl-update --auto`.
+- `wgctl-update` refuses to run twice at once and keeps a history of updates.
+
 ## 1.23.0
 
 **Before you upgrade:** admins no longer get private Signal messages, everything for them goes to the group chat. Without a group nobody is

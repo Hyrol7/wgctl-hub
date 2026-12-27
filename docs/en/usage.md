@@ -133,6 +133,13 @@ The key page and the user page show their rights read-only with a link "Access o
 
 `wgctl trust NAME` ("it's me") trusts the country and provider the key was flagged for and clears the flag: moving between that network and the usual one (a spare satellite line, for example) is no longer suspicious. `wgctl clear NAME` only removes the flag, so it comes back next time; `wgctl disable NAME --reason suspicious` blocks it.
 
+## Activity: who opens what
+
+The **Activity** page counts requests to your sites from Caddy's access log: by day, week, month, 90 days or year, by person, site and place.
+A person is the SSO user when the site has SSO, otherwise the key, the location or the device. Services (SSH, RDP, databases) are not
+counted. The hub keeps the site, the person, the number of requests, refusals and bytes by hour (90 days) and by day (a year). It does
+not keep the addresses of pages. The same data in the terminal: `sudo wgctl activity --range 7d --json`.
+
 ## Log, visits and charts
 
 ```bash

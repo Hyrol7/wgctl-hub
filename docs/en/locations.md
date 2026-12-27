@@ -117,6 +117,23 @@ sudo wgctl location device-rename home laptop studio           # another name; t
 
 An address is weaker than a WireGuard key: someone on the same network can fake both the IP and the MAC. So such a device gets no access to the hub's SSH, and a new address removes the check and the panel access. For full trust give the device a key of its own. The hub's firewall rule for these devices lives in the `wgctl_tcp` chain; if the panel asks for it, run `sudo wgctl tcp setup` once.
 
+### 6. Optional: turn on a PC remotely
+
+A device of the location can have a **Turn on** button (Wake-on-LAN). On the device's page choose **Waking, Set up** and enter:
+
+- the MAC address of the PC's wired network card;
+- one free address in the location's network, for the whole location. No device may use it and DHCP must not hand it out.
+
+The page then shows the commands to run once on the MikroTik router. They tie the free address to the MAC address `FF:FF:FF:FF:FF:FF`, so a
+packet from the hub to that address reaches everybody in the network, and let the hub ping the PC to see whether it is on.
+Only the hub may send there, and only to UDP port 9.
+
+On the PC: connect it by cable, turn on Wake-on-LAN in the BIOS, in Windows allow the network card to wake the PC (only with a magic packet)
+and turn off Fast startup. The PC must keep power: a socket that is switched off cannot be woken.
+
+If the PC does not wake, first check that it wakes from another computer in the same network. Some RouterOS versions may refuse a static ARP
+entry with this address; then the signal does not get out of the router.
+
 ## OpenWrt
 
 Paste the output of `sudo wgctl location conf home --format openwrt` into an SSH session on the router (or take the commands from the location page in the panel). It creates interface `wghub` with the keys, the hub as the only peer and `allowed_ips = 10.77.0.1/32`. Then in LuCI → Network → Firewall create a zone `wghub` with input **reject**, forward **reject**, and a traffic rule: from zone `wghub`, source `10.77.0.1`, to `lan`, TCP, the ports you need → accept.

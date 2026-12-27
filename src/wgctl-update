@@ -6,6 +6,7 @@
 #   sudo wgctl-update --to v1.2.0  install this exact release (also allows going back to an older one)
 #   sudo wgctl-update --rollback   put back the files that were installed before the last update
 #   sudo wgctl-update --yes        do not ask
+#   sudo wgctl-update --auto       go back by itself when the new version does not work (the panel's button does this)
 #
 # The release is downloaded over HTTPS from github.com/<repo> ([update] repo in /etc/wgctl/config.toml,
 # default Hyrol7/wgctl-hub) and installed with its own `install.sh --upgrade`. Settings and data are never touched;
@@ -19,9 +20,11 @@ ROLLBACK=$R/var/lib/wgctl/rollback
 CONFIG=$R/etc/wgctl/config.toml
 UNITS=$R/etc/systemd/system
 SUDOERS=$R/etc/sudoers.d/vpnadmin
-YES=0 MODE=update TARGET=""
+YES=0 MODE=update TARGET="" AUTO=0 ERR=""
+WORK=""                                 # our own temporary directory; never a name the environment may hold (TMP=/tmp), it is deleted at exit
+LOG=$R/var/lib/wgctl/update.json       # the steps of this run and the history, shown by the panel (`wgctl update status`)
 
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -29,6 +32,7 @@ while [ $# -gt 0 ]; do
     --to) TARGET="${2:-}"; shift ;;
     --to=*) TARGET="${1#--to=}" ;;
     --yes|-y) YES=1 ;;
+    --auto) AUTO=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
@@ -37,7 +41,7 @@ done
 
 say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[33m!! %s\033[0m\n' "$*"; }
-die()  { printf '\033[31mError: %s\033[0m\n' "$*" >&2; exit 1; }
+die()  { ERR="$*"; printf '\033[31mError: %s\033[0m\n' "$*" >&2; exit 1; }
 # y/yes, т/так, and "y"/"yes" typed on a Ukrainian or Russian keyboard layout (н, нуі, нуы); not "ні"
 ask()  { [ "$YES" = 1 ] && return 0; read -r -p "$1 [y/N] " r; case "$r" in [Yy]*|Т*|т*|Н|н|нуі|Нуі|нуы) return 0 ;; esac; return 1; }
 
@@ -56,6 +60,58 @@ sys.exit(0 if v(sys.argv[1]) > v(sys.argv[2]) else 1)
 PY
 }
 
+# ---- progress for the panel ---------------------------------------------------
+# note begin MODE FROM TO | note step KEY | note bad KEY | note end STATE [ERROR]
+note() {
+  python3 - "$LOG" "$@" <<'PY' || true
+import json, os, sys, time
+path, what, *a = sys.argv[1:]
+now = int(time.time())
+try:
+    with open(path) as f:
+        u = json.load(f)
+except (OSError, ValueError):
+    u = {}
+def close(state):
+    for s in u.get("steps", []):
+        if s["state"] == "run":
+            s.update(state=state, sec=now - s.pop("at", now))
+if what == "begin":
+    by = "panel" if u.get("state") == "running" and u.get("by") == "panel" and now - u.get("started", 0) < 60 else "shell"
+    u = {"state": "running", "mode": a[0], "from": a[1], "to": a[2], "by": by, "started": now, "steps": [], "history": u.get("history", [])}
+elif u.get("state") != "running":
+    sys.exit(0)
+elif what == "step":
+    close("ok")
+    u["steps"].append({"k": a[0], "state": "run", "at": now})
+elif what == "bad":
+    close("bad")
+elif what == "end":
+    close("ok" if a[0] in ("ok", "rolledback") else "bad")
+    u.update(state=a[0], error=(a[1] if len(a) > 1 else "")[:300], ended=now)
+    row = {k: u[k] for k in ("mode", "from", "to", "by", "started", "ended", "state", "error")}
+    u["history"] = [row] + u["history"][:19]
+u["ts"] = now
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+    json.dump(u, f)
+os.replace(path + ".new", path)
+PY
+}
+
+# from here on every way out leaves a result behind
+begin() {
+  mkdir -p "$R/run"
+  exec 9>"$R/run/wgctl-update.lock"
+  flock -n 9 || { echo "Another update is running." >&2; exit 1; }
+  note begin "$1" "$2" "$3"
+  trap 'note end failed "${ERR:-stopped}"; case $WORK in /tmp/wgctl-update.??????) rm -rf "$WORK" ;; esac' EXIT
+}
+finish() {                               # STATE [ERROR]
+  note end "$1" "${2:-}"
+  "$SBIN/wgctl" update finish 2>/dev/null 9>&- || true
+}
+
 check_services() {
   local bad=0
   for s in wgctl-agent.socket vpnadmin caddy "wg-quick@$(python3 -c 'import tomllib;print(tomllib.load(open("'"$CONFIG"'","rb")).get("network",{}).get("interface","wg0"))')"; do
@@ -66,11 +122,43 @@ check_services() {
   return $bad
 }
 
+# the panel answers over HTTP, wgctl reads its state, and the panel's agent passes a command through
+hub_answers() {
+  if systemctl is-enabled --quiet vpnadmin 2>/dev/null; then
+    local port
+    port=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("panel",{}).get("port",8090)))' "$R/etc/wgctl/state.json" 2>/dev/null || echo 8090)
+    curl -s -o /dev/null --max-time 5 "http://127.0.0.1:$port/login" || { ERR="the panel does not answer"; return 1; }
+  fi
+  wgctl status --json >/dev/null 2>&1 || { ERR="wgctl status fails"; return 1; }
+  if [ -z "$R" ] && systemctl is-active --quiet wgctl-agent.socket; then
+    python3 - <<'PY' 2>/dev/null || { ERR="wgctl-agent does not answer"; return 1; }
+import json, socket, sys
+c = socket.socket(socket.AF_UNIX)
+c.settimeout(20)
+c.connect("/run/wgctl/agent.sock")
+c.sendall(json.dumps({"argv": ["config", "--json"], "stdin": "", "timeout": 15}).encode())
+c.shutdown(socket.SHUT_WR)
+b = b""
+while x := c.recv(65536):
+    b += x
+sys.exit(json.loads(b)["rc"])
+PY
+  fi
+  ERR=""
+}
+
+# a service may need a moment to start: up to about 30 seconds
+works() {
+  for _ in $(seq "${WGCTL_UPDATE_TRIES:-10}"); do
+    if check_services >/dev/null 2>&1 && hub_answers; then return 0; fi
+    sleep "${WGCTL_UPDATE_WAIT:-3}"
+  done
+  check_services || ERR="${ERR:-a service is not running}"
+  return 1
+}
+
 # ---- rollback -----------------------------------------------------------------
-if [ "$MODE" = rollback ]; then
-  [ -f "$ROLLBACK/wgctl" ] || die "nothing to roll back to ($ROLLBACK is empty)"
-  prev=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$ROLLBACK/wgctl" | head -1)
-  ask "Go back from $(installed) to $prev?" || exit 1
+go_back() {
   install -m 0755 "$ROLLBACK/wgctl" "$SBIN/wgctl"
   install -m 0755 "$ROLLBACK/vpnadmin" "$SBIN/vpnadmin"
   if [ -f "$ROLLBACK/wgctl-agent" ]; then install -m 0755 "$ROLLBACK/wgctl-agent" "$SBIN/wgctl-agent"; fi
@@ -96,10 +184,20 @@ if [ "$MODE" = rollback ]; then
     systemctl disable --now wgctl-agent.socket wgctl-agent.service 2>/dev/null || true
   fi
   systemctl daemon-reload 2>/dev/null || true
-  wgctl render
+  wgctl render || warn "wgctl render failed"
   systemctl restart vpnadmin 2>/dev/null || true
+}
+
+if [ "$MODE" = rollback ]; then
+  [ -f "$ROLLBACK/wgctl" ] || die "nothing to roll back to ($ROLLBACK is empty)"
+  prev=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$ROLLBACK/wgctl" | head -1)
+  ask "Go back from $(installed) to $prev?" || exit 1
+  begin rollback "$(installed)" "$prev"
+  note step rollback
+  go_back
   say "Rolled back to $prev"
-  check_services || exit 1
+  note step check
+  if works; then finish ok; else warn "$ERR"; note bad; finish broken "$ERR"; exit 1; fi
   exit 0
 fi
 
@@ -125,14 +223,16 @@ if [ "${TARGET#v}" = "$CUR" ]; then
 fi
 
 # ---- download -----------------------------------------------------------------
-TMP=$(mktemp -d /tmp/wgctl-update.XXXXXX)
-trap 'rm -rf "$TMP"' EXIT
+begin update "$CUR" "${TARGET#v}"
+WORK=$(mktemp -d /tmp/wgctl-update.XXXXXX)
+note step download
 say "Downloading $REPO $TARGET"
-curl -fsSL --proto '=https' --max-time 300 -o "$TMP/src.tar.gz" \
+curl -fsSL --proto '=https' --max-time 300 -o "$WORK/src.tar.gz" \
   "https://github.com/$REPO/archive/refs/tags/$TARGET.tar.gz" || die "download failed"
-mkdir "$TMP/src"
-tar -xzf "$TMP/src.tar.gz" -C "$TMP/src" --strip-components=1 --no-same-owner --no-same-permissions
-SRC="$TMP/src"
+note step verify
+mkdir "$WORK/src"
+tar -xzf "$WORK/src.tar.gz" -C "$WORK/src" --strip-components=1 --no-same-owner --no-same-permissions
+SRC="$WORK/src"
 for f in install.sh src/wgctl src/vpnadmin; do [ -f "$SRC/$f" ] || die "the release has no $f"; done
 NEW=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$SRC/src/wgctl" | head -1)
 [ "$NEW" = "${TARGET#v}" ] || die "release $TARGET contains version '$NEW'"
@@ -156,12 +256,13 @@ for part in re.split(r"(?m)^(?=## )", text):
 PY
 fi
 if ! newer "$NEW" "$CUR"; then warn "$NEW is older than the installed $CUR (downgrade)"; fi
-ask "Install $NEW?" || { echo "Nothing changed."; exit 1; }
+ask "Install $NEW?" || { echo "Nothing changed."; ERR="declined"; exit 1; }
 
 # ---- back up, install, check --------------------------------------------------
+note step backup
 if wgctl backup status --json 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("configured") else 1)'; then
   say "Encrypted backup before the update"
-  wgctl backup run --no-signal || { ask "The backup failed. Update anyway?" || exit 1; }
+  wgctl backup run --no-signal 9>&- || { ask "The backup failed. Update anyway?" || exit 1; }
 else
   warn "encrypted backups are not set up (sudo wgctl backup init); only the program files are kept for --rollback"
 fi
@@ -173,11 +274,35 @@ rm -f "$ROLLBACK/wgctl-agent"
 if [ -f "$SBIN/wgctl-agent" ]; then install -m 0755 "$SBIN/wgctl-agent" "$ROLLBACK/wgctl-agent"; fi
 cp -a "$SHARE" "$ROLLBACK/share"
 
-bash "$SRC/install.sh" --upgrade
-sleep 2
-if check_services; then
+note step install
+good=1
+bash "$SRC/install.sh" --upgrade 9>&- || { good=0; ERR="install.sh failed"; }
+if [ "$good" = 1 ]; then
+  note step check
+  works || good=0
+fi
+if [ "$good" = 1 ]; then
+  finish ok
   say "Updated: $CUR -> $(installed). Back: sudo wgctl-update --rollback"
-else
-  warn "Something is not running after the update. Go back: sudo wgctl-update --rollback"
+  exit 0
+fi
+note bad
+why=$ERR
+if [ "$AUTO" = 0 ]; then
+  finish failed "$why"
+  warn "Not working after the update: $why. Go back: sudo wgctl-update --rollback"
   exit 1
 fi
+say "Not working after the update: $why. Going back to $CUR"
+note step rollback
+go_back
+note step check2
+if works; then
+  finish rolledback "$why"
+  say "Back on $CUR"
+else
+  note bad
+  finish broken "$why; then: $ERR"
+  warn "The previous version does not work either: $ERR"
+fi
+exit 1
