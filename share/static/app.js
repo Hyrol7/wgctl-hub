@@ -209,8 +209,8 @@ var lists=function(){$$('table[data-sort]').forEach(function(t){var o=ORD[tkey(t
 $$('th',t).forEach(function(x,i){if(!x.textContent)return;x.classList.add('srt');x.tabIndex=0;x.setAttribute('aria-sort',o&&o.i===i?(o.up?'ascending':'descending'):'none')});
 if(!o)return;var rows=[].slice.call(b.rows),to=rows.slice().sort(function(p,q){var x=val(p,o.i),y=val(q,o.i),r=typeof x==='number'?x-y:String(x).localeCompare(String(y),'uk',{numeric:true});return o.up?r:-r});
 if(to.some(function(r,i){return r!==rows[i]}))to.forEach(function(r){b.appendChild(r)})});
-$$('[data-find]').forEach(function(f){var q=f.value.trim().toLowerCase(),l=f.closest('.bar').nextElementSibling,n=0;
-[].slice.call(l.children).forEach(function(k){if(k.classList.contains('nohit'))return;k.hidden=!!q&&k.textContent.toLowerCase().indexOf(q)<0;if(!k.hidden)n++});
+$$('[data-find]').forEach(function(f){var q=f.value.trim().toLowerCase(),l=f.closest('.bar').nextElementSibling,tb=l&&$('tbody',l),n=0;if(!l||l.nodeName==='P')return;
+[].slice.call((tb||l).children).forEach(function(k){if(k.classList.contains('nohit'))return;k.hidden=!!q&&k.textContent.toLowerCase().indexOf(q)<0;if(!k.hidden)n++});
 var no=$('.nohit',l);if(!n&&!no)l.appendChild(el(d,'p','muted nohit',L.nohit));else if(n&&no)no.remove()})};
 var sort=function(x){var t=x.closest('table'),k=tkey(t),o=ORD[k],i=x.cellIndex,b=t.tBodies[0],was=[].slice.call(b.rows).map(function(r){return [r,r.offsetTop]});
 ORD[k]={i:i,up:o&&o.i===i?!o.up:true};lists();
@@ -218,7 +218,9 @@ ORD[k]={i:i,up:o&&o.i===i?!o.up:true};lists();
 if(matchMedia('(prefers-reduced-motion:reduce)').matches||was.length>60)return;was.forEach(function(p){var y=p[1]-p[0].offsetTop;if(y&&p[0].animate)p[0].animate([{transform:'translateY('+y+'px)'},{transform:'none'}],{duration:220,easing:'ease-out'})})};
 d.addEventListener('click',function(ev){var x=ev.target.closest('th.srt');if(x)sort(x)});
 d.addEventListener('keydown',function(ev){if((ev.key==='Enter'||ev.key===' ')&&ev.target.matches('th.srt')){ev.preventDefault();sort(ev.target)}});
-d.addEventListener('input',function(ev){if(ev.target.matches('[data-find]'))lists()});lists();
+/* a search the server answers is sent when the typing stops, one at a time */
+var askT,askSrv=function(f){clearTimeout(askT);askT=setTimeout(function(){if(!f.isConnected)return;if(f.dataset.busy)return askSrv(f);f.requestSubmit()},350)};
+d.addEventListener('input',function(ev){if(ev.target.matches('[data-find]'))lists();else if(ev.target.closest('form[data-live]'))askSrv(ev.target.form)});lists();
 setInterval(function(){if(src&&Date.now()-heard>40000){unplug();plug()}},10000);
 addEventListener('pagehide',unplug);addEventListener('pageshow',function(ev){if(ev.persisted)plug()});
 
@@ -310,7 +312,7 @@ var done=function(ok){delete f.dataset.busy;clearTimeout(slow);if(wait)hide(wait
 var good=function(then){if(!b||!g)return then();b.classList.remove('busy');b.classList.add('done');setTimeout(function(){b.classList.remove('done');then()},320)};
 var fd=new FormData(f);if(b&&b.name)fd.append(b.name,b.value);var q=new URLSearchParams(fd),act=q.get('act'),url=new URL(f.getAttribute('action')||location.href,location.href);
 if((f.getAttribute('method')||'get').toLowerCase()!=='post'){if(url.pathname!==location.pathname||bare){return}
-ev.preventDefault();url.search=q;url.hash='';delete f.dataset.dirty;at=url.pathname+url.search;soft(url,true).finally(done);return}
+ev.preventDefault();$$('input',f).forEach(function(i){if(!i.value)q.delete(i.name)});url.search=q;url.hash='';delete f.dataset.dirty;at=url.pathname+url.search;var lv=f.hasAttribute('data-live');if(lv)history.replaceState(null,'',url);soft(url,!lv).finally(done);return}
 /* files, sign-in and what restarts the panel go the ordinary way */
 if(bare||url.pathname==='/logout'||act==='language'||act==='file'||q.get('fmt')==='wg'){setTimeout(done,act==='file'||q.get('fmt')==='wg'?1500:8000);return}
 ev.preventDefault();posting++;busy(true);url.hash='';var g=f.closest('dialog'),fine=true;slow=setTimeout(function(){wait=say('info run',L.working)},2500);
