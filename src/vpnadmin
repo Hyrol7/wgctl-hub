@@ -3116,15 +3116,14 @@ class H(http.server.BaseHTTPRequestHandler):
         names = "".join(f'<option value="{e(o)}">{e(o.split("/", 1)[1])}, {kinds.get(o.split("/", 1)[0], "")}</option>' for o in sorted(r["names"]))
         form = (f'<details class="logf" open data-tidy{" data-on" if more else ""}><summary>{T("Фільтри")}{f" <b>{len(more)}</b>" if more else ""}</summary>'
                 f'<form method="get" action="/log" id="logf" data-live>' + (f'<input type="hidden" name="cat" value="{e(f["cat"])}">' if f["cat"] else "")
-                + f'<label><span>{T("Ключ, сайт, користувач")}</span><input type="text" name="obj" list="log-names" value="{e(f["obj"])}" placeholder="{T("Будь-який")}" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false"></label>'
+                + f'<div class="lf1"><label><span>{T("Ключ, сайт, користувач")}</span><input type="text" name="obj" list="log-names" value="{e(f["obj"])}" placeholder="{T("Будь-який")}" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false"></label>'
                 f'<datalist id="log-names">{names}</datalist>'
                 f'<label><span>{T("Хто це зробив")}</span>{pick("src", self.LOG_SRC, T("Будь-хто"))}</label>'
                 f'<label><span>{T("Важливість")}</span>{pick("level", self.LOG_LEVEL, T("Будь-яка"))}</label>'
-                f'<label><span>{T("IP-адреса")}</span><input type="text" name="ip" value="{e(f["ip"])}" placeholder="10.77.0.12" maxlength="45" autocomplete="off" spellcheck="false"></label>'
-                f'<label><span>{T("Від дня")}</span><input type="date" name="from" value="{f["from"]}"></label>'
+                f'<label><span>{T("IP-адреса")}</span><input type="text" name="ip" value="{e(f["ip"])}" placeholder="10.77.0.12" maxlength="45" autocomplete="off" spellcheck="false"></label></div>'
+                f'<div class="lf2"><label><span>{T("Від дня")}</span><input type="date" name="from" value="{f["from"]}"></label>'
                 f'<label><span>{T("До дня")}</span><input type="date" name="to" value="{f["to"]}"></label>'
-                f'<button class="btn nojs" data-variant="outline">{T("Показати")}</button></form>'
-                f'<div class="logf-b"><div class="filters">{days}</div>{reset}</div></details>')
+                f'<button class="btn nojs" data-variant="outline">{T("Показати")}</button><div class="filters">{days}</div>{reset}</div></form></details>')
         rows = []
         for x in r["items"]:
             by = self.LOG_SRC.get(x["src"], x["src"])
