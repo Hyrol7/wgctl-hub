@@ -319,6 +319,17 @@ d.addEventListener('input',function(ev){if(ev.target.matches('.newkey [name=name
 d.addEventListener('change',function(ev){if(ev.target.matches('[name=role],[name=kind]')&&ev.target.form)ipfs(ev.target.form,true)});
 d.addEventListener('click',function(ev){var b=ev.target.closest('.near [data-num]');if(!b)return;var x=b.closest('.ipf'),i=$('input',x);i.value=b.getAttribute('data-num');i.form.dataset.dirty='1';ipfs(i.form);var n=$('[data-num="'+i.value+'"]',x);if(n)n.focus()});
 
+/* ---- a new site: the place starts its address, the hub tries the address while it is typed ---- */
+var tryT,tryN=0,tried=function(f){var b=$('[name=backend]',f),h=$('[data-said]',f),q=JSON.parse(f.getAttribute('data-try')),p=$('[name=place]:checked',f),ext=!!p&&p.value==='ext',n=++tryN;
+if(!h._was)h._was=h.textContent;clearTimeout(tryT);f.classList.toggle('ext',ext);var tell=function(c,t){h.className='hint '+c;h.textContent=t};tell('',h._was);
+if(!(ext?/^https:\/\/[^\s\/]+\.[a-z]{2,}(:\d+)?\/?$/i:/^(https?:\/\/)?\d{1,3}(\.\d{1,3}){3}(:\d{2,5})?\/?$/).test(b.value.trim()))return;
+tryT=setTimeout(function(){tell('',q.wait);read0('/api/try?b='+encodeURIComponent(b.value.trim())+(ext?'&ext=1':'')).then(function(r){if(n!==tryN)return;tell(r.err?'bad':r.ok?'good':'bad',r.err||(r.ok?q.ok.replace('{0}',r.ms):q.no))}).catch(function(){if(n===tryN)tell('',h._was)})},500)};
+d.addEventListener('input',function(ev){if(ev.target.name==='backend'&&ev.target.form.matches('.newsite'))tried(ev.target.form)});
+d.addEventListener('change',function(ev){var i=ev.target,f=i.form;if(i.name!=='place'||!f)return;var b=$('[name=backend]',f),v=b.value,pre=i.getAttribute('data-pre');
+if(!v||$$('[name=place]',f).some(function(x){return x.getAttribute('data-pre')===v}))b.value=pre;b.placeholder=pre+(pre.slice(-1)==='.'?'20:80':pre.slice(-1)===':'?'8080':'api.example.com');tried(f);b.focus()});
+/* ---- copy ---- */
+d.addEventListener('click',function(ev){var b=ev.target.closest('[data-copy]');if(!b||!navigator.clipboard)return;navigator.clipboard.writeText(b.getAttribute('data-copy')).then(function(){var t=b._was||(b._was=b.textContent);b.textContent=b.getAttribute('data-done');clearTimeout(b._t);b._t=setTimeout(function(){b.textContent=t},1600)})});
+
 /* ---- address ranges: the strip and the free numbers follow the typing, the hub checks again ---- */
 var ranges=function(f){var q;try{q=JSON.parse(f.getAttribute('data-ranges'))}catch(e){return}
 var own={},svg=$('.rng',f);$$('rect:not(.us)',svg).forEach(function(r){r.remove()});

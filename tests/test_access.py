@@ -213,7 +213,7 @@ def test_old_rights_blocks_link_to_access(panel):
     assert 'href="/access?tab=keys&amp;q=phone"' in t and 'value="sites"' not in t
     st, _, t, _ = c.req("GET", "/users/bob")
     assert 'href="/access?tab=users&amp;q=bob"' in t and 'value="sites"' not in t
-    assert "as in the profile (user)" in t and "everyone who signed in" in t
+    assert '<span class=pill>user</span><span class=pill>team</span>' in t and "everyone who signed in" in t, "the groups the site receives"
 
 
 def app_hub(panel):

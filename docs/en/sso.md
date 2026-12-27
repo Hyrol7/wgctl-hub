@@ -81,7 +81,7 @@ sudo wgctl sso user rm guest
 sudo wgctl sso user list
 ```
 
-**Roles.** Every user has one role: `admin` (password and a second factor), `user` (password) or `viewer` (read only, password). The role reaches the services as a group of the same name in the `Remote-Groups` header, so each service maps it to its own three roles. The service itself enforces read-only access. Extra groups (`--groups`) are for access to particular sites.
+**Roles.** Every user has one role: `admin` (password and a second factor), `user` (password) or `viewer` (read only, password). The role reaches the services as a group of the same name in the `Remote-Groups` header, so each service maps it to its own three roles. The service itself enforces read-only access. Extra groups (`--groups`) are for access to particular sites. In the panel these are the "default groups" of the profile; the page of the user shows what each site really receives.
 
 Passwords go on stdin only, never in the command line. wgctl writes `users.yml` itself (PBKDF2-SHA512, which Authelia reads); Authelia picks the file up without a restart, so sessions survive.
 

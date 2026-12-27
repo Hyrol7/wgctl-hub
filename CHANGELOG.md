@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.22.0
+
+- **Sites** are tables, one for every place they run at: a location, a device with a key, the VPS itself, the internet. A row shows the
+  state with the response time, who has access and how the last 24 hours went. **Services** and **SSO users** are tables too.
+- **The pages of a site, a service and a user** are groups, each with a line about what it is for: whether it works, who may open it,
+  and the thing itself. Every form opens in a window; what needs a code still needs it.
+- **A new site**: choose where it runs, then type the address. The hub checks whether it answers before anything is saved
+  (`wgctl site check http://192.168.1.10:5000` does the same in the terminal, with the rules of a new site). A form that was not accepted
+  comes back with everything you typed, except passwords.
+- **A user has groups, not a role badge**: a user may be somebody else on every site, so the page of the user shows what each site
+  receives in `Remote-Groups`. The role and groups of the profile are named what they are, the default ones. Rights do not change.
+- The last sign-in of every SSO user, with filters "signed in within 7 days" and "never signed in", and the recent attempts on the page
+  of the user.
+- The command that connects to a service has a copy button.
+- The window of address ranges says why a number is outside the limit of the hub and how to raise the limit.
+
 ## 1.21.0
 
 - **Address ranges in the panel**: Settings, Keys. Locations and each role of a key may have several ranges (`10-19, 60-69`); the

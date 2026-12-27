@@ -34,7 +34,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.21.0"
+VERSION = "1.22.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -359,7 +359,7 @@ def journal_open():
     try:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=NORMAL")
-        if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+        if db.execute("PRAGMA user_version").fetchone()[0] < 2:
             db.isolation_level = None
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -373,7 +373,8 @@ def journal_open():
                     db.execute("CREATE INDEX j_ip ON j(ip) WHERE ip != ''")
                     db.execute("CREATE INDEX j_objs ON objs(id)")
                     journal_add(db, journal_from_log())
-                    db.execute("PRAGMA user_version = 1")
+                db.execute("CREATE INDEX IF NOT EXISTS j_sso ON j(who, lvl, ts, ip) WHERE src = 'sso'")      # 1.22: the last sign-in of every user
+                db.execute("PRAGMA user_version = 2")
                 db.execute("COMMIT")
             except BaseException:
                 db.execute("ROLLBACK")
@@ -2916,9 +2917,26 @@ def user_view(st, n):
             "sites": [x["name"] for x in portal_sites(st, n)]}
 
 
+def last_signins():
+    """{login: {"ts", "ip"}}: the latest successful sign-in of every SSO user in the journal."""
+    import sqlite3
+    try:
+        db = journal_db()
+        try:
+            return {who.lower(): {"ts": ts, "ip": ip} for who, ts, ip in db.execute(
+                "SELECT who, MAX(ts), ip FROM j WHERE src = 'sso' AND lvl = ? GROUP BY who", (LEVELS.index("info"),)) if who}
+        finally:
+            db.close()
+    except (sqlite3.Error, OSError):
+        return {}
+
+
 def cmd_sso_user_list(a):
     st = load()
     out = [user_view(st, n) for n in sorted(sso_users(st))]
+    seen = last_signins()
+    for u in out:
+        u["last"] = seen.get(u["name"])
     if a.json:
         print(json.dumps(out, ensure_ascii=False))
         return
@@ -4429,12 +4447,28 @@ def cmd_geo_lookup(a):
 
 
 # ---- monitor ----------------------------------------------------------------
-def probe(url):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a):
+        return None                     # a redirect is an answer; what it points to is not asked
+
+
+def cmd_site_check(a):
+    """Does this address answer? The same rules as for a new site; nothing is saved."""
+    h = probe(norm_external(a.backend) if a.external else norm_backend(a.backend, load()), follow=False, verify=a.external)
+    if a.json:
+        print(json.dumps(h))
+    else:
+        print(T("Відповідає за {0} мс (код {1})", h["ms"], h["code"]) if h["ok"] else T("Не відповідає"))
+
+
+def probe(url, follow=True, verify=False):
     ctx = ssl.create_default_context()
-    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    if not verify:
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    ask = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), *([] if follow else [NoRedirect]))
     t0 = time.time()
     try:
-        r = urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=4, context=ctx)
+        r = ask.open(urllib.request.Request(url, method="HEAD"), timeout=4)
         code = r.status
     except urllib.error.HTTPError as e:
         code = e.code
@@ -4550,6 +4584,15 @@ def login_events():
         finally:
             db.close()
     return out
+
+
+def since(was, h):
+    """A new check of a target: "since" is when it began to answer or stopped (unknown until it changes for the first time)."""
+    if was and was.get("ok") != h["ok"]:
+        h["since"] = h["ts"]
+    elif was and was.get("since"):
+        h["since"] = was["since"]
+    return h
 
 
 def cmd_monitor(a):
@@ -4677,13 +4720,13 @@ def cmd_monitor(a):
                 if sv.get("health") and sv["health"].get("ok") != h["ok"]:
                     events.append(ev(T("Сервіс {0}: {1}", name, T("знову відповідає") if h['ok'] else T("ціль не відповідає")), "health",
                                      level="info" if h["ok"] else "warning", icon="✅" if h["ok"] else "⚠️", link=f"/t/{name}"))
-                sv["health"] = h
+                sv["health"] = since(sv.get("health"), h)
             for name, s in st["sites"].items():
                 h = probe(s["backend"])
                 if s.get("health") and s["health"].get("ok") != h["ok"]:
                     events.append(ev(T("Сайт {0}: {1}", name, T("знову працює") if h['ok'] else T("бекенд не відповідає")), "health",
                                      level="info" if h["ok"] else "warning", icon="✅" if h["ok"] else "⚠️", link=f"/s/{name}"))
-                s["health"] = h
+                s["health"] = since(s.get("health"), h)
         save(st)
         if wg_changed or caddy_changed:
             apply(st, wg=wg_changed, caddy=caddy_changed)
@@ -6790,7 +6833,7 @@ AUDIT = {
     "backup": (T("Резервні копії: виконано дію"), "system"), "backup run": (T("Створено резервну копію"), "system"),
 }
 AUDIT_HIDE = ("--phone", "--admins", "--email", "--group", "--log-skip", "--paths", "--redirect")      # people's data and secret paths
-READS = {"list", "show", "status"}
+READS = {"list", "show", "status", "check"}
 
 
 def audit_words(a):
@@ -7530,7 +7573,7 @@ def cmd_access_apply(a):
 PANEL_USER = "vpnadmin"
 PANEL_CMDS = {"status", "addresses", "list", "show", "move", "rename", "log", "conf", "qr", "server", "config", "history", "visits",
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
-PANEL_SUBCMDS = {"location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf"}, "site": {"add", "set", "rm", "restore", "list", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "allow", "deny", "list"},
+PANEL_SUBCMDS = {"location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "allow", "deny", "list"},
              "notify": {"show", "set", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "access": {"apply"}}
 PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
@@ -7801,6 +7844,11 @@ def main():
     p = site.add_parser("restore", help=T("повернути щойно видалений сайт разом із доступами (10 хв)"))
     p.add_argument("name")
     p.set_defaults(f=cmd_site_restore)
+    p = site.add_parser("check", help=T("перевірити, чи відповідає адреса, нічого не зберігаючи"))
+    p.add_argument("backend")
+    p.add_argument("--external", action="store_true", help=T("зовнішній сервіс https://ім'я"))
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(f=cmd_site_check)
     p = site.add_parser("list", help=T("список сайтів"))
     p.add_argument("--json", action="store_true")
     p.set_defaults(f=cmd_site_list)
