@@ -4,6 +4,7 @@ import json
 import re
 import socket
 import time
+from pathlib import Path
 
 from conftest import Client, PASSWORD
 
@@ -716,3 +717,9 @@ def test_key_page_explains_what_to_do(panel):
         for w in words:
             assert w.lower() in page, (change, w)
         f.write_text(old)
+
+
+def test_closed_windows_stay_hidden():
+    """A class with a display of its own must not reveal a closed <dialog> (1.22.0 showed the quick search on every page)."""
+    css = (Path(__file__).resolve().parent.parent / "share/static/app.css").read_text()
+    assert "dialog:not([open]){display:none!important}" in css
