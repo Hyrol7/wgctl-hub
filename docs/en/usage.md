@@ -135,9 +135,10 @@ The key page and the user page show their rights read-only with a link "Access o
 
 ## Activity: who opens what
 
-The **Activity** page counts requests to your sites from Caddy's access log: by day, week, month, 90 days or year, by person, site and place.
-A person is the SSO user when the site has SSO, otherwise the key, the location or the device. Services (SSH, RDP, databases) are not
-counted. The hub keeps the site, the person, the number of requests, refusals and bytes by hour (90 days) and by day (a year). It does
+The **Activity** page counts requests to your sites from Caddy's access log: by day, week, month, 90 days or year, by key, SSO account, site and place.
+Keys (with locations and their devices) and SSO accounts are counted apart: a key has everything that was opened from the device, an account
+only what was opened after signing in, so a request made signed in is in both lists and once in the totals. Services (SSH, RDP, databases)
+are not counted. The hub keeps the site, the key, the account, the number of requests, refusals and bytes by hour (90 days) and by day (a year). It does
 not keep the addresses of pages. The same data in the terminal: `sudo wgctl activity --range 7d --json`.
 
 ## Log, visits and charts

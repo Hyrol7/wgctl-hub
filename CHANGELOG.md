@@ -6,6 +6,10 @@
   not fit there stay outside.
 - The "Turn on" button of a PC is blue.
 - Log: the filters stand in two rows, the days and their buttons in the second one.
+- Activity: keys (with locations and devices) and SSO accounts are never in one list. Each has its own matrix and its own bars, the filter
+  has two groups, and recent visits show the key and the account in two columns. A key now counts everything opened through it, an account
+  only what was opened signed in. The page of a site has the site's name as its heading. In `wgctl activity --json` the `cells` and
+  `recent` carry `who` and `usr`.
 - Access page: the headings of the columns stand level (name, description, then place, "public" and SSO), columns have one width, and the
   buttons that switched a whole row or column are gone.
 

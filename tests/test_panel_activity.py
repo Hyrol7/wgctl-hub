@@ -1,6 +1,7 @@
 """Panel pages of 1.24: who opens what, waking a PC, the update."""
 import json
 import re
+import sqlite3
 import time
 
 import pytest
@@ -54,6 +55,17 @@ def test_activity_page(panel, client):
     for r in ("24h", "7d", "30d", "90d", "1y"):
         t = client.get(f"/activity?r={r}").text
         assert 'class="actm"' in t and "who=phone" in t and "secret" not in t, r
+    db = sqlite3.connect(hub.root / "var/lib/wgctl/history.db")
+    day = db.execute("SELECT MAX(day) FROM act").fetchone()[0]
+    db.execute("INSERT INTO act VALUES (?, 'wiki', 'phone', 'olena', 5, 0, 0, 1, 1)", (day,))
+    db.commit()
+    db.close()
+    fresh(panel)
+    t = client.get("/activity").text
+    keys, users = t.split('class="actm"')[1:]
+    assert "u%3Aolena" not in keys.split("</table>")[0] and 'data-k="phone"' in keys, "accounts are not among the keys"
+    assert 'data-k="u:olena"' in users and 'data-k="phone"' not in users, "keys are not among the accounts"
+    assert "<h1>wiki</h1>" in client.get("/activity?site=wiki").text, "the page of a site is named after it"
     t = client.get("/activity?who=phone").text
     assert 'class="day"' in t and 'class="actm"' not in t
     assert not re.search(r'<[^>]+ style="', t), "CSP forbids inline styles"

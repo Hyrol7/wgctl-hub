@@ -3180,9 +3180,9 @@ class H(http.server.BaseHTTPRequestHandler):
 
     # -- activity: who opens which sites
     ACT_RANGES = (("24h", T("24 год")), ("7d", T("7 днів")), ("30d", T("30 днів")), ("90d", T("90 днів")), ("1y", T("Рік")))
-    ACT_KIND = {"user": T("користувач SSO"), "client": T("ключ"), "location": T("локація, без особи"), "device": T("пристрій локації"),
+    ACT_KIND = {"user": T("користувач SSO"), "client": T("ключ"), "location": T("локація"), "device": T("пристрій локації"),
                 "web": T("з інтернету"), "ip": T("адреса")}
-    ACT_SITES, ACT_PEOPLE = 10, 15                         # columns and rows of the matrix; the rest on demand
+    ACT_SITES, ACT_ROWS = 10, 15                           # columns and rows of the matrix; the rest on demand
 
     @staticmethod
     def num(v):
@@ -3206,14 +3206,26 @@ class H(http.server.BaseHTTPRequestHandler):
             (datetime.now(TZ).date() - datetime.fromisoformat(since).date()).days < 14 else ""
         return f'<div class="hm" role="img" aria-label="{T("Запити за днями тижня й годинами")}"><span></span><em>00</em><em>06</em><em>12</em><em>18</em>{cells}</div>{note}'
 
-    def act_matrix(self, r, name, href, full):
-        """Rows are people, columns are sites, darker is more."""
-        cells = {(c["who"], c["site"]): c for c in r["cells"]}
-        by = lambda k: sorted(((sum(c["n"] for c in r["cells"] if c[k] == x), x) for x in {c[k] for c in r["cells"]}), key=lambda v: (-v[0], v[1]))
+    @staticmethod
+    def act_split(cells, web):
+        """The same requests seen twice: (by keys, locations and devices, by SSO accounts). One made signed in is in both."""
+        keys, users = {}, {}
+        for c in cells:
+            for out, w in ((keys, c["who"] if web or not c["who"].startswith("web:") else ""), (users, c["usr"] and "u:" + c["usr"])):
+                if w:
+                    x = out.setdefault((w, c["site"]), {"who": w, "site": c["site"], "n": 0, "denied": 0, "last": 0, "days": 0})
+                    x["n"], x["denied"] = x["n"] + c["n"], x["denied"] + c["denied"]
+                    x["last"], x["days"] = max(x["last"], c["last"]), max(x["days"], c["days"])
+        return list(keys.values()), list(users.values())
+
+    def act_matrix(self, rows, name, href, full):
+        """Rows are keys or accounts, columns are sites, darker is more."""
+        cells = {(c["who"], c["site"]): c for c in rows}
+        by = lambda k: sorted(((sum(c["n"] for c in rows if c[k] == x), x) for x in {c[k] for c in rows}), key=lambda v: (-v[0], v[1]))
         people, sites = by("who"), by("site")
-        cut = not full and (len(people) > self.ACT_PEOPLE or len(sites) > self.ACT_SITES)
-        ps, ss = (people, sites) if full else (people[:self.ACT_PEOPLE], sites[:self.ACT_SITES])
-        top = max((c["n"] for c in r["cells"]), default=1)
+        cut = not full and (len(people) > self.ACT_ROWS or len(sites) > self.ACT_SITES)
+        ps, ss = (people, sites) if full else (people[:self.ACT_ROWS], sites[:self.ACT_SITES])
+        top = max((c["n"] for c in rows), default=1)
         import math
         shade = lambda n: max(1, min(9, math.ceil(9 * math.log(n + 1) / math.log(top + 1)))) if n else 0    # logarithm: one busy person does not whiten the rest
 
@@ -3225,7 +3237,7 @@ class H(http.server.BaseHTTPRequestHandler):
             return f'<td class="sc q{shade(c["n"])}{" no" if c["denied"] == c["n"] else ""}" data-tip="{e(tip)}">{self.num(c["n"])}</td>'
         head = "".join(f'<th><a href="{href(site=x)}">{e(x)}</a></th>' for _, x in ss)
         body = "".join(f'<tr data-k="{e(w)}"><th><a href="{href(who=w)}">{e(name(w))}</a></th>{"".join(cell(w, x) for _, x in ss)}<td class="sum">{self.num(n)}</td></tr>' for n, w in ps)
-        more = f'<p class="hint"><a class="ln-a" href="{href(all="1")}">{T("Показати всіх: людей і пристроїв {0}, сайтів {1}", len(people), len(sites))}</a></p>' if cut else ""
+        more = f'<p class="hint"><a class="ln-a" href="{href(all="1")}">{T("Показати всіх: рядків {0}, сайтів {1}", len(people), len(sites))}</a></p>' if cut else ""
         return (f'<div class="actx"><table class="actm"><thead><tr><th></th>{head}<th>{T("разом")}</th></tr></thead><tbody>{body}</tbody></table></div>'
                 f'<div class="lg"><span><i class="q1"></i><i class="q5"></i><i class="q9"></i>{T("більше запитів")}</span><span><i class="no"></i>{T("лише відмови")}</span></div>{more}')
 
@@ -3269,18 +3281,23 @@ class H(http.server.BaseHTTPRequestHandler):
         def href(**kw):
             v = {k: x for k, x in {**flt, "r": rng if rng != "7d" else "", **kw}.items() if x}
             return e("/activity" + ("?" + urllib.parse.urlencode(v) if v else ""))
-        kind = lambda w: self.ACT_KIND.get(people.get(w, {}).get("kind") or "ip", "")
+        kind = lambda w: self.ACT_KIND.get("user" if w.startswith("u:") else people.get(w, {}).get("kind") or "ip", "")
+        keys, users = self.act_split(r["cells"], flt["place"] == "web" or who.startswith("web:"))
         # -- filters
         periods = "".join(f'<a class="{"on" if k == rng else ""}" href="{href(r=k if k != "7d" else "")}">{t}</a>' for k, t in self.ACT_RANGES)
         sel = lambda k, first, items: (f'<select name="{k}" aria-label="{first}"><option value="">{first}</option>' + "".join(
             f'<option value="{e(v)}"{" selected" if v == flt[k] else ""}>{e(t)}</option>' for v, t in items) + "</select>")
-        ids = {*people, *([who] if who else [])}
+        ids = {*people, *("u:" + c["usr"] for c in r["cells"] if c["usr"]), *([who] if who else [])}
+        whos = sorted(((w, name(w)) for w in ids), key=lambda x: x[1].lower())
+        pick = "".join(f'<optgroup label="{t}">' + "".join(f'<option value="{e(w)}"{" selected" if w == who else ""}>{e(n)}</option>' for w, n in part[:500]) + "</optgroup>"
+                       for t, part in ((T("Ключі й локації"), [x for x in whos if x[0][:2] != "u:"]), (T("Акаунти SSO"), [x for x in whos if x[0][:2] == "u:"])) if part)
         try:
-            sites = sorted({x["name"] for x in wgj("site", "list")} | {c["site"] for c in r["cells"]} | ({flt["site"]} - {""}))
+            known = {x["name"] for x in wgj("site", "list")}
+            sites = sorted(known | {c["site"] for c in r["cells"]} | ({flt["site"]} - {""}))
         except (RuntimeError, ValueError):
-            sites = sorted({c["site"] for c in r["cells"]})
+            known, sites = set(), sorted({c["site"] for c in r["cells"]})
         form = ('<form method="get" action="/activity" class="actf" data-live>' + (f'<input type="hidden" name="r" value="{rng}">' if rng != "7d" else "")
-                + sel("who", T("Усі люди й пристрої"), sorted(((w, name(w)) for w in ids), key=lambda x: x[1].lower())[:500])
+                + f'<select name="who" aria-label="{T("Усі ключі й акаунти")}"><option value="">{T("Усі ключі й акаунти")}</option>{pick}</select>'
                 + sel("site", T("Усі сайти"), [(x, x) for x in sites])
                 + sel("place", T("Звідки завгодно"), [("keys", T("Ключі WG")), ("web", T("З інтернету")), *r["places"].items()])
                 + f'<button class="btn nojs" data-variant="outline">{T("Показати")}</button>'
@@ -3294,59 +3311,81 @@ class H(http.server.BaseHTTPRequestHandler):
             a, b = tot[k], prev[k]
             return T("стільки ж, як до того") if a == b else T("до того не було") if not b else T("{0}% до попереднього періоду", f"{(a - b) * 100 / b:+.0f}")
         facts = [(self.num(tot["n"]), T("запитів"), delta("n")),
-                 (tot["sites"], T("сайтів відкривали")) if who else (tot["people"], T("людей і пристроїв")),
+                 (tot["sites"], T("сайтів відкривали")) if who else (tot["keys"], T("ключів і локацій"), T("акаунтів SSO: {0}", tot["users"]) if tot["users"] or shown else ""),
                  (human(tot["bytes"]), T("передано із сайтів"), delta("bytes")),
                  (self.num(tot["denied"]), T("відмов у доступі"), delta("denied"))]
         if who:
             w = who
             page = f"/users/{w[2:]}" if w.startswith("u:") and w[2:] in shown else f"/c/{w}" if people.get(w, {}).get("kind") == "client" else \
                 f"/l/{w}" if people.get(w, {}).get("kind") in ("location", "device") else ""
-            hero = self.hero(name(w), T("Що відкривали й коли: {0}.", e(kind(w))), self.go(page, T("Відкрити картку"), "") if page else "", facts,
+            lead = T("Що відкривали після входу через SSO.") if w.startswith("u:") else T("Що відкривали й коли: {0}.", e(kind(w)))
+            if flt["site"]:
+                lead += " " + T("Лише сайт {0}.", e(flt["site"]))
+            hero = self.hero(name(w), lead, self.go(page, T("Відкрити картку"), "") if page else "", facts,
                              crumb=f'<a href="{href(who="")}">{T("Активність")}</a>')
+        elif flt["site"]:
+            site = flt["site"]
+            hero = self.hero(site, T("Хто й коли відкривав цей сайт."), self.go(f"/s/{site}", T("Відкрити картку"), "") if site in known else "", facts,
+                             crumb=f'<a href="{href(site="")}">{T("Активність")}</a>')
         else:
             hero = self.hero(T("Активність"), T("Хто які сайти відкриває. Адреси сторінок усередині сайтів не зберігаються."), "", facts)
+        title = name(who) if who else flt["site"] or T("Активність")
         top = f'<div class="bar"><div class="filters">{periods}</div></div>{form}'
         if not r["cells"]:
             body = (f'<div class="card empty"><p>{T("За цими фільтрами нічого немає.") if any(flt.values()) else T("За цей період сайти не відкривали.")}'
                     + ("" if r["logging"] else " " + T("Журнал запитів Caddy ще не створено: він з'явиться після першого відкриття сайту.")) + "</p></div>")
-            return self.layout(s, T("Активність"), hero, top + body, "activity", self.sys_state()[0])
+            return self.layout(s, title, hero, top + body, "activity", self.sys_state()[0])
         # -- chart
         ser, wide = r["series"], {"24h": 3600, "1y": 7 * 86400}.get(rng, 86400)
         frm = ser[0][0] // 3600 * 3600 if rng == "24h" else ser[0][0] - 43200      # from the noon before: midnight, where the date is written, is in the middle of the bar
         pts = lambda i: [[frm + j * wide, x[i] if i == 2 else x[1] - x[2]] for j, x in enumerate(ser)]
         h = {"from": frm, "to": frm + (len(ser) - 1) * wide, "step": wide, "range": rng, "days": 0 if rng == "24h" else wide // 86400, "series": {"ok": pts(1), "no": pts(2)}}
         chart = self.chart(h, [("ok", T("запити"), "c1"), ("no", T("відмови"), "cbad")], "bars", lambda v: self.num(round(v)), "", "int")
-        tot_by = lambda k, extra: sorted(((x, sum(c["n"] for c in cs), extra(cs)) for x in {c[k] for c in r["cells"]} if (cs := [c for c in r["cells"] if c[k] == x])), key=lambda v: (-v[1], v[0]))
+        def tot_by(rows, k, extra):
+            got = {}
+            for c in rows:
+                got.setdefault(c[k], []).append(c)
+            return sorted(((x, sum(c["n"] for c in cs), extra(cs)) for x, cs in got.items()), key=lambda v: (-v[1], v[0]))
         parts = [self.card(T("Запити"), {"24h": T("Щогодини."), "1y": T("Щотижня.")}.get(rng, T("Щодня.")), chart)]
         last = lambda cs: T("востаннє {0}", fmt_ts(max(c["last"] for c in cs)))
-        by_site = [(x, x, m, n) for x, n, m in tot_by("site", (lambda cs: last(cs) + ", " + T("днів {0}", max(c["days"] for c in cs))) if who else (lambda cs: T("людей і пристроїв {0}", len(cs))))]
+        users_word = lambda cs: T("акаунтів SSO: {0}", len({c["usr"] for c in cs} - {""}))
+        by_site = [(x, x, m, n) for x, n, m in tot_by(r["cells"], "site", (lambda cs: last(cs) + ", " + T("днів {0}", max(c["days"] for c in cs))) if who else (
+            lambda cs: T("ключів і локацій: {0}", len({c["who"] for c in cs if not c["who"].startswith("web:")})) + (", " + users_word(cs) if any(c["usr"] for c in cs) else "")))]
+        # keys and accounts are never in one list: (title, about, rows)
+        halves = [x for x in ((T("Ключі й локації"), T("Усе, що відкривали з пристрою."), keys),
+                              (T("Акаунти SSO"), T("Лише відкрите після входу через SSO."), users)) if x[2]]
         if who:
-            via = sorted({v for c in r["cells"] for v in c["via"]})
             parts.append('<div class="two">' + self.card(T("Останні 24 години"), T("Коли сайт був відкритий."), self.act_day(r))
                          + self.card(T("Сайти"), "", self.act_bars(by_site, lambda x: href(site=x))) + "</div>")
-            if via and via != [who]:
-                parts.append(self.card(T("Через що підключається"), "", '<div class="mms">' + "".join(
-                    f'<a class="mm all" href="{href(who=v)}">{e(v)}</a>' for v in via) + "</div>"))
+            links = sorted({c["who"] for c in r["cells"]}) if who.startswith("u:") else sorted({"u:" + c["usr"] for c in r["cells"] if c["usr"]})
+            if links:
+                parts.append(self.card(T("Звідки входить") if who.startswith("u:") else T("Хто входив через SSO"), "", '<div class="mms">' + "".join(
+                    f'<a class="mm all" href="{href(who=v)}">{e(name(v))}</a>' for v in links) + "</div>"))
         else:
             if not flt["site"]:
-                parts.append(self.card(T("Хто що відкриває"), T("Натисніть ім'я чи сайт, щоб побачити подробиці."), self.act_matrix(r, name, href, full)))
-            who_rows = [(w, name(w), kind(w) + ", " + m, n) for w, n, m in tot_by("who", lambda cs: T("сайтів {0}", len(cs)))]
-            who_card = self.card(T("Люди й пристрої"), T("За кількістю запитів."), self.act_bars(who_rows, lambda x: href(who=x)))
-            parts.append(who_card if flt["site"] else '<div class="two">' + self.card(T("Сайти"), T("За кількістю запитів."), self.act_bars(by_site, lambda x: href(site=x))) + who_card + "</div>")
+                parts += [self.card(T("Хто що відкриває: {0}", t[:1].lower() + t[1:] if t[1:2].islower() else t), about + " " + T("Натисніть ім'я чи сайт, щоб побачити подробиці."),
+                                    self.act_matrix(rows, name, href, full)) for t, about, rows in halves]
+                parts.append(self.card(T("Сайти"), T("За кількістю запитів."), self.act_bars(by_site, lambda x: href(site=x))))
+            cards = [self.card(t, about, self.act_bars([(w, name(w), (kind(w) + ", " if w[:2] != "u:" else "") + m, n) for w, n, m in tot_by(
+                rows, "who", last if flt["site"] else lambda cs: T("сайтів {0}", len(cs)))], lambda x: href(who=x))) for t, about, rows in halves]
+            parts.append(f'<div class="two">{"".join(cards)}</div>' if len(cards) > 1 else "".join(cards))
         bad = sorted((c for c in r["cells"] if c["denied"]), key=lambda c: -c["last"])
-        no = "".join(f'<div class="ln"><span class="when"><a href="{href(who=c["who"])}">{e(name(c["who"]))}</a></span><span class="muted">{e(c["site"])}, {fmt_ts(c["last"])}</span>'
+        both = lambda c: " · ".join(f'<a href="{href(who=w)}">{e(name(w))}</a>' for w in (c["who"], c["usr"] and "u:" + c["usr"]) if w)
+        no = "".join(f'<div class="ln"><span class="when">{both(c)}</span><span class="muted">{e(c["site"])}, {fmt_ts(c["last"])}</span>'
                      f'<span class="pill bad">{T("відмов {0}", self.num(c["denied"]))}</span></div>' for c in bad[:8])
         parts.append('<div class="two">' + self.card(T("Коли працюють"), T("Середня кількість запитів за годину. Темніше означає більше."), self.act_heat(r))
                      + self.card(T("Відмови"), T("Хто намагався відкрити сайт без доступу."), f'<div class="lines">{no}</div>' if no else f'<p class="muted">{T("Відмов не було.")}</p>') + "</div>")
         rec, day = sorted(r["recent"][:25], key=lambda v: -v["from"]), lambda ts: datetime.fromtimestamp(ts, TZ).strftime("%d.%m")
-        rows = "".join(f'<tr><td><time><b>{day(v["from"])}</b> {hm_of(v["from"])} - {hm_of(v["to"])}</time></td><td>' + (f'<a href="{href(who=v["who"])}">{e(name(v["who"]))}</a>' if not who else e(v["via"]))
+        one = lambda w: f'<a href="{href(who=w)}">{e(name(w))}</a>' if w else '<span class="muted">-</span>'
+        rows = "".join(f'<tr><td><time><b>{day(v["from"])}</b> {hm_of(v["from"])} - {hm_of(v["to"])}</time></td><td>{one(v["who"])}'
+                       + (f'<small class="us">SSO: {one("u:" + v["usr"])}</small>' if v["usr"] else "") + f'</td><td>{one(v["usr"] and "u:" + v["usr"])}'
                        + f'</td><td><a href="{href(site=v["site"])}">{e(v["site"])}</a></td><td>'
                        + (f'<span class="pill bad">{T("відмова")}</span>' if v["n"] == v["denied"] else self.num(v["n"])) + "</td></tr>" for v in rec)
         parts.append(self.card(T("Останні відвідування"), T("За сьогодні й учора. Запити з паузою до пів години рахуються як одне відвідування."),
-                               f'<div class="table-container"><table class="table actr"><thead><tr><th>{T("Коли")}</th><th>{T("Хто") if not who else T("Через що")}</th><th>{T("Сайт")}</th><th>{T("Запитів")}</th></tr></thead>'
+                               f'<div class="table-container"><table class="table actr"><thead><tr><th>{T("Коли")}</th><th>{T("Ключ")}</th><th>{T("Акаунт SSO")}</th><th>{T("Сайт")}</th><th>{T("Запитів")}</th></tr></thead>'
                                f'<tbody>{rows}</tbody></table></div>' if rows else f'<p class="muted">{T("Сьогодні й учора нічого не відкривали.")}</p>',
                                f'<a class="btn" data-variant="outline" data-size="sm" href="/log">{T("Журнал")}</a>'))
-        return self.layout(s, name(who) if who else T("Активність"), hero, top + f'<div class="actp">{"".join(parts)}</div>', "activity", self.sys_state()[0])
+        return self.layout(s, title, hero, top + f'<div class="actp">{"".join(parts)}</div>', "activity", self.sys_state()[0])
 
     # -- keys
     def page_keys(self, s, flt=""):

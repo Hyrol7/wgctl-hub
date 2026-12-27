@@ -5819,19 +5819,14 @@ def cmd_visits(a):
 
 # ---- activity: who uses which site, when and how much --------------------------
 ACT_RANGES = {"24h": 1, "7d": 7, "30d": 30, "90d": 90, "1y": 365}
-ACT_CELLS = 3000                            # pairs "person, site" in one answer; the busiest first
+ACT_CELLS = 3000                            # "key, account, site" in one answer; the busiest first
 SUMS = "SUM(n), SUM(denied), SUM(bytes)"
 
 
-def act_person(st):
-    """(who, usr) -> the person: u:NAME for an SSO user, also behind a key that belongs to that user alone; otherwise the key,
-    location, device, country or address itself."""
-    own = {n: o[0] for n, c in st["clients"].items() if len(o := key_owners(c)) == 1}
-    return lambda who, usr: "u:" + usr if usr else "u:" + own[who] if who in own else who
-
-
 def act_where(st, a):
-    """SQL for the filters: the site, the person, the place. Anonymous visitors of public sites only when asked for."""
+    """SQL for the filters: the site, the key (location, device, address) or the SSO account as u:NAME, the place. The two are
+    never mixed: an account has only what was opened signed in, a key everything that went through it, signed in or not.
+    Anonymous visitors of public sites only when asked for."""
     q, args = "", []
 
     def among(names):
@@ -5841,11 +5836,10 @@ def act_where(st, a):
         q += " AND site = ?"
         args.append(a.site)
     if a.who and a.who.startswith("u:"):
-        q += " AND (usr = ? OR (usr = '' AND "
+        q += " AND usr = ?"
         args.append(a.who[2:])
-        q += among(n for n, c in st["clients"].items() if key_owners(c) == [a.who[2:]]) + "))"
     elif a.who:
-        q += " AND who = ? AND usr = ''"
+        q += " AND who = ?"
         args.append(a.who)
     if a.place == "web":
         q += " AND who LIKE 'web:%'"
@@ -5858,23 +5852,23 @@ def act_where(st, a):
     return q, args
 
 
-def act_visits(rows, person, limit):
-    """Hours of one person on one site joined into visits; a pause of VISIT_GAP starts a new one. New first."""
+def act_visits(rows, limit):
+    """Hours of one key and account on one site joined into visits; a pause of VISIT_GAP starts a new one. New first."""
     out, open_ = [], {}
     for site, who, usr, n, denied, first, last in rows:
-        k = (site, person(who, usr), n == denied)
+        k = (site, who, usr, n == denied)
         v = open_.get(k)
         if v and first - v["to"] <= VISIT_GAP:
             v.update(to=max(v["to"], last), n=v["n"] + n, denied=v["denied"] + denied)
         else:
-            v = open_[k] = {"from": first, "to": last, "site": site, "who": k[1], "via": who, "n": n, "denied": denied}
+            v = open_[k] = {"from": first, "to": last, "site": site, "who": who, "usr": usr, "n": n, "denied": denied}
             out.append(v)
     return sorted(out, key=lambda v: -v["to"])[:limit]
 
 
 def cmd_activity(a):
     st, days, now_ = load(), ACT_RANGES[a.range], dt.datetime.now(TZ)
-    today, hourly, person = now_.date(), a.range == "24h", act_person(st)
+    today, hourly = now_.date(), a.range == "24h"
     where, args = act_where(st, a)
     d0 = today - dt.timedelta(days=days - 1)
     if hourly:                                  # the last 24 hours, the current one included
@@ -5892,15 +5886,9 @@ def cmd_activity(a):
     try:
         one = lambda t: db.execute(f"SELECT MIN(day) FROM {t}").fetchone()[0] or ""
         since, since_h = one("act"), one("acth")
-        cells = {}
-        for site, who, usr, n, denied, size, last, nd in db.execute(
-                f"SELECT site, who, usr, {SUMS}, MAX(last), COUNT(DISTINCT day) FROM {tbl} WHERE {period}{where} GROUP BY site, who, usr", pargs + args):
-            c = cells.setdefault((person(who, usr), site), {"who": person(who, usr), "site": site, "n": 0, "denied": 0, "bytes": 0, "last": 0, "days": 0, "via": []})
-            c["n"], c["denied"], c["bytes"] = c["n"] + n, c["denied"] + denied, c["bytes"] + size
-            c["last"], c["days"] = max(c["last"], last), max(c["days"], nd)
-            if who not in c["via"] and len(c["via"]) < 8:
-                c["via"].append(who)
-        cells = sorted(cells.values(), key=lambda c: (-c["n"], c["who"], c["site"]))
+        cells = [dict(zip(("site", "who", "usr", "n", "denied", "bytes", "last", "days"), x)) for x in db.execute(
+            f"SELECT site, who, usr, {SUMS}, MAX(last), COUNT(DISTINCT day) FROM {tbl} WHERE {period}{where} GROUP BY site, who, usr", pargs + args)]
+        cells.sort(key=lambda c: (-c["n"], c["who"], c["usr"], c["site"]))
         prev = None
         if (since_h if hourly else since) and (since_h if hourly else since) <= b0.isoformat():
             prev = dict(zip(("n", "denied", "bytes"), (x or 0 for x in db.execute(f"SELECT {SUMS} FROM {tbl} WHERE {before}{where}", bargs + args).fetchone())))
@@ -5928,17 +5916,18 @@ def cmd_activity(a):
         heat = [[round(v / max(1, seen[i]), 1) for v in r] for i, r in enumerate(heat)]
         recent = act_visits(db.execute(
             f"SELECT site, who, usr, n, denied, first, last FROM acth WHERE day >= ?{where} ORDER BY first",
-            [(today - dt.timedelta(days=1)).isoformat()] + args), person, a.recent)
+            [(today - dt.timedelta(days=1)).isoformat()] + args), a.recent)
     finally:
         db.close()
     devs = {n: l for n, l, _ in all_devices(st)}
-    ids = {c["who"] for c in cells} | {v["who"] for v in recent}
-    kind = lambda w: ("user" if w.startswith("u:") else "web" if w.startswith("web:") else "client" if w in st["clients"] else
+    ids = {x["who"] for x in cells + recent}
+    kind = lambda w: ("web" if w.startswith("web:") else "client" if w in st["clients"] else
                       "location" if w in st["locations"] else "device" if w in devs else "ip")
-    title = lambda w: w[2:] if w.startswith("u:") else (st["locations"][w].get("title") or w) if w in st["locations"] else w
+    title = lambda w: (st["locations"][w].get("title") or w) if w in st["locations"] else w
     print(json.dumps({
         "range": a.range, "since": since, "since_h": since_h, "logging": os.path.exists(ACCESS_LOG),
-        "total": {k: sum(c[k] for c in cells) for k in ("n", "denied", "bytes")} | {"people": len({c["who"] for c in cells}), "sites": len({c["site"] for c in cells})},
+        "total": {k: sum(c[k] for c in cells) for k in ("n", "denied", "bytes")} | {
+            "keys": len({c["who"] for c in cells if not c["who"].startswith("web:")}), "users": len({c["usr"] for c in cells} - {""}), "sites": len({c["site"] for c in cells})},
         "prev": prev, "series": series, "cells": cells[:ACT_CELLS], "heat": heat, "recent": recent,
         "people": {w: {"kind": kind(w), "title": title(w)} for w in sorted(ids)},
         "places": {n: l.get("title") or n for n, l in sorted(st["locations"].items())}}, ensure_ascii=False))
