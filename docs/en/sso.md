@@ -22,12 +22,13 @@ wgctl only configures Caddy. The portal itself is installed separately; the step
    sudo apt update && sudo apt install authelia
    ```
 
-2. Secrets (root only):
+2. Secrets (only root and the group `authelia`, which the service runs as, may read them):
 
    ```sh
-   sudo install -d -m 0700 /etc/authelia/secrets /var/lib/authelia
+   sudo install -d -m 0750 -o root -g authelia /etc/authelia/secrets
+   sudo install -d -m 0700 -o authelia -g authelia /var/lib/authelia
    for s in session storage jwt; do openssl rand -hex 64 | sudo tee /etc/authelia/secrets/$s >/dev/null; done
-   sudo chmod 600 /etc/authelia/secrets/*
+   sudo sh -c 'chown root:authelia /etc/authelia/secrets/* && chmod 640 /etc/authelia/secrets/*'
    sudo mkdir -p /etc/systemd/system/authelia.service.d
    printf '[Service]\nEnvironment=AUTHELIA_SESSION_SECRET_FILE=/etc/authelia/secrets/session\nEnvironment=AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=/etc/authelia/secrets/storage\nEnvironment=AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=/etc/authelia/secrets/jwt\n' \
      | sudo tee /etc/systemd/system/authelia.service.d/wgctl.conf
@@ -37,7 +38,7 @@ wgctl only configures Caddy. The portal itself is installed separately; the step
 
 3. Configuration: take [templates/authelia-configuration.yml.example](../../templates/authelia-configuration.yml.example), replace `example.com` with the hub domain, add a rule for each SSO site and save it as `/etc/authelia/configuration.yml`. The default policy is `deny`: a site without a rule opens for nobody.
 
-4. Users (`/etc/authelia/users.yml`, 0600):
+4. Users (`/etc/authelia/users.yml`, root:authelia, 0640):
 
    ```sh
    authelia crypto hash generate argon2     # enter the password, copy the $argon2id$... line
@@ -175,3 +176,16 @@ The application gets `preferred_username` (the login), `name`, `email` and `grou
 - Do not use `networks` in Authelia rules: for public sites the portal sees the Cloudflare address, not the visitor's.
 - Backends with their own login (web panels) still ask for their password after SSO; SSO does not replace it, it adds a layer in front.
 - If Authelia is down, SSO sites return an error and all other sites work as usual. To take SSO off quickly: `sudo wgctl site set NAS --sso off`.
+
+## SSO does not work after a reboot
+
+The Authelia package has a rule, `/usr/lib/tmpfiles.d/authelia.conf`, that sets 0640 on everything in `/etc/authelia` at every boot, directories too, and then `secrets` cannot be entered. Since version 1.26 the hub replaces it with `/etc/tmpfiles.d/authelia.conf` by itself; a file that is already there is left alone.
+
+If `sudo journalctl -u authelia -b` says `permission denied`, the service may not read its files. Nothing shows it before the reboot: a running Authelia read them earlier. The panel warns about it in "Needs attention" and in Signal. The fix:
+
+```sh
+sudo sh -c 'chown root:authelia /etc/authelia/secrets /etc/authelia/secrets/* /etc/authelia/users.yml'
+sudo sh -c 'chmod 640 /etc/authelia/secrets/* /etc/authelia/users.yml; chmod 750 /etc/authelia/secrets'
+sudo chown -R authelia:authelia /var/lib/authelia
+sudo systemctl reset-failed authelia; sudo systemctl restart authelia
+```

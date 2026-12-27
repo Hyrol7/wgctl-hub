@@ -22,12 +22,13 @@ wgctl налаштовує лише Caddy. Сам портал ставите о
    sudo apt update && sudo apt install authelia
    ```
 
-2. Секрети (лише root):
+2. Секрети (читає лише root і група `authelia`, від якої працює служба):
 
    ```sh
-   sudo install -d -m 0700 /etc/authelia/secrets /var/lib/authelia
+   sudo install -d -m 0750 -o root -g authelia /etc/authelia/secrets
+   sudo install -d -m 0700 -o authelia -g authelia /var/lib/authelia
    for s in session storage jwt; do openssl rand -hex 64 | sudo tee /etc/authelia/secrets/$s >/dev/null; done
-   sudo chmod 600 /etc/authelia/secrets/*
+   sudo sh -c 'chown root:authelia /etc/authelia/secrets/* && chmod 640 /etc/authelia/secrets/*'
    sudo mkdir -p /etc/systemd/system/authelia.service.d
    printf '[Service]\nEnvironment=AUTHELIA_SESSION_SECRET_FILE=/etc/authelia/secrets/session\nEnvironment=AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=/etc/authelia/secrets/storage\nEnvironment=AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=/etc/authelia/secrets/jwt\n' \
      | sudo tee /etc/systemd/system/authelia.service.d/wgctl.conf
@@ -37,7 +38,7 @@ wgctl налаштовує лише Caddy. Сам портал ставите о
 
 3. Налаштування: візьміть [templates/authelia-configuration.yml.example](../../templates/authelia-configuration.yml.example), замініть `example.com` на домен хаба, впишіть правило для кожного сайту з SSO і збережіть як `/etc/authelia/configuration.yml`. Політика за замовчуванням `deny`: сайт без правила не відкриється нікому.
 
-4. Користувачі (`/etc/authelia/users.yml`, 0600):
+4. Користувачі (`/etc/authelia/users.yml`, root:authelia, 0640):
 
    ```sh
    authelia crypto hash generate argon2     # введіть пароль, скопіюйте рядок $argon2id$...
@@ -175,3 +176,16 @@ wgctl пише розділ `identity_providers.oidc` в окремий файл
 - Не використовуйте в правилах Authelia `networks`: для публічних сайтів портал бачить адресу Cloudflare, а не відвідувача.
 - Бекенди з власним входом (вебпанелі) після SSO так само попросять свій пароль; SSO їх не замінює, а додає шар перед ними.
 - Якщо Authelia не працює, сайти з SSO віддають помилку, а решта сайтів працює як завжди. Швидко зняти SSO: `sudo wgctl site set NAS --sso off`.
+
+## Після перезавантаження SSO не працює
+
+Пакет Authelia має правило `/usr/lib/tmpfiles.d/authelia.conf`, яке під час кожного запуску сервера ставить права 0640 на все в `/etc/authelia`, зокрема на папки, і тоді в `secrets` не можна зайти. Від версії 1.26 хаб сам замінює його файлом `/etc/tmpfiles.d/authelia.conf`; якщо такий файл уже є, хаб його не чіпає.
+
+Якщо `sudo journalctl -u authelia -b` показує `permission denied`, служба не може прочитати свої файли. До перезавантаження цього не видно: запущена Authelia прочитала їх раніше. Панель попереджає про таке в «Потребує уваги» й у Signal. Виправлення:
+
+```sh
+sudo sh -c 'chown root:authelia /etc/authelia/secrets /etc/authelia/secrets/* /etc/authelia/users.yml'
+sudo sh -c 'chmod 640 /etc/authelia/secrets/* /etc/authelia/users.yml; chmod 750 /etc/authelia/secrets'
+sudo chown -R authelia:authelia /var/lib/authelia
+sudo systemctl reset-failed authelia; sudo systemctl restart authelia
+```

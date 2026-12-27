@@ -127,6 +127,7 @@ SSO_GROUP = cfg("sso", "group", "authelia")          # Authelia runs as this gro
 SSO_OIDC = P(cfg("sso", "oidc_file", "/etc/authelia/oidc.yml"))    # identity_providers.oidc, written by wgctl
 SSO_OIDC_DROPIN = P("/etc/systemd/system/authelia.service.d/wgctl-oidc.conf")
 SSO_LOOK = P("/etc/authelia/wgctl-look.yml")                       # theme and asset_path, written by wgctl
+SSO_TMPFILES = "tmpfiles.d/authelia.conf"                          # in /usr/lib: of the package, in /etc: of wgctl
 SSO_ASSETS = P("/etc/authelia/wgctl-assets")                       # logo.png and favicon.ico of the sign-in page
 PORTAL_DIR = P("/var/lib/wgctl/portal")
 ASK_DIR = P("/var/lib/private/wgctl-ask")            # requests from the home page, left there by wgctl-ask
@@ -4037,6 +4038,68 @@ def authelia_configs():
     return ["--config", SSO_CONFIG]
 
 
+def may_use(path, uid, gids, need):
+    """Whether a user may do that (4 read, 2 write, 1 enter) with a file and pass every directory above it: plain modes, no ACL."""
+    def ok(p, bits):
+        s = os.stat(p)
+        mode = s.st_mode >> 6 if s.st_uid == uid else s.st_mode >> 3 if s.st_gid in gids else s.st_mode
+        return mode & bits == bits
+    up = os.path.dirname(path)
+    while up != os.path.dirname(up):
+        if not ok(up, 1):
+            return False
+        up = os.path.dirname(up)
+    return ok(path, need)
+
+
+def authelia_denied():
+    """Files the user of the authelia service may not open. A running Authelia read them long ago and shows nothing;
+    it fails at the next start, which may be a reboot weeks later. None: all is well, or no such service."""
+    if not authelia_live():
+        return None
+    r = run(["systemctl", "show", "authelia", "-p", "LoadState,User,Group,Environment"], check=False)
+    kv = dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln)
+    user = kv.get("User", "")
+    if kv.get("LoadState") != "loaded" or user in ("", "root", "0"):
+        return None
+    import grp
+    import pwd
+    try:
+        pw = pwd.getpwnam(user)
+        gids = set(os.getgrouplist(user, pw.pw_gid))
+        if kv.get("Group"):
+            gids.add(grp.getgrnam(kv["Group"]).gr_gid)
+    except KeyError:
+        return None
+    need = {x: 4 for x in [*authelia_configs()[1::2], SSO_USERS, *re.findall(r"AUTHELIA_\w+_FILE=([^\s\"]+)", kv.get("Environment", ""))]}
+    need.update({os.path.dirname(SSO_DB): 7, SSO_DB: 6})
+    bad = [p for p, bits in need.items() if os.path.exists(p) and not may_use(p, pw.pw_uid, gids, bits)]
+    return {"user": user, "files": bad} if bad else None
+
+
+def authelia_tmpfiles():
+    """The Authelia package ships a tmpfiles rule that sets 0640 on everything in /etc/authelia at every boot, directories too,
+    and a directory without x cannot be entered: the secrets are closed and Authelia does not start. A file of the same name in
+    /etc replaces that rule; an existing one belongs to the owner and stays. ~ keeps a file without x and a directory with it.
+    True: written now."""
+    ours = P("/etc/" + SSO_TMPFILES)
+    try:
+        with open(P("/usr/lib/" + SSO_TMPFILES)) as f:
+            broken = re.search(r"^Z\s+/etc/authelia/\*\s+0?640\s", f.read(), re.M)
+    except OSError:
+        return False
+    if not broken or os.path.lexists(ours):
+        return False
+    write_file(ours, "# wgctl: the rule of the package takes x from the directories, and Authelia cannot start after a reboot\n"
+                     "e /etc/authelia   0755  authelia authelia - -\n"
+                     "Z /etc/authelia/* ~0750 authelia authelia - -\n", 0o644)
+    for d in (os.path.dirname(SSO_STORAGE_KEY), SSO_ASSETS):              # what the package has already closed
+        if os.path.isdir(d) and not os.path.islink(d):
+            os.chmod(d, os.stat(d).st_mode & 0o777 | 0o110)
+    log("authelia: tmpfiles rule replaced")
+    return True
+
+
 def authelia_live():
     return not DRY and bool(shutil.which(SSO_BIN) or os.path.exists(SSO_BIN))
 
@@ -5173,6 +5236,10 @@ def cmd_monitor(a):
     except Exception as ex:
         log(f"awake: {ex!r}")
     if now() // 60 % 10 == 0:                  # every 10 minutes: VPS health
+        try:
+            authelia_tmpfiles()
+        except OSError as ex:
+            log(f"authelia: {ex!r}")
         try:
             server_alerts(server_info())
         except Exception as ex:
@@ -6513,6 +6580,10 @@ def server_info(slow=True):
             log(f"apt: {ex!r}")
         info["services"], info["timers"] = systemd_units()
         exp = cert_expiry()
+        try:
+            info["sso_denied"] = authelia_denied()
+        except OSError as ex:
+            log(f"authelia: {ex!r}")
         info["cert_days"] = (exp - now()) // 86400 if exp else None
         info["backup"] = backup_status()
         info["release"] = release_check()
@@ -6533,6 +6604,9 @@ def server_checks(info):
     for s, v in (info.get("services") or {}).items():
         if v != "active":
             out.append((f"svc:{s}", "bad", T("Служба {0} не працює ({1})", s, v)))
+    if info.get("sso_denied"):
+        d = info["sso_denied"]
+        out.append(("sso", "bad", T("Authelia не запуститься після перезавантаження: користувач {0} не має доступу до {1}", d["user"], ", ".join(d["files"]))))
     b = info.get("backup") or {}
     if b.get("configured"):
         if b.get("last_error"):
@@ -6557,7 +6631,7 @@ def server_alerts(info):
                    link="/server")
     for k in seen:
         if k not in cur and not k.startswith("release:"):
-            tell("bak.ok" if k == "backup" else "srv.ok", {"text": T("VPS: в нормі ({0})", {'disk': T("місце на диску"), 'reboot': T("перезавантаження"), 'security': T("оновлення"), 'backup': T("резервні копії"), 'cert': T("сертифікат")}.get(k, k.split(':', 1)[-1]))}, "health", level="info", icon="✅")
+            tell("bak.ok" if k == "backup" else "srv.ok", {"text": T("VPS: в нормі ({0})", {'disk': T("місце на диску"), 'reboot': T("перезавантаження"), 'security': T("оновлення"), 'backup': T("резервні копії"), 'cert': T("сертифікат"), 'sso': "Authelia"}.get(k, k.split(':', 1)[-1]))}, "health", level="info", icon="✅")
     write_file(ALERTS, json.dumps({k: v[0] for k, v in cur.items()}) + "\n", 0o644)
 
 

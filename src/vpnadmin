@@ -2981,6 +2981,10 @@ class H(http.server.BaseHTTPRequestHandler):
             if state != "active" and n not in ("wg-quick@wg0", "caddy"):            # those two are named above
                 add("bad", T("Служба «{0}» не працює", self.SVC_NAMES.get(n, n)), T("Стан: {0}.", state),
                     T("На VPS виконайте: sudo systemctl restart {0}", n), href, word)
+        d = v.get("sso_denied")
+        if d:
+            add("bad", T("Authelia не зможе запуститися"), T("Користувач {0} не має доступу до: {1}. Після перезавантаження вхід SSO не працюватиме.", d["user"], ", ".join(d["files"])),
+                T("Дайте цьому користувачеві доступ до файлів, як описано в docs/uk/sso.md, розділ «Після перезавантаження SSO не працює»."), href, word)
         mon = (v.get("timers") or {}).get("wgctl-monitor")
         if mon and (mon["active"] != "active" or mon["last"] and time.time() - mon["last"] > 900):
             add("bad", T("Перевірка мережі зупинилася"), T("Стан сайтів і ключів на цій сторінці може бути застарілим."),

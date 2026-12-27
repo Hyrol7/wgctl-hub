@@ -9,6 +9,12 @@
 - `tools/screenshots.py --docs` draws the pictures of the guides with a month of made-up history and live traffic.
 - A test checks that every `wgctl` command, link and picture in the guides exists and that both languages are in step.
 
+- Fixed in the SSO guide: the secrets of Authelia were closed to the user its service runs as, so it could fail to start, for example after a
+  reboot. The guide now has the right owner and modes and a section on repairing them.
+- Fixed: Authelia did not start after a reboot of the hub. A tmpfiles rule of its package closes the directory with the secrets at every boot;
+  the hub now replaces the rule with a right one (`/etc/tmpfiles.d/authelia.conf`).
+- The hub checks that Authelia may open its files and warns in the panel and in Signal before a restart fails.
+
 ## 1.25.0
 
 - **Home page in the look of the panel**, light or dark as on the device; the festive look stays on top of it until 7 January. Below the
