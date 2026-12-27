@@ -856,16 +856,33 @@ def run(cmd, inp=None, check=True, env=None):
 
 def write_file(path, text, mode=0o600, gid=None):
     """Atomic: a temporary file with its final mode (and group) replaces the old one, so a program that watches
-    the file never reads it half-written or with the wrong owner."""
+    the file never reads it half-written or with the wrong owner. Some directories belong to a service (/etc/authelia):
+    a link left there under the temporary name is not followed, or that service could have root write anywhere."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with open(fd, "wb" if isinstance(text, bytes) else "w") as f:
-        f.write(text)
-    if gid is not None:
-        os.chown(tmp, -1, gid)
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    tmp = f"{path}.{os.getpid()}.tmp"                    # two commands at once do not write into one file
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        with open(fd, "wb" if isinstance(text, bytes) else "w") as f:
+            f.write(text)
+            if gid is not None:
+                os.fchown(f.fileno(), -1, gid)
+            os.fchmod(f.fileno(), mode)
+        os.replace(tmp, path)
+    except BaseException:                                 # a full disk: nothing half-written stays
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def chmod_dir(path, change):
+    """New mode of a directory, change(old mode); a link in its place is refused, not followed."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(fd, change(os.fstat(fd).st_mode & 0o777))
+    finally:
+        os.close(fd)
 
 
 def shred(path):
@@ -1237,16 +1254,19 @@ STUBS = {
 }
 
 
-STUB_CSS = """
-:root{--bg:#f5f5f5;--card:#fff;--ink:#111;--soft:#63636b;--line:#e2e2e4;--ghost:#c9c9ce;--bad:#c81e1e;--warn:#b45309;--ok:#15803d}
-@media (prefers-color-scheme:dark){:root{--bg:#0b0b0c;--card:#161617;--ink:#f4f4f5;--soft:#a1a1aa;--line:#2c2c2f;--ghost:#4a4a50;--bad:#f87171;--warn:#fbbf24;--ok:#4ade80}}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:16px}
-main{width:100%;max-width:440px;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:24px;text-align:center}
-.k{display:flex;align-items:center;justify-content:center;gap:10px;font-weight:650;font-size:15px;margin:0}.k i{flex:none;width:28px;height:28px;border-radius:8px;background:var(--ink);color:var(--card);display:grid;place-items:center}.k svg{width:17px;height:17px}
+FONT_PATH = "/.wgctl-font"             # on every address of the hub: the pages of the hub look like the panel
+STUB_CSS = f"""
+@font-face{{font-family:Onest;src:url({FONT_PATH}/onest-cyr.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0400-04FF,U+2116}}
+@font-face{{font-family:Onest;src:url({FONT_PATH}/onest-lat.woff2) format("woff2");font-weight:100 900;font-display:swap}}""" + """
+:root{--bg:#f6f6f7;--card:#fff;--ink:#111113;--soft:#62626b;--line:#e4e4e7;--ghost:#c9c9ce;--bad:#c81e1e;--warn:#b45309;--ok:#15803d}
+@media (prefers-color-scheme:dark){:root{--bg:#0c0c0d;--card:#161617;--ink:#f4f4f5;--soft:#a1a1aa;--line:#2a2a2d;--ghost:#4a4a50;--bad:#f87171;--warn:#fbbf24;--ok:#4ade80}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:15px/1.55 Onest,ui-sans-serif,system-ui,sans-serif;padding:16px}
+main{width:100%;max-width:440px;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:13px;padding:24px;text-align:center}
+.k{display:flex;align-items:center;justify-content:center;gap:10px;font-weight:650;font-size:16px;margin:0}.k i{flex:none;width:30px;height:30px;border-radius:9px;background:var(--ink);color:var(--card);display:grid;place-items:center}.k svg{width:17px;height:17px}
 h1{font-size:23px;line-height:1.25;font-weight:650;letter-spacing:-.015em;margin:18px 0 8px}p{margin:0;color:var(--soft);overflow-wrap:break-word}.k{color:var(--ink)}
-.go{display:inline-flex;align-items:center;min-height:44px;max-width:100%;margin-top:20px;padding:9px 18px;border-radius:11px;background:var(--ink);color:var(--card);font-weight:600;font-size:15px;text-decoration:none;overflow-wrap:anywhere}.go:hover{opacity:.86}.go:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.go{display:inline-flex;align-items:center;min-height:44px;max-width:100%;margin-top:20px;padding:9px 18px;border-radius:9px;background:var(--ink);color:var(--card);font-weight:550;font-size:14.5px;text-decoration:none;overflow-wrap:anywhere}.go:hover{opacity:.86}.go:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 .two{background:none;color:var(--ink);box-shadow:inset 0 0 0 1px var(--line);margin-left:8px}@media (max-width:480px){.go{display:flex;justify-content:center}.two{margin:10px 0 0}}.wide{display:flex;justify-content:center;margin:10px 0 0}
-form{margin:18px 0 0;text-align:left}label{display:block;font-weight:600;font-size:14px;margin-bottom:6px}textarea{display:block;width:100%;min-height:96px;padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
+form{margin:18px 0 0;text-align:left}label{display:block;font-weight:600;font-size:14px;margin-bottom:6px}textarea{display:block;width:100%;min-height:96px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
 textarea:focus-visible{outline:2px solid var(--ink);outline-offset:1px}form .go{width:100%;justify-content:center;border:0;cursor:pointer;font-family:inherit}
 .art{display:block;width:100%;height:auto;margin:16px 0 0}.art *{transform-box:fill-box;transform-origin:center}
 .f{fill:var(--ink)}.c{fill:var(--card)}.o{fill:none;stroke:var(--ink);stroke-width:5;stroke-linecap:round;stroke-linejoin:round}.l{fill:none;stroke:var(--line);stroke-width:3;stroke-linecap:round}
@@ -1328,6 +1348,13 @@ def write_stubs(st):
             os.remove(f"{STUB_DIR}/{f}")
     for f, text in own.items():
         write_file(f"{STUB_DIR}/{f}", text, 0o644)
+
+
+def font_lines(indent=1):
+    """The font of the panel for the pages of the hub: two public files at one reserved path."""
+    t = "\t" * indent
+    return [f"{t}handle {FONT_PATH}/* {{", f"{t}\turi strip_prefix {FONT_PATH}", f"{t}\theader Cache-Control \"public, max-age=604800\"",
+            f"{t}\tfile_server {{", f"{t}\t\troot {SHARE}/static/fonts", f"{t}\t}}", f"{t}}}", ""]
 
 
 def stub_lines(page, code, indent):
@@ -1422,7 +1449,7 @@ def sso_auth_lines(backend, t):
                f"{t}\tcopy_headers {' '.join(SSO_HEADERS)}", f"{t}}}"])
 
 
-def proxy_lines(site, indent, strip_cf=False, sso=None, m="x", deny="ssodeny"):
+def proxy_lines(site, indent, strip_cf=False, sso=None, m="x", deny="ssodeny", named=False):
     if sso:
         # SSO: every request is first checked by the portal (forward_auth); without a session the visitor is sent
         # to its login page. In a route the order is as written: identity headers that the visitor sent are removed
@@ -1430,12 +1457,14 @@ def proxy_lines(site, indent, strip_cf=False, sso=None, m="x", deny="ssodeny"):
         # backend, with Remote-Groups for this site; the rest get the hub's 403 page.
         t = "\t" * indent
         L = [f"{t}route {{"] + sso_auth_lines(sso["backend"], t + "\t") + sso_log_lines(t + "\t") + sso_grant_lines(sso["site"], m, t + "\t")
-        px = proxy_lines(site, indent + 1, strip_cf)
+        px = proxy_lines(site, indent + 1, strip_cf, named=True)
         px[0] = px[0].replace("reverse_proxy ", f"reverse_proxy @sso_ok_{m} ", 1)
         return L + px + stub_lines(deny, 403, indent + 1) + [f"{t}}}"]
     t = "\t" * indent
     b = site["backend"]
     sub = [f"{t}\theader_up -{h}" for h in CF_HEADERS] if strip_cf else []
+    if not named:                       # nobody has confirmed who this is: a backend that knows SSO must not take the visitor's word
+        sub += [f"{t}\theader_up -{h}" for h in SSO_HEADERS]
     if site.get("external"):
         sub += [f"{t}\theader_up -{h}" for h in FWD_HEADERS]
     if site.get("insecure") and b.startswith("https://"):
@@ -1497,6 +1526,7 @@ def render_caddy(st):
     else:
         L += caddy_log_lines(1) + [""]
     L += ["\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}", ""]
+    L += font_lines()
     disabled = sorted({c["ip"] for c in st["clients"].values() if c["status"] == "disabled"},
                       key=octet)
     if disabled:
@@ -1541,7 +1571,7 @@ def render_caddy(st):
             L += [f"\t@nolog path {' '.join(skip)}", "\tlog_skip @nolog", ""]       # a separate block: its own log
         L += ["\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}"]
         s = st["sites"][name]
-        L += bare_portal_lines(st, name, name.replace("-", "_"), "\t")
+        L += font_lines() + bare_portal_lines(st, name, name.replace("-", "_"), "\t")
         L += site_proxy_lines(s, 1, name.replace("-", "_"), sso=site_sso(st, s), deny=deny_stub(st, "ssodeny", name)) + ["}"]
     if portal_on(st):
         # The portal page DOMAIN itself: public through Cloudflare, only after signing in; every user gets
@@ -4094,8 +4124,8 @@ def authelia_tmpfiles():
                      "e /etc/authelia   0755  authelia authelia - -\n"
                      "Z /etc/authelia/* ~0750 authelia authelia - -\n", 0o644)
     for d in (os.path.dirname(SSO_STORAGE_KEY), SSO_ASSETS):              # what the package has already closed
-        if os.path.isdir(d) and not os.path.islink(d):
-            os.chmod(d, os.stat(d).st_mode & 0o777 | 0o110)
+        if os.path.isdir(d):
+            chmod_dir(d, lambda m: m | 0o110)
     log("authelia: tmpfiles rule replaced")
     return True
 
@@ -4145,7 +4175,7 @@ def authelia_apply(st, conf=None):
         backup(SSO_CONFIG)
     put(want)
     if sso_look(st):
-        os.chmod(SSO_ASSETS, 0o755)
+        chmod_dir(SSO_ASSETS, lambda m: 0o755)
     if authelia_live():
         r = run([SSO_BIN, "validate-config", *authelia_configs()], check=False, env=authelia_env())
         if r.returncode != 0:
@@ -5998,7 +6028,9 @@ def caddy_log_lines(indent, mode="full", name=""):
     fmt = [f"{t}\tformat json"]
     if mode == "hide-path":
         fmt = [f"{t}\tformat filter {{", f"{t}\t\twrap json", f"{t}\t\tfields {{",
-               f'{t}\t\t\trequest>uri regexp "^(/[^/?]*)[/?].*$" "$1/[hidden]"', f"{t}\t\t}}", f"{t}\t}}"]
+               f'{t}\t\t\trequest>uri regexp "^(/[^/?]*)[/?].*$" "$1/[hidden]"',
+               # the next page and a redirect carry the same address in a header
+               f"{t}\t\t\trequest>headers>Referer delete", f"{t}\t\t\tresp_headers>Location delete", f"{t}\t\t}}", f"{t}\t}}"]
     return [f"{t}log {name + ' ' if name else ''}{{", f"{t}\toutput file {path} {{", f"{t}\t\troll_size 20MiB",
             f"{t}\t\troll_keep 3", f"{t}\t}}"] + fmt + [f"{t}}}"]
 

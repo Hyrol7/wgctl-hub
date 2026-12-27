@@ -13,6 +13,13 @@
   reboot. The guide now has the right owner and modes and a section on repairing them.
 - Fixed: Authelia did not start after a reboot of the hub. A tmpfiles rule of its package closes the directory with the secrets at every boot;
   the hub now replaces the rule with a right one (`/etc/tmpfiles.d/authelia.conf`).
+- Security: `/etc/authelia` belongs to the user of Authelia, and root wrote files there through a predictable temporary name; a link in its
+  place could have given a broken-in Authelia root's write access. Links are no longer followed.
+- Security: `Remote-User`, `Remote-Groups`, `Remote-Email` and `Remote-Name` from a visitor are removed on sites without SSO too, so nobody can
+  call himself an admin to an application that trusts them.
+- `--log hide-path` also drops the `Referer` and `Location` headers, which repeated the hidden address in the log.
+- The panel compresses its pages (three to ten times smaller), and several pages and the quick search read the hub's data at once.
+- The pages the hub shows instead of a site have the font, colours and shapes of the panel. Their font is at `/.wgctl-font/` of every address.
 - The hub checks that Authelia may open its files and warns in the panel and in Signal before a restart fails.
 
 ## 1.25.0

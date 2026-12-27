@@ -148,7 +148,7 @@ def test_pages_shown_instead_of_a_site(hub_en):
         p = stub(n)
         assert '<a class="go" href="https://example.org/">Go to example.org</a>' in p, n
         assert '<svg class="art"' in p and "prefers-reduced-motion" in p, n
-        assert not re.search(r'<(script|link|img)\b|src=|url\(|\{\{', p), "nothing to load: every address answers with this page"
+        assert not re.search(r'<(script|link|img)\b|src=|url\((?!/\.wgctl-font/onest-(cyr|lat)\.woff2\))|\{\{', p), "nothing to load but the font"
         for used in re.findall(r"animation:(\w+) ", p):
             assert f"@keyframes {used}{{" in p, (n, used)
     # the check page goes through Caddy templates: only its own placeholder is there

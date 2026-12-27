@@ -479,14 +479,16 @@ def load_auth():
 
 def save_auth(auth):
     tmp = AUTH_FILE + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if os.path.lexists(tmp):
+        os.remove(tmp)                                   # setup runs as root in a directory of the panel user: follow no link
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with open(fd, "w") as f:
         json.dump(auth, f, indent=2)
-    try:
-        st = os.stat(AUTH_DIR)
-        os.chown(tmp, st.st_uid, st.st_gid)      # setup runs as root
-    except OSError:
-        pass
+        try:
+            st = os.stat(AUTH_DIR)
+            os.fchown(f.fileno(), st.st_uid, st.st_gid)
+        except OSError:
+            pass
     os.replace(tmp, AUTH_FILE)
 
 
@@ -1359,11 +1361,19 @@ class H(http.server.BaseHTTPRequestHandler):
         """headers: a dict, or a list of pairs when a name repeats (two Set-Cookie)."""
         data = body.encode() if isinstance(body, str) else body
         headers = list(headers.items()) if isinstance(headers, dict) else list(headers or [])
+        # A page is ten times smaller compressed, which a phone feels. Only for a request made by the panel itself or typed by
+        # the person (the browser says so): another site must not learn a secret of the page from the size of its answer.
+        if (len(data) > 2048 and ctype.startswith(("text/html", "application/json")) and "gzip" in self.headers.get("Accept-Encoding", "")
+                and self.headers.get("Sec-Fetch-Site") in ("same-origin", "none")):
+            data = _gzip.compress(data, 1, mtime=0)
+            headers.append(("Content-Encoding", "gzip"))
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         if "Cache-Control" not in {k for k, _ in headers}:
             self.send_header("Cache-Control", "no-store")
+        if "Vary" not in {k for k, _ in headers}:
+            self.send_header("Vary", "Accept-Encoding, Sec-Fetch-Site")
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
                          "frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
@@ -3448,6 +3458,7 @@ class H(http.server.BaseHTTPRequestHandler):
 
     # -- TCP services as a page of their own
     def page_services(self, s):
+        prefetch(("tcp", "list"), ("status",))
         tcp = self.tcp_list()
         items = tcp["services"]
         down = [x for x in items if x.get("health") and not x["health"].get("ok")]
@@ -3946,6 +3957,7 @@ class H(http.server.BaseHTTPRequestHandler):
         out += [{"t": t, "u": u, "k": T("налаштування")} for u, t in self.SETTINGS_TABS]
         out.append({"t": T("Видати ключ"), "u": "/keys#new", "k": T("дія")})
         out.append({"t": T("Оновлення wgctl"), "u": "/update", "k": T("налаштування")})
+        prefetch(("list",), ("site", "list"), ("location", "list"), ("tcp", "list"), ("sso", "user", "list"))
         for args, conv in ((("list",), lambda x: [{"t": c["name"], "u": f"/c/{c['name']}", "k": T("ключ"), "d": c.get("note") or ""}
                                                 for c in x if c["status"] != "revoked"]),
                            (("site", "list"), lambda x: [{"t": c["name"], "u": f"/s/{c['name']}", "k": T("сайт"), "d": c.get("host", "")} for c in x]),
@@ -5159,7 +5171,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def page_site(self, s, name, method, f):
         if method == "GET":
             prefetch(("site", "list"), ("list",), ("status",), ("history", f"up:{name},ms:{name}", "--range", self.rng()),
-                     ("visits", "--site", name))
+                     ("visits", "--site", name), ("history", f"up:{name}", "--range", "30d"), ("sso",))
         sites = wgj("site", "list")
         site = next((x for x in sites if x["name"] == name), None)
         if not site:
@@ -5413,6 +5425,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 args += [opt("groups", ",".join(groups) or "profile"), opt("keys", ",".join(many("k")))]
             self.act(s, args, "")
             raise Redirect("/requests")
+        prefetch(("request", "list"), ("sso",), ("status",))
         items = wgj("request", "list")
         wait, done = [r for r in items if r["state"] == "open"], [r for r in items if r["state"] != "open"]
         if _nav["st"]:
@@ -5550,6 +5563,9 @@ class H(http.server.BaseHTTPRequestHandler):
         return self.layout(s, T("Користувачі SSO"), hero, f"<section>{lst}</section>" + self.modal("add", T("Новий користувач"), self.user_form(s, {}, sso.get("groups") or [])), "users")
 
     def page_user(self, s, name, method, f):
+        largs = self.log_args({"obj": f"users/{name}", "src": "sso"}, 1, 6)
+        if method == "GET":
+            prefetch(("sso", "user", "list"), ("list",), ("site", "list"), ("sso",), largs)
         users = {u["name"]: u for u in wgj("sso", "user", "list")}
         u = users.get(name)
         if not u:
@@ -5599,8 +5615,6 @@ class H(http.server.BaseHTTPRequestHandler):
                     self.flash(s, "ok", T("Ключі користувача {0} змінено.", name) + (" " + T("Прив'язано: {0}.", ", ".join(gave)) if gave else "") +
                                (" " + T("Відв'язано: {0}.", ", ".join(took)) if took else ""))
             raise Redirect(f"/users/{name}")
-        largs = self.log_args({"obj": f"users/{name}", "src": "sso"}, 1, 6)
-        prefetch(("list",), ("site", "list"), ("sso",), largs)
         clients, sites, cs = [c for c in wgj("list") if c["status"] != "revoked"], wgj("site", "list"), self.csrf(s)
         try:
             signs = wgj(*largs)["items"]
@@ -6111,6 +6125,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 elif a == "rollback" or re.fullmatch(r"\d+(\.\d+){1,2}", ver):
                     self.act(s, ["update", "start", ver] if a == "start" else ["update", "rollback"], "")
             raise Redirect("/update")
+        prefetch(("update", "status"), ("status",))
         crumb = f'<a href="/settings#vps">{T("Налаштування")}</a> / <a href="/settings#vps">{T("Сервер")}</a>'
         try:
             v = wgj("update", "status")

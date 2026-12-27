@@ -7,7 +7,7 @@ wgctl only configures Caddy. The portal itself is installed separately; the step
 ## What wgctl does
 
 - `sudo wgctl site set NAS --sso on|off` turns the check on or off for a site, on the VPN path and on the public one (with `--paths` the check sits inside the allowed paths).
-- Before the check Caddy removes `Remote-User`, `Remote-Groups`, `Remote-Email`, `Remote-Name` from the request; after sign-in only the portal sets them. The backend can trust them to know who came.
+- Before the check Caddy removes `Remote-User`, `Remote-Groups`, `Remote-Email`, `Remote-Name` from the request; after sign-in only the portal sets them. The backend can trust them to know who came. On a site without SSO they are removed as well.
 - `sudo wgctl sso` shows the portal address and the sites with SSO; `sudo wgctl sso --backend 127.0.0.1:9091` changes the address. The portal must run on the VPS itself (`127.0.0.1`).
 - A site with an external backend (`--external`) and the portal's own site cannot be put behind SSO.
 

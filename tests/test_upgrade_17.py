@@ -163,6 +163,10 @@ def test_upgrade_from_17_keeps_every_right(old):
     now, ask = re.subn(r"(?m)^\t\t@ask path /ask\n\t\thandle @ask \{\n(?:\t\t\t.*\n)+\t\t\}\n", "", now)
     now, head = re.subn(r"(?m)^\theader \{\n\t\tContent-Security-Policy .*\n(?:\t\t.*\n)+\t\}\n\thandle_errors 502 503 504 \{\n(?:\t\t.*\n)+\t\}\n", "", now)
     assert own and ask == 1 and head == 1
+    # and two of 1.26: the font of the hub's own pages at every address, and no Remote-* of a visitor for a site without SSO
+    now, face = re.subn(r"(?m)^\thandle /\.wgctl-font/\* \{\n(?:\t\t.*\n)+\t\}\n\n", "", now)
+    now, name = re.subn(r"(?m)^\t+header_up -Remote-(User|Groups|Email|Name)\n", "", now)
+    assert face == 1 + sum(bool(s.get("public")) for s in st["sites"].values()) and name and name % 4 == 0
     assert strip.sub("", now) == strip.sub("", fixture_text(old, "etc/caddy/wgctl.caddy"))
     assert old.read("/etc/caddy/Caddyfile") == fixture_text(old, "etc/caddy/Caddyfile")
 

@@ -74,3 +74,30 @@ def test_rule_of_the_package_is_replaced_once(wg, tmp_path):
     assert sec.stat().st_mode & 0o777 == 0o750
     ours.write_text("# mine\n")
     assert not wg.authelia_tmpfiles() and ours.read_text() == "# mine\n"
+
+
+def test_a_link_left_by_the_service_is_not_followed(wg, tmp_path, monkeypatch):
+    """/etc/authelia belongs to the user of the service: it may put links there, root must not write or chmod through them."""
+    d, victim = tmp_path / "etc/authelia", tmp_path / "victim"
+    d.mkdir(parents=True)
+    victim.write_text("root's")
+    victim.chmod(0o600)
+    for name in ("users.yml.tmp", f"users.yml.{os.getpid()}.tmp"):
+        (d / name).symlink_to(victim)
+    wg.write_file(str(d / "users.yml"), "users", 0o640)
+    assert victim.read_text() == "root's" and victim.stat().st_mode & 0o777 == 0o600
+    assert (d / "users.yml").read_text() == "users" and not (d / "users.yml").is_symlink()
+    (tmp_path / "dir").mkdir(mode=0o700)
+    (d / "link").symlink_to(tmp_path / "dir")
+    with pytest.raises(OSError):
+        wg.chmod_dir(str(d / "link"), lambda m: 0o755)
+    assert (tmp_path / "dir").stat().st_mode & 0o777 == 0o700
+
+
+def test_failed_write_leaves_the_old_file_and_nothing_else(wg, tmp_path, monkeypatch):
+    p = tmp_path / "x"
+    p.write_text("old")
+    monkeypatch.setattr(wg.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(OSError):
+        wg.write_file(str(p), "new")
+    assert p.read_text() == "old" and [x.name for x in tmp_path.iterdir()] == ["x"]
