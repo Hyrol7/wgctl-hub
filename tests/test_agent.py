@@ -3,6 +3,7 @@ import json
 import os
 import runpy
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -249,5 +250,20 @@ def test_compiled_copy_follows_the_script(hub_en, tmp_path):
         assert r["rc"] != 0 and "SyntaxError" in r["stderr"], "an error is the script's own"
         script.write_text("#!/bin/sh\necho shell\n")
         assert a.call(["status", "--json"])["stdout"] == "shell\n"
+    finally:
+        a.stop()
+
+
+def test_a_caller_that_left_is_not_a_refusal(hub_en):
+    """The panel restarts itself after a change of language: a call cut before its first byte asked for nothing."""
+    a = Agent(hub_en)
+    try:
+        for _ in range(3):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                c.connect(a.sock)
+        assert a.call(["list", "--json"])["rc"] == 0
+        assert "refused" not in a.journal()
+        assert a.call([], raw=b"{")["rc"] == 126
+        assert "malformed request" in a.journal()
     finally:
         a.stop()

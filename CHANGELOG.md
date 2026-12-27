@@ -4,6 +4,7 @@
 
 - The quick search window no longer shows at the bottom of every page: 1.22.0 gave its class to the connection line of a service.
   A closed window now stays hidden whatever styles it gets.
+- `wgctl-agent` no longer writes "refused: malformed request" to its log when the panel restarts itself in the middle of a call.
 
 ## 1.22.0
 

@@ -399,6 +399,8 @@ def handle(conn, uids):
                 return reply(conn, {"rc": 126, "stdout": "", "stderr": "request too large"})
             if time.monotonic() > deadline:
                 raise socket.timeout()
+        if not buf:                                     # the caller left before asking (the panel restarts itself)
+            return None
         try:
             req = json.loads(buf)
             argv, stdin = req["argv"], req.get("stdin", "")
