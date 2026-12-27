@@ -1,5 +1,6 @@
 """Signal: admins read the group chat only, whoever uses a key gets the messages about it."""
 import json
+import re
 
 GROUP = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="
 ADMINS = ["+15551230001", "+15551230002"]
@@ -124,9 +125,9 @@ def test_turning_off_the_guard_events_is_told_to_the_group(hub_en):
     apply(hub_en, rules={"adm": {"group": False}, "log": {"group": False}})
     msgs = sent(hub_en)
     assert len(msgs) == 1 and "🔕" in msgs[0][1]
-    hub_en.run("event", "--cat", "security", "--level", "critical", "--kind", "log", "--", "Sign-in")
+    hub_en.run("event", "--cat", "security", "--level", "critical", "--msg", "log.in", "--words", '{"name": "pc", "ip": "10.77.0.10", "how": "a code"}', "--", "-")
     assert len(sent(hub_en)) == 1
-    hub_en.run("event", "--cat", "security", "--level", "critical", "--kind", "bad", "--", "Failed")
+    hub_en.run("event", "--cat", "security", "--level", "critical", "--msg", "bad.try", "--words", '{"name": "pc", "ip": "10.77.0.10"}', "--", "-")
     assert len(sent(hub_en)) == 2
 
 
@@ -208,10 +209,47 @@ def test_report_hour(hub_en):
 def test_every_standard_text_knows_its_words(hub_en):
     info = json.loads(hub_en.run("notify", "show", "--json").stdout)
     for m in info["messages"]:
-        for w in __import__("re").findall(r"\{(\w+)\}", m["admin"] + m["owner"]):
+        for w in re.findall(r"\{(\w+)\}", m["admin"] + m["owner"]):
             assert w in info["words"] and w in m["words"], (m["key"], w)
         assert m["title"] and m["event"] in {e["key"] for e in info["events"]}
     hub_en.run("notify", "test", "--to", ADMINS[0], "--text", "off.off", "--owner", ok=False)
     setup_notify(hub_en)
     hub_en.run("notify", "test", "--text", "off.off", "--owner")
     assert "phone-anna" in sent(hub_en)[-1][1]
+
+
+def test_sign_in_has_words_of_its_own(hub_en):
+    setup_notify(hub_en)
+    apply(hub_en, texts={"log.in": {"admin": "{name} / {ip} / {how}\n{link}"}})
+    words = json.dumps({"name": "mac\nbook", "ip": "10.77.0.10", "how": "key {ip}", "text": "no", "other": "no"})
+    hub_en.run("event", "--cat", "security", "--level", "warning", "--msg", "log.in", "--words", words, "--", "-")
+    text = sent(hub_en)[-1][1]
+    assert "🔓" in text and "mac book / 10.77.0.10 / key {ip}\nhttps://" in text
+    assert "Panel sign-in: mac book (10.77.0.10), key {ip}" in hub_en.run("log", "--json").stdout
+    for bad in ("[]", "{", "5"):
+        assert hub_en.run("event", "--msg", "log.in", "--words", bad, "--", "-", ok=False).returncode != 0
+
+
+def test_preview_test_and_real_message_are_the_same(hub_en):
+    """The panel builds the preview from head, icon and url; the test and a real event must give the same lines."""
+    hub_en.run("add", "phone-anna", "--note", "Телефон", "--phone", PHONE)
+    setup_notify(hub_en)
+    st = hub_en.state()
+    st["panel"] = {"enabled": True}
+    (hub_en.root / "etc/wgctl/state.json").write_text(json.dumps(st))
+    info = json.loads(hub_en.run("notify", "show", "--json").stdout)
+    clock = lambda x: re.sub(r"\d\d:\d\d", "HH:MM", x)
+    for m in info["messages"]:
+        ex = m["example"]
+        assert "{" not in re.sub(r"\{(\w+)\}", lambda x: ex[x.group(1)], m["admin"] + m["owner"]) and ex["text"], m["key"]
+        shown = re.sub(r"\{(\w+)\}", lambda x: ex[x.group(1)], m["admin"])
+        want = f"{m['head']} · test\n{m['icon']} {ex['time']}  {shown}" + (f"\n    ↳ {m['url']}" if m["url"] else "")
+        hub_en.run("notify", "test", "--text", m["key"])
+        assert clock(sent(hub_en)[-1][1]) == clock(want), m["key"]
+    (hub_en.root / "signal.jsonl").write_text("")
+    hub_en.run("disable", "phone-anna", "--reason", "suspicious")
+    m = next(x for x in info["messages"] if x["key"] == "off.block")
+    real = {to: text for to, text, _ in sent(hub_en)}
+    ip = hub_en.state()["clients"]["phone-anna"]["ip"]
+    assert clock(real["group"]) == f"{m['head']}\n{m['icon']} HH:MM  Blocked for suspicious activity: phone-anna ({ip})\n    ↳ {m['url']}"
+    assert clock(real[PHONE]).startswith(f"{m['icon']} HH:MM  ")

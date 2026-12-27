@@ -26,7 +26,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install pytest pytest-xdist pyflakes cryptography   # cryptography: passkeys (python3-cryptography on the hub)
       - name: Lint
-        run: pyflakes src/wgctl src/vpnadmin src/wgctl-agent tools/*.py tests/*.py
+        run: pyflakes src/wgctl src/vpnadmin src/wgctl-agent src/wgctl-ask tools/*.py tests/*.py
       - name: Translations complete
         run: python3 tools/i18n.py check
       - name: Tests
@@ -115,6 +115,20 @@ jobs:
           test "$(systemctl show -p Result --value vpnadmin-probe.service)" = success
           sudo journalctl -u wgctl-agent.service -b --no-pager -o cat | tail -20
           sudo journalctl -u wgctl-agent.service -b --no-pager -o cat | grep -q 'refused: uid .*wgctl init'
+      - name: A request from the home page goes through wgctl-ask in its sandbox to wgctl
+        run: |
+          set -x
+          systemctl is-enabled wgctl-ask.socket wgctl-ask.path
+          test "$(stat -c '%U:%G %a' /run/wgctl-ask.sock)" = "caddy:root 600"
+          if curl -sS --max-time 5 --unix-socket /run/wgctl-ask.sock http://hub/ask; then echo "anyone can open the socket"; exit 1; fi
+          code=$(sudo -u caddy curl -sS -o /dev/null -w '%{http_code}' --max-time 20 --unix-socket /run/wgctl-ask.sock -H 'Host: example.org' \
+                 -H 'Origin: https://example.org' -H 'Remote-User: anna' -d 'kind=site&name=wiki&note=please' http://hub/ask) || true
+          sudo journalctl -u wgctl-ask.service -u wgctl-ask-take.service -b --no-pager -o cat | tail -30
+          test "$code" = 303
+          test "$(systemctl show -p Result --value wgctl-ask-take.service)" = success
+          test -z "$(sudo ls -A /var/lib/private/wgctl-ask)"       # wgctl has taken it
+          sudo systemd-analyze security --no-pager wgctl-ask.service | tail -1
+          sudo systemd-analyze security --threshold=20 wgctl-ask.service
       - name: The panel itself starts in its sandbox and serves the login page
         run: |
           set -x
@@ -148,7 +162,7 @@ jobs:
       - name: Uninstall keeps data, purge removes it
         run: |
           sudo ./uninstall.sh --yes
-          test ! -e /usr/local/sbin/wgctl && test ! -e /usr/local/sbin/wgctl-agent && test -f /etc/wgctl/state.json
+          test ! -e /usr/local/sbin/wgctl && test ! -e /usr/local/sbin/wgctl-agent && test ! -e /usr/local/sbin/wgctl-ask && test -f /etc/wgctl/state.json
           test ! -e /etc/systemd/system/wgctl-agent.socket
           sudo ./uninstall.sh --purge --yes
           test ! -e /etc/wgctl

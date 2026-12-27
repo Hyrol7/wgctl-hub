@@ -41,6 +41,7 @@ install_files() {
   install -m 0755 "$SRC/src/vpnadmin" "$SBIN/vpnadmin"
   install -m 0755 "$SRC/src/wgctl-update" "$SBIN/wgctl-update"
   install -m 0755 "$SRC/src/wgctl-agent" "$SBIN/wgctl-agent"
+  install -m 0755 "$SRC/src/wgctl-ask" "$SBIN/wgctl-ask"
   rm -rf "$SHARE.new"
   mkdir -p "$SHARE.new"
   cp -r "$SRC/share/." "$SHARE.new/"
@@ -101,6 +102,15 @@ agent_on() {
   systemctl try-restart wgctl-agent.service 2>/dev/null || true     # a running agent picks up the new allow-list
 }
 
+# Requests from the home page (1.25): Caddy hands them to wgctl-ask, a confined program with its own user; only
+# user caddy may open its socket. It starts with the first request, so nothing runs while nobody asks.
+ask_on() {
+  id caddy >/dev/null 2>&1 || return 0
+  systemctl enable --now wgctl-ask.socket wgctl-ask.path ||
+    warn "requests from the home page will not work: systemctl status wgctl-ask.socket wgctl-ask.path"
+  systemctl try-restart wgctl-ask.service 2>/dev/null || true
+}
+
 # the sudo rule of 1.11 and older: removed once the panel uses the agent; sudo is checked before and after
 SUDOERS=/etc/sudoers.d/vpnadmin
 drop_sudoers() {
@@ -138,6 +148,7 @@ if [ "$MODE" = upgrade ]; then
   keep_for_rollback
   install_files
   agent_on
+  ask_on
   wgctl render
   systemctl restart vpnadmin 2>/dev/null || true
   drop_sudoers
@@ -172,6 +183,7 @@ else
   warn "user caddy not found: install Caddy, then: sudo install -d -m 0750 -o caddy -g caddy /var/log/caddy"
 fi
 agent_on
+ask_on
 drop_sudoers
 install -d /etc/systemd/system/caddy.service.d
 install -m 0644 "$SRC/templates/caddy-cloudflare.conf" /etc/systemd/system/caddy.service.d/cloudflare.conf

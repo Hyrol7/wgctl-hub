@@ -128,6 +128,25 @@ access_control:
 
 **Home page.** `sudo wgctl sso portal on` makes the domain itself (`https://example.com`) public through Cloudflare. After signing in through SSO everyone sees their sites: public ones, SSO sites they may enter and VPN sites of their keys. To have Authelia send users there after sign-in, set `default_redirection_url: 'https://example.com'` under `session.cookies` in `configuration.yml`. The sign-in page must be public too: `sudo wgctl site set auth --public on`. Keep technical sites (APIs, data intake) off it with `sudo wgctl site set NAME --home off` or the checkbox in the site settings; sites reached through the VPN get green cards there. From 24 December to 7 January the page is festive (snow, a garland, a greeting); to turn that off: `sudo wgctl sso portal --festive off`.
 
+**Requests from the home page.** Below the sites everyone sees *My devices* (their keys, until when each works) and *My requests*. A person can ask for three things, and nothing opens until an admin answers:
+
+- a site: the "No access" page of a site has the button *Ask for access*. Sites that are closed to a person are not listed anywhere; they can only ask for one whose address they know;
+- a longer term of their key, from 14 days before its end and after it. A key that an admin disabled cannot be asked for;
+- *Device lost*: a critical message to the group. The key keeps working until an admin disables it.
+
+Only SSO users can ask, five requests a day at most (a lost device is always accepted), one open request about one thing; after a refusal the same thing can be asked for again in a day. Answers are kept for 30 days, the person sees them on the home page and gets them in Signal.
+
+The panel answers them on the page *Requests*: the time (1, 7, 30 days or forever), the groups on the site and, for a site over VPN, the keys. From the terminal:
+
+```sh
+sudo wgctl request list
+sudo wgctl request approve 12 --days 7 --groups viewer    # a site; --keys laptop for a site over VPN
+sudo wgctl request approve 13 --days 90                   # a key: 90 days more
+sudo wgctl request refuse 14 --text "Ask the accountants"
+```
+
+Access for a time ends by itself after the last day; access given by hand on the Access page stays. After a rollback to a version older than 1.25 nothing closes it: revoke it by hand.
+
 ## Sign-in for applications outside the VPN (OIDC)
 
 Authelia can be an OpenID Connect sign-in provider for sites and applications that do not go through this hub: behind Cloudflare Access or with their own OIDC sign-in (Grafana, Portainer, your own projects). The logins, roles and the "second factor only for admins" rule are the same as for SSO sites.

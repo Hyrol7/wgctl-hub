@@ -1,0 +1,9 @@
+[Unit]
+Description=wgctl: take the requests from the home page
+# never "failed: too fast", which would stop wgctl-ask.path for good: the pause below keeps the pace instead
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wgctl request take
+ExecStopPost=/bin/sh -c 'if [ "$SERVICE_RESULT" = success ]; then sleep 1; else sleep 60; fi'

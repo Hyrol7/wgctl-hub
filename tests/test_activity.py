@@ -43,21 +43,23 @@ def test_people_keys_and_filters(hub_en):
                (40, "wiki", office, 200, ""), (30, "wiki", office, 200, "../x"), (20, "nas", ip["phone"], 403, None), (20, "nas", "10.99.0.9", 403, None)])
     for rng in ("24h", "7d", "1y"):
         r = act(h, "--range", rng)
-        cells = {(c["who"], c["site"]): c for c in r["cells"]}
-        assert cells["u:olena", "nas"]["n"] == 1, "a key of one user is that user; a name on a site without SSO is not trusted"
-        assert cells["u:olena", "wiki"]["n"] == 1 and cells["u:olena", "wiki"]["via"] == ["office"]
-        assert cells["office", "wiki"]["n"] == 2 and cells["phone", "nas"] | {} and cells["phone", "nas"]["denied"] == 1
-        assert r["people"]["u:olena"] == {"kind": "user", "title": "olena"} and r["people"]["10.99.0.9"]["kind"] == "ip"
+        cells = {(c["who"], c["usr"], c["site"]): c for c in r["cells"]}
+        assert cells["olena-pc", "", "nas"]["n"] == 1, "a key stays a key, also when it has one owner"
+        assert ("phone", "olena", "nas") not in cells, "a name on a site without SSO is not trusted"
+        assert cells["office", "olena", "wiki"]["n"] == 1 and cells["office", "", "wiki"]["n"] == 2
+        assert cells["phone", "", "nas"]["denied"] == 1
+        assert r["people"]["olena-pc"]["kind"] == "client" and r["people"]["10.99.0.9"]["kind"] == "ip"
+        assert (r["total"]["keys"], r["total"]["users"]) == (4, 1)
         assert r["total"]["n"] == 7 == sum(x[1] for x in r["series"]) and r["total"]["denied"] == 2
         assert "evil" not in json.dumps(r)
     assert len(act(h, "--range", "24h")["series"]) == 24 and len(act(h, "--range", "1y")["series"]) == 53
     n = lambda *a: act(h, *a)["total"]["n"]
-    assert n("--who", "u:olena") == 2 and n("--who", "phone") == 2 and n("--site", "nas") == 4
+    assert n("--who", "u:olena") == 1 and n("--who", "phone") == 2 and n("--who", "office") == 3 and n("--site", "nas") == 4
     assert n("--place", "office") == 3 and n("--place", "keys") == 3 and n("--place", "web") == 0
     assert n("--who", "' OR 1=1 --") == 0
     assert sum(map(sum, act(h)["heat"])) == 7
     v = act(h, "--site", "wiki")["recent"]
-    assert {(x["who"], x["n"]) for x in v} == {("u:olena", 1), ("office", 2)}
+    assert {(x["who"], x["usr"], x["n"]) for x in v} == {("office", "olena", 1), ("office", "", 2)}
 
 
 def test_visits_join_over_hours(hub_en):

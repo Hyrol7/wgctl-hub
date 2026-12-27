@@ -136,3 +136,26 @@ def test_festive_look_can_be_turned_off(hub_en):
     hub_en.run("sso", "portal", "--festive", "on")
     assert 'class="fl"' in page(hub_en, "ira")
     assert hub_en.run("sso", "portal", ok=False).returncode != 0
+
+
+def test_pages_shown_instead_of_a_site(hub_en):
+    def stub(name):
+        return hub_en.read(f"/var/lib/wgctl/stub/{name}.html")
+
+    names = ("noaccess", "ssodeny", "notfound", "disabled", "unavailable")
+    setup(hub_en)
+    for n in names:
+        p = stub(n)
+        assert '<a class="go" href="https://example.org/">Go to example.org</a>' in p, n
+        assert '<svg class="art"' in p and "prefers-reduced-motion" in p, n
+        assert not re.search(r'<(script|link|img)\b|src=|url\(|\{\{', p), "nothing to load: every address answers with this page"
+        for used in re.findall(r"animation:(\w+) ", p):
+            assert f"@keyframes {used}{{" in p, (n, used)
+    # the check page goes through Caddy templates: only its own placeholder is there
+    hub_en.run("config", "--brand", "A <b> & co", ok=False)
+    p = stub("device-check")
+    assert p.count("{{") == 1 and "{{.RemoteIP}}" in p and 'class="go"' not in p
+    hub_en.run("config", "--brand", "Home hub")
+    assert "Home hub" in stub("notfound") and 'class="go"' in stub("notfound")
+    wgctl_cf(hub_en, "sso", "portal", "off")
+    assert all('class="go"' not in stub(n) for n in names), "no main page, no link to it"

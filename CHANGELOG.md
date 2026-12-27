@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.25.0
+
+- **Home page in the look of the panel**, light or dark as on the device; the festive look stays on top of it until 7 January. Below the
+  sites everyone sees their devices, until when each key works, and their requests.
+- **Requests**: the "No access" page of a site has a button to ask for access, a key that ends soon can be extended on request, and a lost
+  device is reported with one button. Nothing opens by itself: an admin answers on the new page Requests (or with `wgctl request`), for 1, 7,
+  30 days or forever, and the hub closes access for a time itself. The answer comes to the home page and to Signal. Only SSO users can ask,
+  five times a day at most. Needs `wgctl sso portal on`.
+- Requests are taken by `wgctl-ask`, a new program with its own user, without network and without access to wgctl or its agent; see
+  docs/en/security.md. **After a rollback to an older version** access given for a time is no longer closed by itself.
+- New notifications: a request (admins' group), an answer (the person), a lost device (critical, admins' group), each with a template.
+- The home page sends a strict Content-Security-Policy and cannot be framed.
+- The Access page answers a click about five times faster on a hub with many keys and sites.
+- Fixed: `wgctl-agent` could rarely miss the signal to stop, so that a restart or an update waited for a minute and a half.
+- Network map: servers stand on the inner orbit, between the locations; the outer one is for admin and client devices. Servers that do
+  not fit there stay outside.
+- The "Turn on" button of a PC is blue.
+- Settings: the buttons that delete a sign-in key are red, and the strip of address ranges no longer marks the numbers in use.
+- Phones and narrow windows: recent visits are a list of two lines, the roles of a new key stand one under another, two buttons of a card no
+  longer squeeze its title, long labels wrap instead of cutting the values, and the number ranges stand under the names of their groups.
+- The pages shown instead of a site (no access, not found, access off, site down) have the look of the panel, light or dark as on the
+  device, a small moving picture for every reason and a button to the main page (while `wgctl sso portal` is on).
+- Templates: the headings of the list stand out from the templates under them.
+- Templates: the preview, the test and the real message come from one place and look the same: header, icon, time, text and link. The
+  test only adds the word "test" to the header, can be repeated at once and never holds back a real message.
+- Sign-ins and failed sign-ins have templates of their own with the name, the address and how it was confirmed: sign-in, sign-in from a
+  new place, failed sign-in, right password with a wrong code, blocked. Saved texts with `{text}` go on working.
+- Fixed: after typing in a template, another one opened with the text of the previous. The panel now asks before leaving unsaved text,
+  and a late answer no longer replaces the page opened after it.
+- Messages to users are no longer bold as a whole, and `{link}` is never empty.
+- Fixed: the time in "Recent notifications" was split into two lines since 1.24.0.
+- Log: the filters stand in two rows, the days and their buttons in the second one.
+- Activity: keys (with locations and devices) and SSO accounts are never in one list. Each has its own matrix and its own bars, the filter
+  has two groups, and recent visits show the key and the account in two columns. A key now counts everything opened through it, an account
+  only what was opened signed in. The page of a site has the site's name as its heading. In `wgctl activity --json` the `cells` and
+  `recent` carry `who` and `usr`.
+- Access page: the headings of the columns stand level (name, description, then place, "public" and SSO), columns have one width, and the
+  buttons that switched a whole row or column are gone.
+
 ## 1.24.0
 
 - **Activity**, a new page: who opens which sites. Requests over a day, a week, a month, 90 days or a year with the change to the period
