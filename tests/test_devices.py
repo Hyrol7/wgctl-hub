@@ -188,8 +188,9 @@ def test_rename_in_the_panel(panel):
     st, loc, _, _ = c.req("POST", "/l/home", {**form, "name": "flat"})
     assert (st, loc) == (303, "/l/flat")
     page = c.req("GET", "/locations")[2]
-    for word in ("Flat", "flat", "Ground floor", "192.168.1.0/24", 'href="/l/flat#edit"'):
+    for word in ("Flat", "flat", "Ground floor", "192.168.1.0/24"):
         assert word in page, word
+    assert 'href="/l/flat#edit"' not in page, "the list has no rename button"
     st, loc, _, _ = c.req("POST", "/l/flat/laptop", {"csrf": tok, "act": "save", "title": "Studio", "name": "studio", "note": "Desk", "ip": IP})
     assert (st, loc) == (303, "/l/flat/studio")
     assert "Desk" in c.req("GET", "/l/flat/studio")[2]
@@ -241,6 +242,6 @@ def test_lists_have_filters_and_search(panel):
         page = c.req("GET", path)[2]
         assert page.index('class="hero"') < page.index('class="facts"') < page.index('class="bar"') < page.index(name, page.index('class="bar"')), path
     assert "nas-ssh" not in c.req("GET", "/services?f=rdp")[2].split('class="bar"')[1].split("data-m=")[0]
-    found = c.req("GET", "/log?q=NAS-ssh")[2].split('class="evs"')[1]
+    found = c.req("GET", "/log?q=NAS-ssh")[2].split('class="table logt"')[1]
     assert "nas-ssh" in found and "phone" not in found.split("</section>")[0]
     assert 'value="&lt;b&gt;"' in c.req("GET", "/log?q=%3Cb%3E")[2]

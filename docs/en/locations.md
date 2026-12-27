@@ -1,6 +1,6 @@
 # Locations: connecting your routers
 
-A **location** is any router that keeps a WireGuard tunnel to the hub and lets the hub reach the services behind it: a home, an office, a summer house, your parents' flat. You name them yourself; nothing is predefined. By default up to 8 locations get addresses `.2`–`.9` of the VPN subnet (`locations_from`/`locations_to` in `config.toml`).
+A **location** is any router that keeps a WireGuard tunnel to the hub and lets the hub reach the services behind it: a home, an office, a summer house, your parents' flat. You name them yourself; nothing is predefined. By default up to 8 locations get addresses `.2`–`.9` of the VPN subnet; Settings → *Keys* → *Address ranges* gives them more numbers. A location never gets an address outside its range.
 
 **In the panel:** Locations → *New location* (a name in Latin letters, a title, the networks behind the router, a code from the app). The location page then shows the router config as MikroTik commands, OpenWrt commands or a WireGuard file; afterwards it needs a code again, because it contains the router's private key.
 

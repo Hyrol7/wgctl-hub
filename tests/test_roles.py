@@ -1,5 +1,7 @@
 """Key roles (admin / server / client), their address ranges, `move` and `rename`."""
 import json
+import re
+import time
 
 
 def test_roles_get_addresses_from_their_ranges(hub_en):
@@ -140,3 +142,65 @@ def test_choice_of_an_address(hub_en):
     h.run("site", "rm", "films", ok=False)
     assert book()["held"] == {}
     assert "client" in h.run("addresses").stdout
+
+
+def test_ranges_of_addresses(hub_en):
+    """Several ranges for a role or for locations; nothing is given out outside them, what exists keeps its address."""
+    h = hub_en
+
+    def num(kind, name):
+        return int(h.state()[kind][name]["ip"].rsplit(".", 1)[1])
+
+    h.run("add", "a1", "--role", "admin")
+    h.run("config", "--ranges", "admin=11-11, 60-61 client=70-250 location=2-3")
+    text = h.read("/etc/wgctl/config.toml")
+    assert '[addresses]' in text and 'admin = "11, 60-61"' in text and 'server = "20-50"' in text
+    assert num("clients", "a1") == 10 and not json.loads(h.run("show", "a1", "--json").stdout)["role_ok"]
+    for n, want in (("a2", 11), ("a3", 60), ("a4", 61)):
+        h.run("add", n, "--role", "admin")
+        assert num("clients", n) == want, "the second range follows the first"
+    r = h.run("add", "a5", "--role", "admin", ok=False)
+    assert r.returncode != 0 and "60-61" in r.stderr
+    assert h.run("add", "a5", "--role", "admin", "--ip", "62", ok=False).returncode != 0
+    # locations: as many as there are numbers
+    for n in ("home", "office"):
+        h.run("location", "add", n)
+    r = h.run("location", "add", "flat", ok=False)
+    assert r.returncode != 0 and "locations" in r.stderr and "flat" not in h.state()["locations"]
+    h.run("config", "--ranges", "location=2-3,240-241 client=70-239")
+    h.run("location", "add", "flat")
+    assert num("locations", "flat") == 240
+    book = json.loads(h.run("addresses", "--json").stdout)
+    assert book["roles"]["location"] == [[2, 3], [240, 241]] and "240" in book["used"]
+
+
+def test_wrong_ranges_change_nothing(hub_en):
+    h = hub_en
+    before = h.read("/etc/wgctl/config.toml")
+    for bad in ("admin=10-20", "admin=1-5", "client=51-254", "admin=19-10", "admin=x", "guest=5-6", "admin", "admin=10-12,11-13", "admin=", "admin=10-999999"):
+        r = h.run("config", "--ranges", bad, ok=False)
+        assert r.returncode != 0 and "Traceback" not in r.stderr, bad
+    assert h.read("/etc/wgctl/config.toml") == before
+
+
+def test_moved_key_waits_for_the_device(hub_en):
+    """WireGuard drops packets from any address but the one of the key: until the device has the new one the panel says so."""
+    h = hub_en
+    h.run("add", "pc")
+    h.set_online("pc")
+    h.run("monitor")
+    h.run("move", "pc", "--ip", "77")
+    show = lambda: json.loads(h.run("show", "pc", "--json").stdout)
+    assert show()["moved"] == "10.77.0.51"
+    assert "AllowedIPs = 10.77.0.77/32" in h.read("/etc/wireguard/wg0.conf") and "10.77.0.51/32" not in h.read("/etc/wireguard/wg0.conf")
+    t0 = int(time.time())
+    for i, rx, waits in ((0, 1000, True), (60, 1300, True), (120, 1600, True), (180, 90000, False)):
+        f = h.root / "dump"
+        f.write_text(re.sub(r"\t\d+\t\d+\t25", f"\t{rx}\t2000\t25", f.read_text()))
+        h.env["WGCTL_NOW"] = str(t0 + i)
+        h.run("monitor")
+        assert bool(show()["moved"]) is waits, (i, rx)
+    # moved and moved back before the device was touched: nothing to wait for
+    h.run("move", "pc", "--ip", "78")
+    h.run("move", "pc", "--ip", "77")
+    assert show()["moved"] == ""

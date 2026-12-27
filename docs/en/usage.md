@@ -14,7 +14,7 @@ A key is one WireGuard config for one device. Names: lowercase Latin letters, di
 | `server` | `.20–.50` | a device that hosts sites; no auto-revoke |
 | `client` | `.51–.250` | a person or someone else's computer, guests; an explicit site list only |
 
-The `[roles]` section of `config.toml` sets the ranges (`admin = "10-19"` and so on). A new key gets the first free address of its range; another number can be chosen in the panel form or with `--ip N`. `wgctl addresses` shows the numbers taken and free. A deleted key frees its number at once, a disabled one keeps it. A number that a site or a service still points to is not given to a new key until they are changed. The panel shows the role on the key card, in the Overview filters and as the ring colour on the map. Keys created before roles get one automatically: admin if they had panel access, server if a site or TCP service lives on them, client otherwise.
+Ranges are changed in the panel (Settings → *Keys* → *Address ranges*) or with `sudo wgctl config --ranges "admin=10-19,60-69 client=70-250"`. A role, or locations, may have several ranges separated by commas; they can't overlap and stay within the numbers the firewall lets in (2–250 by default). They are written to the `[addresses]` section of `config.toml`; the older `[roles]` section counts while there is none. Existing keys and locations keep their addresses. A new key gets the first free address of its range; another number can be chosen in the panel form or with `--ip N`. `wgctl addresses` shows the numbers taken and free. A deleted key frees its number at once, a disabled one keeps it. A number that a site or a service still points to is not given to a new key until they are changed. The address of a key is changed on both sides: the number in the panel (or `wgctl move`) and the `Address` line on the device. While only one side is changed, WireGuard on the hub drops everything the device sends and the panel says "waits for its new address". The panel shows the role on the key card, in the Overview filters and as the ring colour on the map. Keys created before roles get one automatically: admin if they had panel access, server if a site or TCP service lives on them, client otherwise.
 
 ```bash
 sudo wgctl add iphone-olena --sites nas,photos --phone +15551234567 --qr
@@ -123,20 +123,32 @@ The key page and the user page show their rights read-only with a link "Access o
 `wgctl-monitor.timer` runs `wgctl monitor` every minute. It records connections and traffic, checks sites and services, and raises events:
 
 - a key connects from a **new country** or a hosting/VPN provider, through **Tor**, or with an **impossible travel** speed between two places — the key is marked *suspected*;
-- **double activity** (the same key switching addresses back and forth — the config is probably copied);
+- **double activity** (the same key changing addresses often);
+- **one key on several devices**: the connection jumps between the same places and comes back, also when only the port differs (two computers behind one router). The hub keeps one endpoint per key, so such devices only break each other's connection. The key is **disabled** and you get a notification; an admin key is only flagged. `double_use = "flag"` in `[policy]` of `config.toml` flags all keys instead;
 - a location is offline for more than 10 minutes, a backend or TCP service stops answering;
 - expiry, auto-revoke and guest-time warnings; certificate expiry; disk, updates, backups.
 
-`wgctl trust NAME` ("it's me") trusts the current country/provider and clears the flag; `wgctl disable NAME --reason suspicious` blocks it.
+`wgctl trust NAME` ("it's me") trusts the country and provider the key was flagged for and clears the flag: moving between that network and the usual one (a spare satellite line, for example) is no longer suspicious. `wgctl clear NAME` only removes the flag, so it comes back next time; `wgctl disable NAME --reason suspicious` blocks it.
 
 ## Log, visits and charts
 
 ```bash
 sudo wgctl log -n 50 --cat security
+sudo wgctl log --client c/iphone-olena --from 2026-12-01 --to 2026-12-07
+sudo wgctl log --ip 10.77.0.51 --level warning --find site --page 2
 sudo wgctl visits --days 7               # requests per site and key, daily totals (from Caddy's access log)
 sudo wgctl history on:iphone-olena,up:nas --range 7d
 sudo wgctl server                        # disk, memory, updates, services, certificate, backups
 sudo wgctl status
 ```
+
+The log records everything that happens on the hub and who did it:
+
+- **the admin**: every change from the panel or SSH with its command, failed ones too; panel sign-ins and sign-outs; who looked at a config;
+- **devices**: connections, a change of network, private sites opened (one event per visit, not per request), refused access;
+- **SSO users**: passed and failed checks of a password, a code or a passkey;
+- **the hub**: restarts of the VPS, updates of wgctl, failures, automatic shut-offs; SSH sign-ins to the VPS, and failed attempts as one total an hour.
+
+Phone numbers, e-mail and secret paths do not get into the recorded commands. The Log page filters by key, site, user, dates, IP and importance, searches, and downloads CSV (up to 5000 events). Events are kept for 365 days (`journal_days` in `[policy]`), at most 300 thousand. The database `/var/lib/wgctl/journal.db` is not in the backup; the text log `/var/log/wgctl.log` stays.
 
 The panel shows the same data with charts on the key, site, location and server pages. History is kept for 90 days.

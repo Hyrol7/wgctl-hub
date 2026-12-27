@@ -10,6 +10,7 @@ Stubs:     /var/lib/wgctl/stub/*.html
 """
 import argparse
 import base64
+import collections
 import copy
 import datetime as dt
 import fcntl
@@ -33,7 +34,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.20.0"
+VERSION = "1.21.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -112,7 +113,7 @@ SIGNAL_DIR = P("/var/lib/signal-cli")
 SIGNAL_USER = "signal"
 SIGNAL_FAKE = os.environ.get("WGCTL_SIGNAL_FAKE")    # tests: a file instead of really sending
 CAT_UA = {"security": T("безпека"), "access": T("доступ"), "warn": T("попередження"), "health": T("стан"),
-          "connect": T("підключення"), "info": T("інфо")}
+          "connect": T("підключення"), "info": T("інфо"), "visit": T("відвідування"), "system": T("система")}
 DRY = bool(os.environ.get("WGCTL_DRY"))              # do not touch wg and systemctl
 CADDY_BIN = os.environ.get("WGCTL_CADDY_BIN", "caddy")
 # SSO (Authelia): users file written by wgctl once it manages the users; portal pages per user
@@ -147,17 +148,50 @@ IP_MIN, IP_MAX = int(cfg("network", "clients_from", 10)), int(cfg("network", "cl
 ROLES = ("admin", "server", "client")
 
 
-def _role_ranges():
-    dflt = {"admin": (IP_MIN, IP_MIN + 9), "server": (IP_MIN + 10, IP_MIN + 40), "client": (IP_MIN + 41, IP_MAX)}
-    out = {}
-    for r in ROLES:
-        v = str(cfg("roles", r, f"{dflt[r][0]}-{dflt[r][1]}"))
-        m = re.fullmatch(r"\s*(\d{1,3})\s*-\s*(\d{1,3})\s*", v)
-        out[r] = (int(m.group(1)), int(m.group(2))) if m else (0, -1)
-    return out
+POOLS = ("location",) + ROLES
+ADDR_NUMBERS = set(range(LOC_MIN, LOC_MAX + 1)) | set(range(IP_MIN, IP_MAX + 1))    # what the firewall of the hub lets in
 
 
-ROLE_IPS = _role_ranges()
+def parse_spans(text):
+    """"10-19, 60-69, 80" -> [(10, 19), (60, 69), (80, 80)], in order; None when it is something else."""
+    out = []
+    for part in str(text).split(","):
+        m = re.fullmatch(r"\s*([0-9]{1,3})\s*(?:[-–]\s*([0-9]{1,3})\s*)?", part)
+        if not m or int(m.group(2) or m.group(1)) < int(m.group(1)):
+            return None
+        out.append((int(m.group(1)), int(m.group(2) or m.group(1))))
+    return sorted(out)
+
+
+def spans_str(spans):
+    return ", ".join(str(lo) if lo == hi else f"{lo}-{hi}" for lo, hi in spans)
+
+
+def _pools():
+    """Numbers given out to locations and to each role. [addresses] is written by the panel or `wgctl config --ranges`;
+    without it the older settings count: [roles] and network.locations_from/locations_to."""
+    dflt = {"location": f"{LOC_MIN}-{LOC_MAX}", "admin": f"{IP_MIN}-{IP_MIN + 9}",
+            "server": f"{IP_MIN + 10}-{IP_MIN + 40}", "client": f"{IP_MIN + 41}-{IP_MAX}"}
+    return {p: parse_spans(cfg("addresses", p, cfg("roles", p, dflt[p]) if p in ROLES else dflt[p])) for p in POOLS}
+
+
+def pools_error(pools):
+    """Why these ranges can't be used, or an empty string."""
+    seen = {}
+    for p in POOLS:
+        for lo, hi in pools.get(p) or [(0, 0)]:
+            for n in range(lo, hi + 1):
+                if n not in ADDR_NUMBERS:
+                    return T("{0}: номер {1} не можна видавати, дозволені {2}-{3}", POOL_UA[p], n, min(ADDR_NUMBERS), max(ADDR_NUMBERS))
+                if n in seen:
+                    return (T("{0}: номер {1} повторюється", POOL_UA[p], n) if seen[n] == p else
+                            T("Номер {0} є і в «{1}», і в «{2}»", n, POOL_UA[seen[n]], POOL_UA[p]))
+                seen[n] = p
+    return ""
+
+
+POOL_UA = {"location": T("локації"), "admin": T("адміни"), "server": T("сервери"), "client": T("клієнти")}
+POOL_IPS = _pools()
 CF_API = "https://api.cloudflare.com/client/v4"
 ONLINE_SEC = 180
 INACTIVE_DAYS = int(cfg("policy", "inactive_days", 60))
@@ -168,7 +202,12 @@ EXPIRY_WARN_DAYS = 3
 GUEST_MAX_HOURS = int(cfg("policy", "guest_max_hours", 72))     # guest key: from 1 hour
 GUEST_WARN_SEC = 15 * 60                 # warn the admin 15 minutes before the end
 ROTATE_DEFAULT = int(cfg("policy", "rotate_days", 180))         # remind to rotate a key (0 = off)
+MOVED_RX = 2000                         # bytes a minute that a device with a wrong address can't reach
 FLAP_WINDOW, FLAP_COUNT = 600, 3        # double activity: 3 IP changes within 10 minutes
+# One key on several devices: the hub keeps one endpoint per key, so it jumps between them and comes back to the same ones.
+# Behind one router only the port differs. A phone between Wi-Fi and mobile jumps too, so different IPs need one more return.
+RETURNS_PORT, RETURNS_IP = 3, 4
+DOUBLE_USE = str(cfg("policy", "double_use", "disable"))         # disable | flag
 GEO_DIR = P("/var/lib/wgctl/geoip")
 TRAVEL_KMH, TRAVEL_MIN_KM = 900, 300    # "impossible travel"
 HOSTING_WORDS = ("hosting", "host", "cloud", "datacenter", "data center", "server", "vps", "colo",
@@ -210,9 +249,10 @@ def _check_config():
         bad.append("network.clients_from/clients_to (3..254)")
     if not _NETW.is_private:
         bad.append("network.subnet (private)")
-    spans = sorted(ROLE_IPS.values())
-    if any(not IP_MIN <= lo <= hi <= IP_MAX for lo, hi in spans) or any(a[1] >= b[0] for a, b in zip(spans, spans[1:])):
-        bad.append("roles.admin/server/client (ranges inside clients_from..clients_to, no overlap)")
+    if any(s is None for s in POOL_IPS.values()):
+        bad.append('addresses/roles (like "10-19, 60-69")')
+    elif not bad and pools_error(POOL_IPS):
+        bad.append(f"addresses/roles ({pools_error(POOL_IPS)})")
     if any(c in BRAND for c in '"\\\n\r<>'):
         bad.append("panel.brand")
     if bad:
@@ -223,7 +263,8 @@ if CFG:
     _check_config()
 ROLE_UA = {"admin": T("адмін"), "server": T("сервер"), "client": T("клієнт")}
 STATUS_UA = {"active": T("активний"), "disabled": T("вимкнений"), "revoked": T("відкликаний")}
-REASON_UA = {"manual": T("вручну"), "expired": T("минув термін"), "suspicious": T("підозріла активність"), "": ""}
+REASON_UA = {"manual": T("вручну"), "expired": T("минув термін"), "suspicious": T("підозріла активність"),
+             "double": T("один ключ на кількох пристроях"), "": ""}
 PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
 GROUP_RE = re.compile(r"[A-Za-z0-9+/_-]{20,64}={0,2}")
 
@@ -278,6 +319,234 @@ def log(msg):
         pass
 
 
+# ---- journal (SQLite) -------------------------------------------------------
+# Everything that happens on the hub: what the admin does in the panel or over SSH, what keys, locations and SSO users do and
+# what the hub notices itself. The text log above gets the same events except visits and address changes; this one is indexed,
+# so the panel can filter and page through a year of it. Recording never breaks the action it is about.
+JOURNAL_DB = P("/var/lib/wgctl/journal.db")
+JOURNAL_DAYS = max(1, int(cfg("policy", "journal_days", 365)))
+JOURNAL_MAX = 300_000                      # rows; the oldest go first
+JOURNAL_SIZES = (25, 50, 100, 200)
+SRC_UA = {"panel": T("панель"), "ssh": T("SSH"), "client": T("пристрій"), "sso": T("SSO"), "hub": T("хаб")}
+IP_RE = re.compile(r"(?<![\w.:])(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4}){2,7})(?![\w.:]*\w)")
+OBJ_RE = re.compile(r"^/(c|l|s|t|users|apps)/([a-z0-9_-]+(?:/[a-z0-9-]+)?)$")
+_run = {"cmd": "", "objs": (), "n": 0}     # this run of wgctl: the command line, what it is about, events recorded
+
+
+def journal_db():
+    """The database, made on first use from the text log, so the past is not lost. A damaged one is put aside and made again."""
+    import sqlite3
+    try:
+        return journal_open()
+    except sqlite3.OperationalError:            # busy, no space: the file itself is fine
+        raise
+    except sqlite3.DatabaseError as ex:
+        log(f"journal: {ex!r}, kept as {JOURNAL_DB}.broken")
+        for end in ("-wal", "-shm", ""):
+            if os.path.exists(JOURNAL_DB + end):
+                os.replace(JOURNAL_DB + end, JOURNAL_DB + ".broken" + end)
+        return journal_open()
+
+
+def journal_open():
+    import sqlite3
+    os.makedirs(os.path.dirname(JOURNAL_DB), exist_ok=True)
+    try:
+        os.close(os.open(JOURNAL_DB, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        pass
+    db = sqlite3.connect(JOURNAL_DB, timeout=5)
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
+        if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+            db.isolation_level = None
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+                    db.execute("CREATE TABLE j (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, cat TEXT NOT NULL, lvl INTEGER NOT NULL, "
+                               "src TEXT NOT NULL, who TEXT NOT NULL, ip TEXT NOT NULL, text TEXT NOT NULL, low TEXT NOT NULL, cmd TEXT NOT NULL)")
+                    db.execute("CREATE TABLE objs (obj TEXT NOT NULL, id INTEGER NOT NULL, PRIMARY KEY (obj, id)) WITHOUT ROWID")
+                    db.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID")
+                    db.execute("CREATE TABLE seen (k TEXT PRIMARY KEY, ts INTEGER NOT NULL) WITHOUT ROWID")
+                    db.execute("CREATE INDEX j_ts ON j(ts, cat, lvl)")
+                    db.execute("CREATE INDEX j_ip ON j(ip) WHERE ip != ''")
+                    db.execute("CREATE INDEX j_objs ON objs(id)")
+                    journal_add(db, journal_from_log())
+                    db.execute("PRAGMA user_version = 1")
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            db.isolation_level = ""
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+def journal_from_log():
+    """Events of the text log as rows; what an event is about is found by the names of keys and locations in it."""
+    out, names = [], {}
+    try:
+        with open(STATE) as f:
+            st = json.load(f)
+        names = {**{n: f"c/{n}" for n in st.get("clients", {})}, **{n: f"l/{n}" for n in st.get("locations", {})}}
+    except (OSError, ValueError):
+        pass
+    for path in (LOG + ".1", LOG):
+        try:
+            with open(path, errors="replace") as f:
+                for ln in f:
+                    m = re.match(r"^(\d{4}-\d\d-\d\d \d\d:\d\d) EVENT(?::(\w+))? (.*)$", ln.rstrip("\n"))
+                    if not m:
+                        continue
+                    cat, text = m.group(2) or "info", m.group(3)
+                    ts = int(dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=TZ).timestamp())
+                    ip = IP_RE.search(text)
+                    # the text log does not say how important a security event was: not every one of them was an alarm
+                    out.append({"ts": ts, "cat": cat, "level": "warning" if cat == "security" else LEVEL_BY_CAT.get(cat, "info"), "text": text, "ip": ip.group() if ip else "",
+                                "objs": {names[w] for w in re.findall(r"[a-z0-9][a-z0-9-]*", text) if w in names}})
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def journal_add(db, rows):
+    for r in rows:
+        text = re.sub(r"[\r\n\x00-\x1f\x7f]+", " ", str(r["text"]))[:1000]
+        who, ip, cmd = (re.sub(r"[\x00-\x1f\x7f]+", " ", str(r.get(k) or "")) for k in ("who", "ip", "cmd"))
+        cur = db.execute("INSERT INTO j (ts, cat, lvl, src, who, ip, text, low, cmd) VALUES (?,?,?,?,?,?,?,?,?)",
+                         (r.get("ts") or now(), r["cat"], LEVELS.index(r["level"]) if r["level"] in LEVELS else 2, r.get("src") or "hub",
+                          who[:80], ip[:45], text, " ".join((text, who, ip, cmd)).lower()[:2000], cmd[:500]))
+        db.executemany("INSERT OR IGNORE INTO objs (obj, id) VALUES (?, ?)", [(o, cur.lastrowid) for o in r.get("objs") or () if o])
+
+
+def actor():
+    """Who runs this command -> (source, name, address)."""
+    if from_panel():
+        m = re.fullmatch(r"([A-Za-z0-9._@+-]{0,64})\|([0-9a-fA-F.:]{0,45})", os.environ.get("WGCTL_ACTOR", ""))
+        return ("panel", *m.groups()) if m else ("panel", "", "")
+    # started by systemd: a timer or a unit. A terminal opened inside a user's own unit has the variable too, but also a person
+    if os.environ.get("INVOCATION_ID") and not os.environ.get("SUDO_USER") and not (sys.stdin and sys.stdin.isatty()):
+        return "hub", "", ""
+    return "ssh", os.environ.get("SUDO_USER") or os.environ.get("LOGNAME") or "root", ""
+
+
+def record(text, cat="info", level="info", objs=(), **kw):
+    """One event of this run to the journal only: no notification, not in the text log."""
+    record_all([{"text": text, "cat": cat, "level": level, "objs": objs, **kw}])
+
+
+def record_all(rows):
+    """Rows without a source of their own belong to whoever runs this command."""
+    if not rows:
+        return
+    _run["n"] += len(rows)
+    try:
+        src, who, ip = actor()
+        for r in rows:
+            if not r.get("src"):
+                r.update(src=src, who=who, ip=r.get("ip") or ip, cmd=_run["cmd"] if src != "hub" else "")
+        db = journal_db()
+        try:
+            with db:
+                journal_add(db, rows)
+        finally:
+            db.close()
+    except Exception as ex:
+        log(f"journal: {ex!r}")
+
+
+def journal_trim():
+    db = journal_db()
+    try:
+        with db:
+            cut = db.execute("SELECT id FROM j ORDER BY id DESC LIMIT 1 OFFSET ?", (JOURNAL_MAX,)).fetchone()
+            db.execute("DELETE FROM j WHERE ts < ? OR id <= ?", (now() - JOURNAL_DAYS * 86400, cut[0] if cut else 0))
+            db.execute("DELETE FROM objs WHERE id NOT IN (SELECT id FROM j)")
+            db.execute("DELETE FROM seen WHERE ts < ?", (now() - 86400,))
+    finally:
+        db.close()
+
+
+def journal_rename(kind, old, new):
+    """Events follow the new name of a key, a location or its device (best effort)."""
+    try:
+        db = journal_db()
+        try:
+            with db:
+                db.execute("UPDATE OR IGNORE objs SET obj = ? WHERE obj = ?", (f"{kind}/{new}", f"{kind}/{old}"))
+        finally:
+            db.close()
+    except Exception as ex:
+        log(f"journal rename: {ex!r}")
+
+
+def journal_day(v, end=False):
+    """A day (2026-01-31) or a moment (2026-01-31T14:30) of the hub's time zone as a timestamp; end: the last second of it."""
+    try:
+        d = dt.datetime.strptime(v, "%Y-%m-%dT%H:%M" if "T" in v else "%Y-%m-%d")
+        if end:
+            d += dt.timedelta(minutes=1) if "T" in v else dt.timedelta(days=1)
+        return int(d.replace(tzinfo=TZ).timestamp()) - (1 if end else 0)
+    except (ValueError, OverflowError):
+        die(T("Дата має бути такою: 2026-01-31 або 2026-01-31T14:30"))
+
+
+def journal_query(cat="", obj="", src="", level="", ip="", q="", since="", until="", page=1, size=50):
+    """One page of the journal, new first, with the number of events in every category under the same filters."""
+    like = lambda s: "%" + re.sub(r"([\\%_])", r"\\\1", s.lower()) + "%"
+    w, args = [], []
+    if obj:
+        exact = OBJ_RE.match("/" + obj)         # c/phone is that key; phone is everything with "phone" in its name
+        w.append("id IN (SELECT id FROM objs WHERE obj " + ("= ?)" if exact else "LIKE ? ESCAPE '\\')"))
+        args.append(obj if exact else like(obj))
+    if src:
+        w.append("src = ?")
+        args.append(src)
+    if level:
+        w.append("lvl <= ?")
+        args.append(LEVELS.index(level))
+    if ip:
+        w.append("(ip = ? OR (low LIKE ? ESCAPE '\\' AND has_ip(low)))")
+        args += [ip.lower(), like(ip)]
+    if since:
+        w.append("ts >= ?")
+        args.append(journal_day(since))
+    if until:
+        w.append("ts <= ?")
+        args.append(journal_day(until, True))
+    for word in q.split()[:8]:
+        w.append("low LIKE ? ESCAPE '\\'")
+        args.append(like(word))
+    where = " WHERE " + " AND ".join(w) if w else ""
+    whole = re.compile(r"(?<![0-9a-f.:])" + re.escape(ip.lower()) + r"(?![0-9a-f:]|\.\d)")       # 10.77.0.1 is not 10.77.0.12
+    db = journal_db()
+    try:
+        db.create_function("has_ip", 1, lambda s: bool(whole.search(s)))
+        cats = dict(db.execute(f"SELECT cat, COUNT(*) FROM j{where} GROUP BY cat", args))
+        total = cats.get(cat, 0) if cat else sum(cats.values())
+        pages = max(1, -(-total // size))
+        page = min(max(1, page), pages)
+        rows = db.execute(f"SELECT id, ts, cat, lvl, src, who, ip, text, cmd FROM j WHERE id IN (SELECT id FROM j{where}"
+                          + ((" AND" if w else " WHERE") + " cat = ?" if cat else "") + " ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?)"
+                          " ORDER BY ts DESC, id DESC", (*args, *([cat] if cat else []), size, (page - 1) * size)).fetchall()
+        about = {}
+        for i, o in db.execute(f"SELECT id, obj FROM objs WHERE id IN ({','.join('?' * len(rows))}) ORDER BY obj", [r[0] for r in rows]):
+            about.setdefault(i, []).append(o)
+        day = journal_day(dt.datetime.now(TZ).date().isoformat())
+        seen = db.execute("SELECT COUNT(*), COALESCE(SUM(lvl < 2), 0), COALESCE(SUM(cat = 'connect'), 0) FROM j WHERE ts >= ?", (day,)).fetchone()
+        first = db.execute("SELECT MIN(ts) FROM j").fetchone()[0]
+        names = [r[0] for r in db.execute("SELECT DISTINCT obj FROM objs LIMIT 1000")]
+    finally:
+        db.close()
+    return {"items": [{"id": r[0], "at": r[1], "ts": fmt_ts(r[1]), "cat": r[2], "level": LEVELS[r[3]], "src": r[4], "who": r[5], "ip": r[6],
+                       "text": r[7], "cmd": r[8], "objs": about.get(r[0], [])} for r in rows],
+            "total": total, "page": page, "pages": pages, "size": size, "cats": cats, "names": names,
+            "today": {"all": seen[0], "alerts": seen[1], "connects": seen[2]}, "since": first or 0, "days": JOURNAL_DAYS}
+
+
 def clean_note(v):
     return re.sub(r"\s+", " ", v or "").strip()[:80]
 
@@ -299,16 +568,24 @@ def event_icon(cat, level):
     return ICON_BY_LEVEL.get(level) or ICON_BY_CAT.get(cat, "ℹ️")
 
 
-def ev(text, cat="access", client=None, user=None, level=None, icon=None, link=None):
+def ev(text, cat="access", client=None, user=None, level=None, icon=None, link=None, ip=""):
     """An event: text for the admin, category, client, (optional) text for the user themselves,
     level (critical | warning | info; by default from the category), icon and panel page."""
-    return {"text": text, "cat": cat, "client": client, "user": user, "level": level, "icon": icon, "link": link}
+    return {"text": text, "cat": cat, "client": client, "user": user, "level": level, "icon": icon, "link": link, "ip": ip}
 
 
-def notify(msg, cat="access", client=None, user=None, level=None, icon=None, link=None):
-    """Log + Signal notification queue. Never breaks the main action."""
+def notify(msg, cat="access", client=None, user=None, level=None, icon=None, link=None, ip=""):
+    """Log, journal + Signal notification queue. Never breaks the main action."""
     level = level if level in LEVELS else LEVEL_BY_CAT.get(cat, "info")
-    log(f"EVENT:{cat} {msg}")
+    about = set(_run["objs"])
+    if client:
+        about.add(f"{'l' if '/' in client else 'c'}/{client}")
+    m = OBJ_RE.match(link or "")
+    if m:
+        about.add("/".join(m.groups()))
+    found = IP_RE.search(msg) if not ip and cat in ("security", "connect") else None
+    record(msg, cat, level, about, ip=ip or (found.group() if found else ""))
+    log(f"EVENT:{cat} {msg}")               # after the journal: a new journal takes over what is in the text log
     try:
         cfg, phone, panel_on, is_client = notify_cfg(), "", False, False
         try:
@@ -338,7 +615,7 @@ def notify(msg, cat="access", client=None, user=None, level=None, icon=None, lin
 
 def notify_events(events):
     for e in events:
-        notify(e["text"], e["cat"], e.get("client"), e.get("user"), e.get("level"), e.get("icon"), e.get("link"))
+        notify(e["text"], e["cat"], e.get("client"), e.get("user"), e.get("level"), e.get("icon"), e.get("link"), e.get("ip", ""))
 
 
 def run(cmd, inp=None, check=True, env=None):
@@ -478,21 +755,20 @@ def hosted_on(st, name):
     return out
 
 
-def role_range(role):
-    return ROLE_IPS[role]
+def pool_numbers(pool):
+    return [n for lo, hi in POOL_IPS[pool] for n in range(lo, hi + 1)]
 
 
 def in_role_range(c):
-    lo, hi = role_range(c["role"])
-    return lo <= octet(c["ip"]) <= hi
+    return any(lo <= octet(c["ip"]) <= hi for lo, hi in POOL_IPS[c["role"]])
 
 
-def free_ip(st, role, name=""):
-    lo, hi = role_range(role)
+def free_ip(st, pool, name=""):
     used = used_octets(st) | set(held_octets(st, name))
-    free = [i for i in range(lo, hi + 1) if i not in used]
+    free = [i for i in pool_numbers(pool) if i not in used]
     if not free:
-        die(T("У діапазоні ролі {0} ({1}{2}-{3}) вільних адрес немає", ROLE_UA[role], NET, lo, hi))
+        die(T("У діапазоні «{0}» ({1}) вільних адрес немає. Змінити діапазони: панель, Налаштування, Ключі, або wgctl config --ranges",
+              POOL_UA[pool], spans_str(POOL_IPS[pool])))
     return free[0]
 
 
@@ -1078,8 +1354,10 @@ def client_view(name, c, peers, rdays=ROTATE_DEFAULT):
         "autorevoke": c.get("autorevoke", True), "autorevoke_in_days": left,
         "admin": c.get("admin", False), "sites": c.get("sites", []), "except": c.get("except", []),
         "role": c.get("role", "client"), "role_ok": in_role_range(c) if c.get("role") in ROLES else True,
+        "moved": (c.get("moved") or {}).get("from", ""),
         "conf_file": f"{CONF_DIR}/{name}.conf" if c.get("conf") else None,
         "suspect": c.get("suspect", ""), "suspect_at": c.get("suspect_at", 0),
+        "suspect_kind": c.get("suspect_kind", ""), "trusted_orgs": c.get("trusted_orgs", []),
         "endpoints": c.get("endpoints", [])[-50:], "revoked_at": c.get("revoked_at", 0),
         "geo": (c.get("endpoints") or [{}])[-1], "countries": c.get("countries", []),
         "notes": c.get("notes", ""), "phone": c.get("phone", ""),
@@ -1119,7 +1397,7 @@ def parse_sites(st, value):
 
 
 def used_octets(st):
-    used = {octet(c["ip"]) for c in st["clients"].values() if c["status"] != "revoked"}
+    used = {octet(c["ip"]) for c in st["clients"].values() if c["status"] != "revoked"} | {octet(l["ip"]) for l in st["locations"].values()}
     with open(WG_CONF) as f:
         for m in re.finditer(re.escape(NET) + r"(\d+)/32", base_conf(f.read())):
             used.add(int(m.group(1)))
@@ -1134,26 +1412,37 @@ def held_octets(st, name=""):
     hosts += [(n, str(sv.get("target", ""))) for n, sv in st.get("services", {}).items()]
     last = st["clients"].get(name, {}).get("ip")
     for n, host in sorted(hosts):
-        if host != last and re.fullmatch(re.escape(NET) + r"\d{1,3}", host) and IP_MIN <= octet(host) <= IP_MAX and octet(host) not in live:
+        if host != last and re.fullmatch(re.escape(NET) + r"\d{1,3}", host) and 2 <= octet(host) <= 254 and octet(host) not in live:
             held.setdefault(octet(host), []).append(n)
     return held
+
+
+def spans_of(numbers):
+    out = []
+    for n in sorted(numbers):
+        if out and out[-1][1] == n - 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return out
 
 
 def cmd_addresses(a):
     """Which numbers are taken and by what: for the choice of an address."""
     st = load()
     used = {str(octet(c["ip"])): n for n, c in st["clients"].items() if c["status"] != "revoked"}
-    v = {"net": NET, "roles": {r: list(role_range(r)) for r in ROLES}, "used": {**{str(n): "" for n in used_octets(st)}, **used},
+    used.update({str(octet(l["ip"])): l.get("title") or n for n, l in st["locations"].items()})
+    v = {"net": NET, "roles": {p: POOL_IPS[p] for p in POOLS}, "allowed": spans_of(ADDR_NUMBERS), "used": {**{str(n): "" for n in used_octets(st)}, **used},
          "held": {str(n): x for n, x in held_octets(st).items()}}
     # a new key with the name of a deleted one may take that number back
     v["last"] = {n: octet(c["ip"]) for n, c in st["clients"].items() if c["status"] == "revoked" and str(octet(c["ip"])) in v["held"]}
     if a.json:
         print(json.dumps(v, ensure_ascii=False))
         return
-    for r in ROLES:
-        lo, hi = role_range(r)
-        busy = [n for n in range(lo, hi + 1) if str(n) in v["used"] or str(n) in v["held"]]
-        print(T("{0}: {1}{2}-{3}, вільних {4} з {5}", ROLE_UA[r], NET, lo, hi, hi - lo + 1 - len(busy), hi - lo + 1))
+    for p in POOLS:
+        numbers = pool_numbers(p)
+        busy = [n for n in numbers if str(n) in v["used"] or str(n) in v["held"]]
+        print(T("{0}: {1}, вільних {2} з {3}", POOL_UA[p], spans_str(POOL_IPS[p]), len(numbers) - len(busy), len(numbers)))
         for n in busy:
             print(f"  {NET}{n}  " + (v["used"].get(str(n)) or T("зайнята") if str(n) in v["used"] else
                                      T("ключ видалено, але сюди ведуть: {0}", ", ".join(v["held"][str(n)]))))
@@ -1163,12 +1452,11 @@ def pick_ip(st, role, want=None, name=""):
     """A free address in the role's range (or the one asked for, if it is free and in that range)."""
     if not want:
         return free_ip(st, role, name)
-    lo, hi = role_range(role)
     held = held_octets(st, name).get(want)
     if held:
         die(T("Адреса {0}{1} ще потрібна: на неї ведуть {2}. Спершу змініть їхню адресу або видаліть їх", NET, want, ", ".join(held)))
-    if not lo <= want <= hi or want in used_octets(st):
-        die(T("Адреса {0}{1} недоступна: для ролі {2} вільні адреси з {0}{3}-{4}", NET, want, ROLE_UA[role], lo, hi))
+    if want not in pool_numbers(role) or want in used_octets(st):
+        die(T("Адреса {0}{1} недоступна: для ролі {2} вільні номери з {3}", NET, want, ROLE_UA[role], spans_str(POOL_IPS[role])))
     return want
 
 
@@ -1229,7 +1517,7 @@ def cmd_reissue(a):
         if c["status"] == "revoked":
             die(T("{0} відкликаний; видайте заново: wgctl add {1}", a.name, a.name))
         priv, pub, psk = genkeys()
-        c.update(pubkey=pub, psk=psk, conf=True, online=False, suspect="", rotated=now(), rotate_warned=False)
+        c.update(pubkey=pub, psk=psk, conf=True, online=False, suspect="", rotated=now(), rotate_warned=False, moved=None, eps=[], suspect_from=[], suspect_kind="")
         write_file(f"{CONF_DIR}/{a.name}.conf", client_conf(priv, c["ip"], psk))
         save(st)
         apply(st, caddy=False)
@@ -1303,8 +1591,7 @@ def cmd_show(a):
     reason = f" ({REASON_UA.get(v['disabled_reason'], v['disabled_reason'])})" if v["disabled_reason"] else ""
     print(T("Ім'я:             {0}{1}", v['name'], T("  [адмін]") if v['admin'] else ''))
     print(T("Адреса:           {0}", v['ip']))
-    lo, hi = role_range(v["role"])
-    print(T("Роль:             {0} (адреси {1}{2}-{3}){4}", ROLE_UA[v["role"]], NET, lo, hi,
+    print(T("Роль:             {0} (номери {1}){2}", ROLE_UA[v["role"]], spans_str(POOL_IPS[v["role"]]),
             "" if v["role_ok"] else T("  поза діапазоном: wgctl move {0}", v["name"])))
     print(T("Статус:           {0}{1}", STATUS_UA[v['status']], reason))
     print(T("Зв'язок:          {0}", T("онлайн") if v['online'] else T("офлайн")))
@@ -1351,7 +1638,7 @@ def change_status(name, status, reason, why, cat="access", user=None, icon=None)
             die(T("{0} уже {1}", name, STATUS_UA[status]))
         c["status"], c["disabled_reason"] = status, reason
         if status == "active":
-            c.update(warned=False, reactivated=now(), suspect="")
+            c.update(warned=False, reactivated=now(), suspect="", suspect_from=[], suspect_kind="", eps=[])
         if status == "revoked":
             c.update(revoked_at=now(), psk="", online=False, conf=False)
             shred(f"{CONF_DIR}/{name}.conf")
@@ -1411,6 +1698,9 @@ def cmd_move(a):
                 sv["target"], sv["health"] = new, {}
                 moved.append(vn)
         c["ip"] = new
+        # until the device has the new Address, WireGuard drops everything it sends (AllowedIPs is one address)
+        was = (c.get("moved") or {}).get("from", old)
+        c["moved"] = {"from": was, "ts": now(), "rx": None} if was != new and c.get("last_seen") else None
         path = f"{CONF_DIR}/{a.name}.conf"
         if os.path.exists(path):
             with open(path) as f:
@@ -1453,6 +1743,8 @@ def cmd_rename(a):
         save(st)
         apply(st)
         rename_history(a.name, a.new)
+        journal_rename("c", a.name, a.new)
+        _run["objs"] = (f"c/{a.new}",)
     notify(T("Перейменовано ключ: {0} -> {1}", a.name, a.new), "access", a.new)
     print(T("{0} тепер {1}. На пристрої нічого міняти не треба.", a.name, a.new))
 
@@ -1502,8 +1794,19 @@ def cmd_extend(a):
 
 def set_config_value(section, key, value):
     """Change one `key = "value"` line in config.toml, keeping comments and the rest of the file."""
+    set_config_values(section, {key: value})
+
+
+def set_config_values(section, values):
+    """Several lines of one section in a single write: nobody reads the file half changed."""
     with open(CONFIG_FILE) as f:
         text = f.read()
+    for key, value in values.items():
+        text = with_value(text, section, key, value)
+    write_file(CONFIG_FILE, text, 0o644)
+
+
+def with_value(text, section, key, value):
     line = f'{key} = "{value}"'
     sec = re.search(rf"(?m)^\[{re.escape(section)}\]\s*$", text)
     if not sec:
@@ -1517,7 +1820,7 @@ def set_config_value(section, key, value):
         else:
             body = "\n" + line + body
         text = text[:sec.end()] + body + text[end:]
-    write_file(CONFIG_FILE, text, 0o644)
+    return text
 
 
 PANEL_IDLE = (30, 60, 120, 240, 480, 720, 1440)      # the same choices as in the panel
@@ -1535,6 +1838,32 @@ def clean_brand(v):
     return v
 
 
+def set_ranges(text):
+    """"location=2-9 admin=10-19,60-69": the pools named are replaced, the others stay. Keys and locations keep their addresses."""
+    new = dict(POOL_IPS)
+    for part in re.sub(r"\s*([,=–-])\s*", r"\1", text).split():
+        p, eq, v = part.partition("=")
+        if p not in POOLS or not eq:
+            die(T("Діапазони: location, admin, server, client, напр. \"admin=10-19,60-69 client=70-250\""))
+        new[p] = parse_spans(v) or die(T("{0}: «{1}» не схоже на діапазон. Приклад: 10-19, 60-69", POOL_UA[p], v))
+    err = pools_error(new)
+    if err:
+        die(err)
+    if new == POOL_IPS:
+        print(T("Діапазони без змін"))
+        return
+    with Lock():
+        said = "; ".join(f"{POOL_UA[p]}: {spans_str(POOL_IPS[p])} -> {spans_str(new[p])}" for p in POOLS if new[p] != POOL_IPS[p])
+        set_config_values("addresses", {p: spans_str(new[p]) for p in POOLS})
+        POOL_IPS.update(new)
+        st = load()
+    log(T("EVENT:info Діапазони адрес змінено: {0}", said))
+    print(T("Діапазони адрес змінено: {0}", said))
+    out = [n for n, c in sorted(st["clients"].items()) if c["status"] != "revoked" and not in_role_range(c)]
+    if out:
+        print(T("Поза новими діапазонами, працюють далі: {0}", ", ".join(out)))
+
+
 def cmd_config(a):
     global BRAND
     if a.brand is not None:
@@ -1545,6 +1874,8 @@ def cmd_config(a):
             write_stubs()                       # pages that carry the name
             write_portal(load())
         log(T("EVENT:info Назва хаба: {0}", name))
+    if a.ranges is not None:
+        set_ranges(a.ranges)
     if a.language is not None:
         set_config_value("general", "language", a.language)
         log(f"EVENT:info language: {a.language}")
@@ -1691,8 +2022,8 @@ def cmd_set(a):
     if auto_ssh_of(st, a.name) and not tcp_ready():
         print(T("Увага: спершу виконайте разове налаштування: sudo wgctl tcp setup"))
     if not in_role_range(c):
-        lo, hi = role_range(c["role"])
-        print(T("Адреса {0} поза діапазоном ролі {1} ({2}{3}-{4}). Перенести: wgctl move {5}", c["ip"], ROLE_UA[c["role"]], NET, lo, hi, a.name))
+        print(T("Адреса {0} поза діапазоном ролі {1} ({2}). Перенести: wgctl move {3}", c["ip"], ROLE_UA[c["role"]],
+                spans_str(POOL_IPS[c["role"]]), a.name))
 
 
 def grant_sites(st, who, p, sites, revoke=False):
@@ -3969,47 +4300,76 @@ def km(a, b):
     return 2 * 6371 * asin(sqrt(h))
 
 
-def flag(c, name, reason, events, user=None):
-    """Flag "candidate for blocking" + notification (at most once an hour for the same reason)."""
+def flag(c, name, reason, events, user=None, kind="", seen=()):
+    """Flag "candidate for blocking" + notification (at most once an hour for the same reason).
+    seen: the connections it is about; "It's me" trusts all of them, whatever the device uses by then."""
     t = now()
-    if c.get("suspect") == reason and t - c.get("suspect_at", 0) < 3600:
+    was = c.get("suspect_from", []) if c.get("suspect") else []
+    keep = [{k: x.get(k) for k in ("cc", "city", "org", "hosting")} for x in seen]
+    c["suspect_from"] = (was + [x for x in keep if x not in was])[-6:]
+    same = c.get("suspect") == reason or bool(c.get("suspect")) and kind in ("flap", "double") and c.get("suspect_kind") == kind
+    c["suspect_kind"] = kind
+    if same and t - c.get("suspect_at", 0) < 3600:
         return
     c["suspect"], c["suspect_at"] = reason, t
     events.append(ev(T("Підозра: {0}: {1}. Кандидат на блокування", name, reason), "security", name, user, icon="🕵️"))
 
 
+def known_net(c, e):
+    """A provider the admin has trusted, or the home country of the key."""
+    return e.get("org") in c.get("trusted_orgs", []) or bool(e.get("cc")) and e["cc"] == (c.get("countries") or [""])[0]
+
+
+def double_use(c, ep, t):
+    """True when the endpoint keeps coming back: two devices take turns with one key."""
+    seq = c.setdefault("eps", [])
+    if not seq or seq[-1][1] != ep:
+        seq.append([t, ep])
+    del seq[:max(0, next((i for i, x in enumerate(seq) if x[0] >= t - FLAP_WINDOW), len(seq)) - 1)]
+    back = sum(seq[i][1] in {x[1] for x in seq[:i]} for i in range(2, len(seq)))
+    ips = {x[1].rsplit(":", 1)[0] for x in seq}
+    return back >= (RETURNS_PORT if len(ips) == 1 else RETURNS_IP)
+
+
+def two_lines(c):
+    """The jumps are between networks the admin has trusted: one device with a main and a spare line."""
+    nets = [geo_lookup(ip) for ip in {x[1].rsplit(":", 1)[0] for x in c.get("eps", [])}]
+    return len(nets) > 1 and all(known_net(c, g) for g in nets) and any(g.get("org") in c.get("trusted_orgs", []) for g in nets)
+
+
 def geo_rules(name, c, entry, prev, events):
     cc, org = entry.get("cc"), entry.get("org", "")
     if entry.get("tor"):
-        flag(c, name, T("підключення через Tor ({0})", entry['ip']), events)
+        flag(c, name, T("підключення через Tor ({0})", entry['ip']), events, kind="tor", seen=[entry])
     elif entry.get("hosting") and org not in c.get("trusted_orgs", []):
-        flag(c, name, T("адреса хостингу або VPN-сервісу: {0} ({1})", org, entry['ip']), events)
+        flag(c, name, T("адреса хостингу або VPN-сервісу: {0} ({1})", org, entry['ip']), events, kind="hosting", seen=[entry])
     if cc:
         seen = c.setdefault("countries", [])
         if not seen:
             seen.append(cc)                       # first connection = home country
         elif cc not in seen:
             flag(c, name, T("нова країна {0} ({1}), раніше: {2}", cc, place(entry), ', '.join(seen)), events,
-                 T("{0}: пристрій «{1}» підключився до VPN з незвичного місця ({2}). Якщо це не ви, негайно повідомте адміністратора.", BRAND, name, place(entry)))
-    if prev and "lat" in entry and "lat" in prev:
+                 T("{0}: пристрій «{1}» підключився до VPN з незвичного місця ({2}). Якщо це не ви, негайно повідомте адміністратора.", BRAND, name, place(entry)), kind="country", seen=[entry])
+    if prev and "lat" in entry and "lat" in prev and not (known_net(c, entry) and known_net(c, prev)):
         dist = km(prev, entry)
         hours = max((entry["ts"] - prev["ts"]) / 3600, 1 / 60)
         if entry.get("cc") != prev.get("cc") and dist >= TRAVEL_MIN_KM and dist / hours > TRAVEL_KMH:
             flag(c, name, T("неможлива подорож: {0} -> {1}, {2} км за {3} хв", place(prev), place(entry), int(dist), int(hours * 60)), events,
-                 T("{0}: пристрій «{1}» підключився до VPN з незвичного місця ({2}). Якщо це не ви, негайно повідомте адміністратора.", BRAND, name, place(entry)))
+                 T("{0}: пристрій «{1}» підключився до VPN з незвичного місця ({2}). Якщо це не ви, негайно повідомте адміністратора.", BRAND, name, place(entry)), kind="travel", seen=[prev, entry])
 
 
 def cmd_trust(a):
-    """'It's me': the current country and provider become trusted, the flag is cleared."""
+    """'It's me': the countries and providers of the flagged connections (or of the current one) become trusted."""
     with Lock():
         st = load()
         c = get_client(st, a.name)
         last = c["endpoints"][-1] if c["endpoints"] else {}
-        if last.get("cc") and last["cc"] not in c["countries"]:
-            c["countries"].append(last["cc"])
-        if last.get("org") and last.get("hosting") and last["org"] not in c["trusted_orgs"]:
-            c["trusted_orgs"].append(last["org"])
-        c["suspect"], c["suspect_at"] = "", 0
+        for x in c.get("suspect_from") or [last]:
+            if x.get("cc") and x["cc"] not in c["countries"]:
+                c["countries"].append(x["cc"])
+            if x.get("org") and x["org"] not in c["trusted_orgs"]:
+                c["trusted_orgs"].append(x["org"])
+        c.update(suspect="", suspect_at=0, suspect_from=[], suspect_kind="", eps=[])
         save(st)
     notify(T("Позначено як довірене: {0} ({1})", a.name, place(last) if last else '-'), "security", a.name,
            level="info", icon="🤝")
@@ -4020,7 +4380,7 @@ def cmd_clear(a):
     with Lock():
         st = load()
         c = get_client(st, a.name)
-        c["suspect"], c["suspect_at"] = "", 0
+        c.update(suspect="", suspect_at=0, suspect_from=[], suspect_kind="")
         save(st)
     log(T("EVENT:info Позначку знято: {0}", a.name))
     print(T("{0}: позначку знято", a.name))
@@ -4083,8 +4443,117 @@ def probe(url):
     return {"ok": True, "code": code, "ms": int((time.time() - t0) * 1000), "ts": now()}
 
 
+def hub_events():
+    """Once: the VPS was started again, another version of wgctl works now."""
+    out, db = [], journal_db()
+    try:
+        try:
+            with open(os.environ.get("WGCTL_PROC_STAT", "/proc/stat")) as f:
+                boot = int(re.search(r"^btime (\d+)", f.read(), re.M).group(1))
+        except (OSError, AttributeError):
+            boot = 0
+        was = dict(db.execute("SELECT k, v FROM meta"))
+        if boot and abs(boot - int(was.get("boot", 0))) > 60:         # btime drifts by a second or two when the clock is set
+            if "boot" in was:
+                out.append({"ts": boot, "text": T("VPS перезавантажено"), "cat": "system", "level": "warning", "src": "hub"})
+            with db:
+                db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('boot', ?)", (str(boot),))
+        if was.get("version") != VERSION:
+            if "version" in was:
+                out.append({"text": T("wgctl оновлено: {0} -> {1}", was["version"], VERSION), "cat": "system", "level": "info", "src": "hub"})
+            with db:
+                db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('version', ?)", (VERSION,))
+    finally:
+        db.close()
+    return out
+
+
+SSO_DB = P("/var/lib/authelia/db.sqlite3")
+SSH_CURSOR = P("/var/lib/wgctl/ssh.cursor")
+SSH_OK = re.compile(r"Accepted (\S+) for (\S+) from ([0-9a-fA-F.:]+) port")
+SSH_BAD = re.compile(r"(?:Failed \S+ for|Invalid user|Connection (?:closed|reset) by (?:authenticating|invalid) user) .*?([0-9a-fA-F.:]+) port \d+")
+
+
+def ssh_failures(bad):
+    """Failed SSH sign-ins as one event an hour: a VPS open to the internet gets thousands of them, they must not crowd out the rest."""
+    db = journal_db()
+    try:
+        r = db.execute("SELECT v FROM meta WHERE k = 'ssh_bad'").fetchone()
+        was = json.loads(r[0]) if r else {"ts": now(), "ips": {}}
+        ips = collections.Counter(was["ips"])
+        ips.update(bad)
+        out = []
+        if ips and now() - was["ts"] >= 3600:
+            top = ", ".join(f"{ip} ({n})" for ip, n in ips.most_common(3))
+            out = [{"cat": "security", "level": "info", "src": "ssh", "text": T("Невдалі спроби входу через SSH за годину: {0}, адрес: {1}. Найбільше: {2}", sum(ips.values()), len(ips), top)}]
+            ips = {}
+        if ips or out or bad:
+            with db:
+                db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('ssh_bad', ?)",
+                           (json.dumps({"ts": was["ts"] if ips and was["ips"] else now(), "ips": dict(collections.Counter(ips).most_common(1000))}),))
+        return out
+    finally:
+        db.close()
+
+
+def login_events():
+    """Sign-ins to the VPS over SSH (from the system journal) and to SSO (from Authelia's own table) since the last look."""
+    import sqlite3
+    out = []
+    by_ip = {}
+    try:
+        with open(STATE) as f:
+            st = json.load(f)
+        by_ip = {c["ip"]: f"c/{n}" for n, c in st["clients"].items() if c.get("ip") and c.get("status") != "revoked"}
+        by_ip.update({x["ip"]: f"l/{n}" for n, x in st["locations"].items() if x.get("ip")})
+    except (OSError, ValueError, KeyError):
+        pass
+    exe = os.environ.get("WGCTL_JOURNALCTL") or (None if DRY else shutil.which("journalctl"))
+    if exe:
+        first, bad = not os.path.exists(SSH_CURSOR), collections.Counter()
+        r = subprocess.run([exe, "-q", "-o", "json", "-t", "sshd", "-t", "sshd-session", f"--cursor-file={SSH_CURSOR}", "-n", "0" if first else "2000",
+                            "--output-fields=MESSAGE"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        for ln in r.stdout.splitlines():
+            try:
+                x = json.loads(ln)
+                m = SSH_OK.match(x["MESSAGE"])
+                if m:
+                    out.append({"ts": int(x["__REALTIME_TIMESTAMP"]) // 1_000_000, "cat": "security", "level": "warning", "src": "ssh", "who": m.group(2),
+                                "ip": m.group(3), "text": T("Вхід на VPS через SSH: {0} з {1}", m.group(2), m.group(3)), "objs": [by_ip.get(m.group(3), "")]})
+                elif (m := SSH_BAD.match(x["MESSAGE"])):
+                    bad[m.group(1)] += 1
+            except (ValueError, KeyError, TypeError):
+                continue
+        out += ssh_failures(bad)
+    if os.path.exists(SSO_DB):
+        db = journal_db()
+        try:
+            src = sqlite3.connect(f"file:{SSO_DB}?mode=ro", uri=True, timeout=2)
+            try:
+                was = db.execute("SELECT v FROM meta WHERE k = 'sso'").fetchone()
+                top = src.execute("SELECT COALESCE(MAX(id), 0) FROM authentication_logs").fetchone()[0]
+                rows = src.execute("SELECT CAST(strftime('%s', substr(time, 1, 19)) AS INTEGER), successful, username, auth_type, remote_ip FROM authentication_logs "
+                                   "WHERE id > ? ORDER BY id LIMIT 2000", (int(was[0]),)).fetchall() if was and int(was[0]) <= top else []
+            finally:
+                src.close()
+            for ts, ok, user, how, ip in rows:
+                user, ip = str(user or "")[:64], str(ip or "")
+                step = {"1FA": T("пароль"), "TOTP": T("код"), "WebAuthn": T("ключ входу"), "Passkey": T("ключ входу")}.get(how, str(how)[:20])
+                out.append({"ts": ts or now(), "cat": "security", "level": "info" if ok else "warning", "src": "sso", "who": user, "ip": ip,
+                            "text": T("SSO: {0} пройшов перевірку ({1})", user, step) if ok else T("SSO: {0} не пройшов перевірку ({1})", user, step),
+                            "objs": [f"users/{user.lower()}", by_ip.get(ip, "")]})
+            with db:
+                db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('sso', ?)", (str(top),))
+        except sqlite3.Error as ex:
+            log(f"sso journal: {ex!r}")
+        finally:
+            db.close()
+    return out
+
+
 def cmd_monitor(a):
-    events, wg_changed, caddy_changed = [], False, False
+    events, quiet, wg_changed, caddy_changed = [], [], False, False
     with Lock():
         st = load()
         peers = dump()
@@ -4095,6 +4564,14 @@ def cmd_monitor(a):
                 continue
             p = peers.get(c["pubkey"])
             hs = p["hs"] if p else 0
+            if c.get("moved") and p:
+                # packets from the old address are dropped before they are counted: only keepalives and handshakes add up
+                was = c["moved"].get("rx")
+                if was is not None and p["rx"] - was > MOVED_RX and t - c["moved"].get("rx_ts", t) <= 150:
+                    c["moved"] = None
+                    events.append(ev(T("{0} працює з новою адресою {1}", name, c["ip"]), "connect", name, icon="🔀"))
+                else:
+                    c["moved"].update(rx=p["rx"], rx_ts=t)
             if hs > c.get("last_seen", 0):
                 c["last_seen"] = hs
             ep = p["endpoint"] if p and p["endpoint"] not in ("(none)", "") else ""
@@ -4104,6 +4581,9 @@ def cmd_monitor(a):
                 if not hist or hist[-1]["ip"] != ip:
                     entry = {"ts": t, "ip": ip, **geo_lookup(ip)}
                     prev = hist[-1] if hist else None
+                    if prev and c.get("online") and hs and t - hs < ONLINE_SEC:
+                        quiet.append({"text": T("{0} змінив мережу: {1} -> {2}", name, place(prev), place(entry)), "cat": "connect", "level": "info",
+                                      "ip": ip.strip("[]"), "objs": [f"c/{name}"], "src": "client", "who": name})
                     hist.append(entry)
                     del hist[:-50]
                     geo_rules(name, c, entry, prev, events)
@@ -4114,17 +4594,27 @@ def cmd_monitor(a):
                         if not c["countries"]:
                             c["countries"].append(g["cc"])
                 c["endpoint"] = ep
+                if c["status"] == "active" and double_use(c, ep, t):
+                    where = ", ".join(sorted({x[1] for x in c["eps"]}))
+                    if DOUBLE_USE == "flag" or c.get("admin") or two_lines(c):
+                        flag(c, name, T("одним ключем працюють кілька пристроїв ({0})", where), events, kind="double")
+                    else:
+                        c.update(status="disabled", disabled_reason="double", eps=[])
+                        wg_changed = caddy_changed = True
+                        events.append(ev(T("Ключ {0} вимкнено: ним одночасно працюють кілька пристроїв ({1}). Видайте кожному власний ключ, а цей перевидайте, щоб копія перестала діяти", name, where),
+                                         "security", name, icon="👥", user=
+                                         T("{0}: ключ «{1}» вимкнено, бо ним одночасно користувалися кілька пристроїв. Для кожного пристрою потрібен власний ключ. Зверніться до адміністратора.", BRAND, name)))
                 recent = [e for e in hist if e["ts"] >= t - FLAP_WINDOW]
                 switches = len(recent) - 1
-                if switches >= FLAP_COUNT and len({e["ip"] for e in recent}) >= 2:
-                    flag(c, name, T("подвійна активність, {0} зміни адреси за 10 хв ({1})", switches, ', '.join(sorted({e['ip'] for e in recent}))), events)
+                if c.get("suspect_kind") != "double" and c["status"] == "active" and switches >= FLAP_COUNT and len({e["ip"] for e in recent}) >= 2:
+                    flag(c, name, T("подвійна активність, {0} зміни адреси за 10 хв ({1})", switches, ', '.join(sorted({e['ip'] for e in recent}))), events, kind="flap", seen=recent)
             online = bool(hs) and t - hs < ONLINE_SEC
             if online != c.get("online", False):
                 c["online"] = online
                 tag = T(" [вимкнений]") if c["status"] == "disabled" else ""
                 where = place(c["endpoints"][-1]) if c.get("endpoints") else c.get("endpoint", "").rsplit(":", 1)[0]
                 events.append(ev(T("Підключився: {0} ({1}){2}", name, where, tag) if online else T("Відключився: {0}{1}", name, tag),
-                                 "connect", name, icon="🟢" if online else "⚪"))
+                                 "connect", name, icon="🟢" if online else "⚪", ip=c.get("endpoint", "").rsplit(":", 1)[0].strip("[]")))
             if c.get("guest_until"):
                 left = c["guest_until"] - t
                 if left <= 0:
@@ -4200,6 +4690,14 @@ def cmd_monitor(a):
         elif portal_on(st):
             write_portal(st)                   # the festive look comes, changes and goes by date; writes only what differs
     notify_events(events)
+    try:
+        record_all(quiet)
+        record_all(hub_events())
+        if now() // 60 % 60 == 0:
+            journal_trim()
+        record_all(login_events())
+    except Exception as ex:
+        log(f"journal: {ex!r}")
     try:
         hist_record(st, peers, server_info(slow=False))
     except Exception as ex:
@@ -4982,7 +5480,7 @@ def visits_ingest(st):
     by_ip.update({l["ip"]: n for n, l in st["locations"].items() if l.get("ip")})
     by_ip.update({d["ip"]: n for n, _, d in all_devices(st)})
     public = {n for n, s in st["sites"].items() if s.get("public")}
-    agg = {}
+    agg, came = {}, {}
     for ln in chunk[:cut].splitlines():
         try:
             r = json.loads(ln)
@@ -5003,6 +5501,8 @@ def visits_ingest(st):
         else:
             who = by_ip.get(ip, ip)
         ts = int(r.get("ts", now()))
+        if site not in public:
+            came.setdefault((site, who, ip, r.get("status") == 403), []).append(ts)
         day = dt.datetime.fromtimestamp(ts, TZ).date().isoformat()
         a = agg.setdefault((day, site, who), [0, 0, 0, ts, ts])
         a[0] += 1
@@ -5022,7 +5522,36 @@ def visits_ingest(st):
         finally:
             db.close()
     write_file(ACCESS_POS, json.dumps({"ino": stt.st_ino, "off": off + cut}) + "\n", 0o600)
+    try:
+        record_all(visit_events(st, came))
+    except Exception as ex:
+        log(f"journal: {ex!r}")
     return sum(v[0] for v in agg.values())
+
+
+VISIT_GAP = 1800                            # a pause this long starts a new visit
+
+
+def visit_events(st, came):
+    """Who opened which private site: one event per visit, not per request; refusals the same way."""
+    out, db = [], journal_db()
+    devs = {n for n, _, _ in all_devices(st)}
+    try:
+        with db:
+            for (site, who, ip, denied), times in came.items():
+                k = f"{'d' if denied else 'v'}|{site}|{who}"
+                last = (db.execute("SELECT ts FROM seen WHERE k = ?", (k,)).fetchone() or (0,))[0]
+                kind = "c" if who in st["clients"] else "l" if who in st["locations"] or who in devs else ""
+                for ts in sorted(times):
+                    if ts - last > VISIT_GAP and len(out) < 1000:
+                        out.append({"ts": ts, "cat": "access" if denied else "visit", "level": "warning" if denied else "info", "src": "client", "who": who, "ip": ip,
+                                    "text": T("{0}: відмовлено в доступі до сайту {1}", who, site) if denied else T("{0} відкрив сайт {1}", who, site),
+                                    "objs": [f"s/{site}", f"{kind}/{who}" if kind else ""]})
+                    last = max(last, ts)
+                db.execute("INSERT OR REPLACE INTO seen (k, ts) VALUES (?, ?)", (k, last))
+    finally:
+        db.close()
+    return out
 
 
 def cmd_visits(a):
@@ -5339,7 +5868,7 @@ BACKUP_PATHS = [
 ]
 # not needed or rebuilt by itself: geo databases, queue, cache; the history database goes separately (consistent copy)
 BACKUP_SKIP = re.compile(r"^/var/lib/wgctl/(geoip|stub)(/|$)|^/var/lib/wgctl/(outbox|server|alerts)\.json$|^/var/lib/wgctl/access\.pos$|"
-                         r"^/var/lib/wgctl/history\.db|^/var/lib/signal-cli/(attachments|avatars|stickers|outgoing)(/|$)")
+                         r"^/var/lib/wgctl/(history\.db|journal\.db|ssh\.cursor$)|^/var/lib/signal-cli/(attachments|avatars|stickers|outgoing)(/|$)")
 # for the "configuration changed" fingerprint, ignore what changes by itself
 VOLATILE = re.compile(r"^/var/lib/|^/var/log/|^/etc/wgctl/backup/|\.backup$")
 CLIENT_KEYS = ("ip", "pubkey", "psk", "status", "disabled_reason", "sites", "admin", "note", "notes", "phone",
@@ -6182,13 +6711,31 @@ def cmd_report(a):
 
 # ---- log -------------------------------------------------------------------
 def cmd_log(a):
+    if not a.events:                        # the text log as it is, with service lines
+        return cmd_log_text(a)
+    size = min(max(1, a.n), 5000)
+    res = journal_query(a.cat or "", (a.client or "").lower(), a.src or "", a.level or "", a.ip or "", a.find or "", a.since or "", a.until or "",
+                        a.page or 1, size)
+    if a.json:
+        # with --page: everything the page of the panel needs; without: the events alone, old first, as always
+        print(json.dumps(res if a.page else [{k: x[k] for k in ("ts", "cat", "text", "level", "objs")} for x in res["items"][::-1]], ensure_ascii=False))
+        return
+    if not res["items"]:
+        print(T("Журнал порожній"))
+        return
+    for x in res["items"][::-1]:
+        by = " ".join(y for y in (SRC_UA.get(x["src"], x["src"]) if x["src"] != "hub" else "", x["who"], x["ip"]) if y)
+        print(f"{x['ts']} [{CAT_UA.get(x['cat'], x['cat'])}] {x['text']}" + (f"  ({by})" if by else ""))
+    if a.page:
+        print(T("Сторінка {0} з {1}, усього подій: {2}", res["page"], res["pages"], res["total"]))
+
+
+def cmd_log_text(a):
     lines = []
     for path in (LOG + ".1", LOG):          # the previous part after rotation + the current one
         if os.path.exists(path):
             with open(path, errors="replace") as f:
                 lines += f.read().splitlines()
-    if a.events:
-        lines = [l for l in lines if " EVENT" in l[:24]]
     if a.client:
         lines = [l for l in lines if re.search(rf"\b{re.escape(a.client)}\b", l)]
     out = []
@@ -6196,7 +6743,7 @@ def cmd_log(a):
         m = re.match(r"^(\S+ \S+) EVENT(?::(\w+))? (.*)$", l)
         if m:
             out.append({"ts": m.group(1), "cat": m.group(2) or "info", "text": m.group(3)})
-        elif not a.events:
+        else:
             out.append({"ts": l[:16], "cat": "system", "text": l[17:]})
     if a.cat:
         out = [x for x in out if x["cat"] == a.cat]
@@ -6206,6 +6753,94 @@ def cmd_log(a):
     else:
         print("\n".join(f"{x['ts']} [{CAT_UA.get(x['cat'], x['cat'])}] {x['text']}" for x in out)
               if out else T("Журнал порожній"))
+
+
+def cmd_event(a):
+    text = a.text[:300].replace("\n", " ")
+    about = {a.about} if a.about and OBJ_RE.match("/" + a.about) else set()
+    ip = actor()[2]
+    if ip:                                  # the key, location or device the panel is open from
+        st = load()
+        about |= {f"c/{n}" for n, c in st["clients"].items() if c["ip"] == ip and c["status"] != "revoked"}
+        about |= {f"l/{n}" for n, x in st["locations"].items() if x.get("ip") == ip} | {f"l/{n}" for n, _, d in all_devices(st) if d["ip"] == ip}
+    _run["objs"], _run["cmd"] = tuple(about), ""
+    if a.quiet:
+        return record(text, a.cat, a.level or "info", _run["objs"])
+    notify(text, a.cat, level=a.level, icon=(a.icon or "")[:8] or None)
+    flush_outbox()
+
+
+# Commands that change something or show a secret. Most of them record an event of their own; when one did not, or failed,
+# main() records it with these words, so nothing an admin does is missing from the journal.
+AUDIT = {
+    "add": (T("Видано ключ"), "access"), "set": (T("Змінено налаштування ключа"), "access"), "move": (T("Змінено адресу ключа"), "access"),
+    "rename": (T("Перейменовано ключ"), "access"), "reissue": (T("Перевидано конфіг"), "access"), "disable": (T("Вимкнено ключ"), "access"),
+    "enable": (T("Увімкнено ключ"), "access"), "extend": (T("Продовжено ключ"), "access"), "revoke": (T("Відкликано ключ"), "access"),
+    "trust": (T("Знято підозру з ключа"), "security"), "clear": (T("Знято позначку з ключа"), "security"),
+    "grant": (T("Дано доступ до сайтів"), "access"), "deny": (T("Забрано доступ до сайтів"), "access"),
+    "conf": (T("Показано конфіг ключа"), "security"), "qr": (T("Показано QR ключа"), "security"),
+    "config": (T("Змінено налаштування хаба"), "system"), "init": (T("Створено хаб"), "system"), "render": (T("Перегенеровано конфіги"), "system"),
+    "cloudflare": (T("Змінено налаштування Cloudflare"), "system"), "geo update": (T("Оновлено бази геолокації"), "system"),
+    "panel": (T("Змінено стан вебпанелі"), "security"), "ssh": (T("Змінено доступ SSH"), "security"), "access apply": (T("Змінено доступи"), "access"),
+    "site": (T("Змінено сайт"), "access"), "tcp": (T("Змінено TCP-сервіс"), "access"), "location": (T("Змінено локацію"), "access"),
+    "location conf": (T("Показано конфіг роутера"), "security"), "location device-conf": ("", ""), "location device-check": ("", ""),
+    "sso": (T("Змінено налаштування SSO"), "system"), "sso user": (T("Змінено користувача SSO"), "access"),
+    "sso oidc": (T("Змінено застосунок SSO"), "access"), "notify": (T("Змінено налаштування сповіщень"), "system"),
+    "notify test": (T("Надіслано пробне сповіщення"), "system"), "notify flush": ("", ""), "notify show": ("", ""), "notify groups": ("", ""),
+    "backup": (T("Резервні копії: виконано дію"), "system"), "backup run": (T("Створено резервну копію"), "system"),
+}
+AUDIT_HIDE = ("--phone", "--admins", "--email", "--group", "--log-skip", "--paths", "--redirect")      # people's data and secret paths
+READS = {"list", "show", "status"}
+
+
+def audit_words(a):
+    """(words, category) for a command that changes something, None for a plain read."""
+    path = [a.cmd] + [v for k in ("gcmd", "sso_cmd", "ucmd", "ocmd", "occmd", "scmd", "acmd", "ncmd", "tcmd", "shcmd", "lcmd", "bcmd") if (v := getattr(a, k, None))]
+    opts = [x for x in sys.argv[1:] if x.startswith("--") and x != "--json"]
+    if path[-1] in READS or not opts and " ".join(path) in ("sso", "sso oidc", "notify", "config"):
+        return None
+    for n in range(len(path), 0, -1):
+        got = AUDIT.get(" ".join(path[:n]))
+        if got:
+            return got if got[0] else None
+    return None
+
+
+def audit_about(a):
+    """What the command is about, as in the addresses of the panel: c/key, l/location, s/site ..."""
+    names = lambda v: [v] if isinstance(v, str) else list(v or [])
+    ok = lambda k, v: [f"{k}/{x}" for x in v if isinstance(x, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]*(/[a-z0-9-]+)?", x)]
+    if a.cmd in ("grant", "deny"):
+        return ok("c", names(a.who)) + ok("s", names(a.sites))
+    if a.cmd == "sso" and getattr(a, "ucmd", None):
+        return ok("users", names(getattr(a, "name", "")))
+    if a.cmd == "sso" and getattr(a, "occmd", None):
+        return ok("apps", names(getattr(a, "name", None) or getattr(a, "id", None)))
+    kind = {"site": "s", "tcp": "t", "location": "l"}.get(a.cmd) or ("c" if a.cmd in AUDIT or a.cmd == "log" else "")
+    name = names(getattr(a, "name", None))
+    dev = getattr(a, "device", None) or getattr(a, "dev", None)
+    return ok(kind, name + [f"{name[0]}/{dev}" for _ in (1,) if name and isinstance(dev, str)]) if kind and a.cmd != "log" else []
+
+
+def audit_cmd():
+    """(the command line for the journal, what was left out of it): people's data and secrets stay out."""
+    out, left, hide = [], [], False
+    for x in sys.argv[1:]:
+        name, eq, val = x.partition("=")
+        secret = len(name) > 3 and any(h.startswith(name) for h in AUDIT_HIDE)       # argparse takes a shortened --pho as well
+        if hide or eq and secret:
+            left.append(x if hide else val)
+        out.append("…" if hide else f"{name}=…" if eq and secret else x if len(x) <= 80 else x[:80] + "…")
+        hide = secret and not eq
+    return "wgctl " + " ".join(out), left
+
+
+def audit_failure(words, what, why):
+    why = (str(why).strip().splitlines() or [""])[-1][:300]
+    for x in audit_cmd()[1]:                # an error can quote what was typed
+        for v in (x, *x.split(",")):
+            why = why.replace(v.strip(), "…") if len(v.strip()) > 3 else why
+    record(T("Не виконано: «{0}». {1}", words[0] + (f" ({what})" if what else ""), why), words[1], "warning", _run["objs"])
 
 
 # ---- first setup ------------------------------------------------------------
@@ -6523,6 +7158,8 @@ def cmd_device(a):
             save(st)
             apply(st, wg=False)
             rename_history(full, f"{a.name}/{a.new}")
+            journal_rename("l", full, f"{a.name}/{a.new}")
+            _run["objs"] = (f"l/{a.name}", f"l/{a.name}/{a.new}")
             notify(T("Перейменовано пристрій локації: {0} -> {1}", full, f"{a.name}/{a.new}"), "access", icon="💻")
             print(T("Пристрій {0} тепер {1}. Адреса й доступи ті самі.", full, a.new))
             return
@@ -6594,20 +7231,17 @@ def cmd_location(a):
         if a.lcmd == "add":
             if name in locs or name in st["clients"] or name in RESERVED:
                 die(T("Ім'я {0} уже зайняте", name))
-            used = {l.get("ip") for l in locs.values()}
-            free = [f"{NET}{i}" for i in range(LOC_MIN, LOC_MAX + 1) if f"{NET}{i}" not in used]
-            if not free:
-                die(T("Вільних адрес для локацій немає"))
+            ip = f"{NET}{free_ip(st, 'location')}"      # never outside the range of locations
             priv, pub, psk = genkeys()
-            locs[name] = {"ip": free[0], "pubkey": pub, "psk": psk, "networks": parse_networks(a.networks, st),
+            locs[name] = {"ip": ip, "pubkey": pub, "psk": psk, "networks": parse_networks(a.networks, st),
                           "managed": True, "sites": [], "panel": bool(a.panel),
                           "title": clean_note(a.title) or name, "note": "", "created": now()}
-            write_file(f"{CONF_DIR}/location-{name}.conf", router_conf(priv, free[0], psk))
+            write_file(f"{CONF_DIR}/location-{name}.conf", router_conf(priv, ip, psk))
             save(st)
             apply(st)
-            notify(T("Додано локацію {0} ({1}, мережі: {2})", name, free[0], ', '.join(locs[name]['networks']) or '-'),
+            notify(T("Додано локацію {0} ({1}, мережі: {2})", name, ip, ', '.join(locs[name]['networks']) or '-'),
                    "access", icon="📍")
-            print_router_conf(name, priv, free[0], psk)
+            print_router_conf(name, priv, ip, psk)
             return
         l = locs.get(name) or die(T("Локації {0} немає", name))
         if a.lcmd == "rm":
@@ -6640,8 +7274,11 @@ def cmd_location(a):
             save(st)
             apply(st)
             rename_history(name, new)
+            journal_rename("l", name, new)
+            _run["objs"] = (f"l/{new}",)
             for dev in l["devices"]:
                 rename_history(f"{name}/{dev}", f"{new}/{dev}")
+                journal_rename("l", f"{name}/{dev}", f"{new}/{dev}")
             notify(T("Перейменовано локацію: {0} -> {1}", name, new), "access", icon="📍")
             print(T("Локація {0} тепер {1}. На роутері нічого міняти не треба.", name, new))
         elif a.lcmd == "reissue":
@@ -6919,7 +7556,7 @@ def main():
 
     p = sp.add_parser("add", help=T("видати доступ новому пристрою"))
     p.add_argument("name")
-    p.add_argument("--ip", type=int, help=T("номер адреси {0}-{1}", IP_MIN, IP_MAX))
+    p.add_argument("--ip", type=int, help=T("номер адреси, див. wgctl addresses"))
     p.add_argument("--note")
     p.add_argument("--sites", help=T("сайти через кому, * = усі (включно з майбутніми); за замовчуванням жодного"))
     p.add_argument("--expires", help=T("термін дії РРРР-ММ-ДД"))
@@ -6981,6 +7618,7 @@ def main():
     p = sp.add_parser("config", help=T("загальні налаштування"))
     p.add_argument("--rotate-days", type=int, help=T("нагадувати змінити ключ через N дн (0 = не нагадувати)"))
     p.add_argument("--language", choices=LANGUAGES, help=T("мова CLI, сповіщень і панелі"))
+    p.add_argument("--ranges", metavar="R", help=T("номери адрес для локацій і ролей, напр. \"location=2-9 admin=10-19,60-69\""))
     p.add_argument("--brand", metavar="NAME", help=T("назва хаба: у панелі, на головній SSO і в сповіщеннях"))
     p.add_argument("--panel-idle", type=int, choices=PANEL_IDLE, metavar="MIN",
                    help=T("панель: вихід після стількох хвилин бездіяльності ({0})", ", ".join(map(str, PANEL_IDLE))))
@@ -7362,14 +8000,22 @@ def main():
     p.add_argument("--cat", choices=list(CAT_UA), default="info")
     p.add_argument("--level", choices=LEVELS)
     p.add_argument("--icon", help=T("значок (емодзі)"))
-    p.set_defaults(f=lambda a: (notify(a.text[:300].replace("\n", " "), a.cat, level=a.level,
-                                       icon=(a.icon or "")[:8] or None), flush_outbox()))
+    p.add_argument("--about", help=T("про що подія: c/ключ, l/локація, users/користувач"))
+    p.add_argument("--quiet", action="store_true", help=T("лише в журнал, без сповіщення"))
+    p.set_defaults(f=cmd_event)
     sp.add_parser("render", help=T("перегенерувати конфіги WireGuard, Caddy і TCP-сервісів")).set_defaults(
         f=lambda a: apply(load(), force_tcp=True) or print(T("Конфіги перегенеровано")))
     p = sp.add_parser("log", help=T("журнал"))
-    p.add_argument("-n", type=int, default=30)
-    p.add_argument("--client")
+    p.add_argument("-n", type=int, default=30, help=T("скільки подій, до 5000"))
+    p.add_argument("--page", type=int, help=T("сторінка по -n подій, 1 = найновіші"))
+    p.add_argument("--client", help=T("ключ, локація, сайт, сервіс або користувач SSO; частина імені або точно: c/ключ, l/локація, s/сайт, t/сервіс, users/користувач"))
     p.add_argument("--cat", choices=list(CAT_UA))
+    p.add_argument("--src", choices=list(SRC_UA), help=T("хто це зробив"))
+    p.add_argument("--level", choices=LEVELS, help=T("не нижче цієї важливості"))
+    p.add_argument("--ip")
+    p.add_argument("--find", help=T("слова в тексті, команді, імені чи адресі"))
+    p.add_argument("--from", dest="since", metavar=T("ДАТА"), help=T("від дня або моменту: 2026-01-31, 2026-01-31T14:30"))
+    p.add_argument("--to", dest="until", metavar=T("ДАТА"), help=T("до дня або моменту включно"))
     p.add_argument("--all", dest="events", action="store_false", help=T("разом зі службовими рядками"))
     p.add_argument("--json", action="store_true")
     p.set_defaults(f=cmd_log)
@@ -7388,7 +8034,22 @@ def main():
             setattr(a, attr, [x.lower() for x in getattr(a, attr)])
     if isinstance(getattr(a, "sites", None), list):
         a.sites = [s.lower() for s in a.sites]
-    a.f(a)
+    words = audit_words(a)
+    if not words:
+        return a.f(a)
+    _run.update(cmd=audit_cmd()[0], objs=tuple(audit_about(a)))
+    what = ", ".join(o.split("/", 1)[1] for o in _run["objs"])
+    try:
+        a.f(a)
+    except SystemExit as ex:
+        if ex.code not in (None, 0):
+            audit_failure(words, what, ex.code)
+        raise
+    except Exception as ex:
+        audit_failure(words, what, repr(ex))
+        raise
+    if not _run["n"] and (a.cmd not in ("conf", "qr") or not from_panel()):      # the panel tells itself who looked at a config
+        record(words[0] + (f": {what}" if what else ""), words[1], "info", _run["objs"])
 
 
 if __name__ == "__main__":

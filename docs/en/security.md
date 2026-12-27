@@ -54,6 +54,7 @@ Until 1.11 the panel ran `sudo wgctl` with any arguments, so its unit could not 
 - One request answers with a stream: `{"argv": ["live"]}` sends every second what changed in `wg show` (handshake time, bytes and address of each key and location, never a WireGuard key). It only reads, at most four streams; the panel keeps one for all open tabs, and only for those signed in.
 - It checks the caller with `SO_PEERCRED`: only user `vpnadmin` (and root). Other users cannot even open the socket.
 - It checks argv against a fixed **allow-list**: each command the panel uses, with exactly its options. Positional arguments may not start with `-`, an option given twice, an unknown or abbreviated option, a stray `--`, control characters, stdin for a command that does not read it are all refused and written to the journal (`journalctl -u wgctl-agent`). Limits: 1 MiB per request, 64 arguments, 16 requests at once, 10 s to send a request, up to 10 min per command (killed after that).
+- The panel adds who acts: the login and the address. The agent accepts only letters, digits and a few signs there; it goes to the log alone and gives no rights. A captured panel process could name somebody else, but it cannot change or erase what is recorded.
 - It runs `/usr/local/sbin/wgctl` with that argv as a child process, never a shell, with `WGCTL_CALLER=panel`; `wgctl` then validates every value as on the command line and applies its own panel limits.
 - **`vpnadmin.service`** is confined: `NoNewPrivileges`, an empty `CapabilityBoundingSet`, `ProtectSystem=strict` with `ReadWritePaths=/etc/vpnadmin` only, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `PrivateUsers`, `ProtectKernel*`, `ProtectProc=invisible`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `IPAddressAllow=localhost`, `MemoryDenyWriteExecute`, `SystemCallFilter=@system-service` without `@privileged @resources`.
 
@@ -97,7 +98,7 @@ Lockout guards: `setup` refuses if no key has panel access or if the current SSH
 
 ## Monitoring
 
-`wgctl monitor` (every minute) flags a key when it appears from a new country or a hosting/VPN provider, through Tor, with impossible travel speed, or with "double activity" (a copied config). Flags never block automatically; the admin decides (`trust` or `disable`). Geolocation uses local DB-IP Lite databases — no IP is sent to third parties.
+`wgctl monitor` (every minute) flags a key when it appears from a new country or a hosting/VPN provider, through Tor, with impossible travel speed, or with "double activity". Flags never block automatically; the admin decides (`trust` or `disable`). One case does: a key used by several devices at the same time is disabled, except for admin keys (`double_use` in `[policy]`). Geolocation uses local DB-IP Lite databases — no IP is sent to third parties.
 
 ## Secrets on the server
 

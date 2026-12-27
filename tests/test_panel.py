@@ -667,3 +667,52 @@ def test_hub_name_is_changed_in_settings(panel):
         assert 'brand = "Home & Co"' in cfg(), bad
     c.req("POST", "/settings", {"csrf": "x", "act": "brand", "brand": "Other"})
     assert 'brand = "Home & Co"' in cfg()
+
+
+def test_address_ranges_in_settings(panel):
+    """Ranges are changed in the settings; when the numbers for locations run out, no location can be added."""
+    c, tok = logged_in(panel)
+    _, _, t, _ = c.req("GET", "/settings?full=1")
+    assert "Address ranges" in t and 'name="admin"' in t and "data-ranges=" in t
+    form = {"csrf": tok, "act": "ranges", "location": "2-3", "admin": "10-19, 60-69", "server": "20-50", "client": "70-250"}
+    assert c.req("POST", "/settings", form)[1] == "/settings#keys"
+    cfg = panel.hub.read("/etc/wgctl/config.toml")
+    assert 'admin = "10-19, 60-69"' in cfg and 'location = "2-3"' in cfg
+    for bad in ({"admin": "10-30"}, {"client": ""}, {"location": "2-3 admin=5"}, {"server": '"x'}):
+        c.req("POST", "/settings", {**form, **bad})
+    assert panel.hub.read("/etc/wgctl/config.toml") == cfg, "a refused form changes nothing"
+    n = len(panel.hub.state()["locations"])
+    for i in range(n, 2):
+        panel.hub.run("location", "add", f"loc{i}")
+    _, _, t, _ = c.req("GET", "/locations")
+    assert 'name="networks"' not in t and "Address ranges" in t, "the form is replaced by the reason"
+    c.req("POST", "/locations", {"csrf": tok, "act": "add", "name": "extra", "code": panel.code()})
+    assert "extra" not in panel.hub.state()["locations"]
+
+
+def test_keys_stand_in_tables_by_role(panel):
+    c, tok = logged_in(panel)
+    panel.hub.run("add", "box", "--role", "server")
+    t = c.req("GET", "/keys")[2]
+    assert t.count("<table") == len({k["role"] for k in panel.hub.state()["clients"].values() if k["status"] != "revoked"})
+    assert t.index("kg-h r-admin") < t.index("kg-h r-server")
+
+
+def test_key_page_explains_what_to_do(panel):
+    """A state that needs the admin comes with its reason and the steps out of it."""
+    h = panel.hub
+    c = Client(panel)
+    c.login()
+    f = h.root / "etc/wgctl/state.json"
+    for change, words in (
+            ({"moved": {"from": "10.77.0.60", "ts": int(time.time()), "rx": 0}}, ("waits for its new address", "10.77.0.60", "<ol>")),
+            ({"status": "disabled", "disabled_reason": "double"}, ("several devices used it", "Reissue the config", "<ol>")),
+            ({"suspect": "new country DE", "suspect_kind": "country", "suspect_at": int(time.time())}, ("new country DE", "It's me, trust", "<ol>"))):
+        st = json.loads(f.read_text())
+        old = json.dumps(st)
+        st["clients"]["phone"].update(change)
+        f.write_text(json.dumps(st))
+        page = html.unescape(c.req("GET", "/c/phone")[2]).lower()
+        for w in words:
+            assert w.lower() in page, (change, w)
+        f.write_text(old)
