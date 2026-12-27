@@ -811,3 +811,16 @@ def test_reading_never_clears_the_cache(panel):
     for c in calls:
         args = re.findall(r'"([^"]*)"', c)
         assert panel.mod["_is_read"]([*args, "--json"]), c
+
+
+def test_servers_stand_on_the_inner_orbit(panel):
+    panel.hub.run("add", "box", "--role", "server")
+    c, _ = logged_in(panel)
+    main = c.req("GET", "/")[2]
+    big = main[main.index('<div class="map'):main.index('<div class="msys')]
+    ring = [tuple(map(float, m)) for m in re.findall(r'<ellipse class="ring(?: outer)?" cx="(\d+)" cy="(\d+)" rx="(\d+)" ry="(\d+)"', big)]
+
+    def orbit(name):
+        x, y = map(float, re.search(rf'href="/c/{name}".*?translate\((\d+) (\d+)\)', big).groups())
+        return min((0, 1), key=lambda i: abs(((x - ring[i][0]) / ring[i][2]) ** 2 + ((y - ring[i][1]) / ring[i][3]) ** 2 - 1))
+    assert orbit("box") == 0 and orbit("phone") == 1

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.25.0
+
+- Network map: servers stand on the inner orbit, between the locations; the outer one is for admin and client devices. Servers that do
+  not fit there stay outside.
+- The "Turn on" button of a PC is blue.
+
 ## 1.24.0
 
 - **Activity**, a new page: who opens which sites. Requests over a day, a week, a month, 90 days or a year with the change to the period

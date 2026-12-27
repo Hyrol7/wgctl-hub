@@ -2610,6 +2610,21 @@ class H(http.server.BaseHTTPRequestHandler):
         return planets[:room - 1] + [{"t": T("Ще {0}", len(rest)), "s": ", ".join(pl["t"] for pl in rest), "cls": rest[0]["cls"],
                                       "items": [], "href": "/locations", "note": ""}]
 
+    @classmethod
+    def orbits(cls, planets, devs, room, cards):
+        """Who stands where: (places on the inner orbit as (angle, card or None, server or None), devices of the outer one).
+        Servers stand with the locations, between their cards; those without a place there stay outside."""
+        servers = [d for d in devs if d.get("role") == "server"]
+        servers.sort(key=lambda d: (not d["sites"], not d["online"]))              # with sites first, then those online
+        planets = cls.fit(planets, cards - bool(servers))
+        inner = servers[:room - len(planets)]
+        names = {d["name"] for d in inner}
+        n, k = len(planets) + len(inner), len(planets)
+        taken = {round(i * n / k) % n: pl for i, pl in enumerate(planets)} if k else {}
+        rest, start = iter(inner), 180 if k in (0, 2) else -90
+        places = [(start + 360 * i / n, taken.get(i), None if i in taken else next(rest)) for i in range(n)]
+        return places, [d for d in devs if d["name"] not in names]
+
     @staticmethod
     def edge(hx, hy, x, y, w, h):
         """How far from the middle of a card the line to the hub leaves it, plus a little air."""
@@ -2619,8 +2634,8 @@ class H(http.server.BaseHTTPRequestHandler):
 
     def netmap(self, st):
         planets, devs = self.map_model(st)
-        W, H, hx, hy = 1144, 540, 572, 258
-        IRX, IRY, ORX, ORY = 270, 150, 450, 222
+        W, H, hx, hy = 1144, 600, 572, 286
+        IRX, IRY, ORX, ORY = 285, 176, 450, 250
 
         def cut(t, n):
             return t if len(t) <= n else t[:n - 1] + "…"
@@ -2628,15 +2643,16 @@ class H(http.server.BaseHTTPRequestHandler):
         out = [T("<svg viewBox=\"0 0 {0} {1}\" role=\"img\" aria-label=\"Схема мережі: хаб, локації і пристрої\">", W, H),
                f'<ellipse class="ring" cx="{hx}" cy="{hy}" rx="{IRX}" ry="{IRY}"/>',
                f'<ellipse class="ring outer" cx="{hx}" cy="{hy}" rx="{ORX}" ry="{ORY}"/>']
-        # planets on the inner orbit: the first two at the top left and top right, the rest at the bottom
-        slots = [202, 338, 90, 250, 290, 140, 40]
-        planets = self.fit(planets, len(slots))
-        placed = []
         boxes = []                                  # label boxes already drawn: device labels avoid them
-        for i, pl in enumerate(planets):
-            a = math.radians(slots[i])
-            placed.append((pl, hx + IRX * math.cos(a), hy + IRY * math.sin(a)))
-        for pl, x, y in placed:
+        everyone = devs
+        places, devs = self.orbits(planets, devs, 10, 7)
+        planets = [pl for _, pl, _ in places if pl]
+        spots = []                                  # devices with their place: the servers of the inner orbit first
+        for ang, pl, d in places:
+            x, y = hx + IRX * math.cos(math.radians(ang)), hy + IRY * math.sin(math.radians(ang))
+            if d:
+                spots.append((d, x, y))
+                continue
             key = f'l/{pl["href"][3:]}' if pl["href"].startswith("/l/") else ""
             card, w, h = self.place_card(pl, x, y, key)
             flow = self.flows(key, hx, hy, x, y, end=self.edge(hx, hy, x, y, w, h)) if key else ""
@@ -2662,15 +2678,14 @@ class H(http.server.BaseHTTPRequestHandler):
             return [lo + (hi - lo) * i / (k - 1) for i in range(k)]
         angs = arc(-52, 52, len(right)) + arc(128, 232, len(left))
         labels = n <= 24
-        for ang in angs:                            # a label covers no other device
-            x, y = hx + ORX * math.cos(math.radians(ang)), hy + ORY * math.sin(math.radians(ang))
-            boxes.append((x - 14, y - 14, x + 14, y + 14))
+        inner = len(spots)
+        spots += [(d, hx + ORX * math.cos(math.radians(ang)), hy + ORY * math.sin(math.radians(ang))) for d, ang in zip(right + left, angs)]
+        boxes += [(x - 17, y - 17, x + 17, y + 17) for _, x, y in spots]            # a label covers no other device
         under = []                                  # devices go below the planets: their links pass behind them
-        for d, ang in zip(right + left, angs):
-            a = math.radians(ang)
-            x, y = hx + ORX * math.cos(a), hy + ORY * math.sin(a)
+        for i, (d, x, y) in enumerate(spots):
+            named = labels or i < inner
             cls = d["state"] if d["state"] in ("ok", "warn", "bad") else "off"
-            r_side = math.cos(a) > 0
+            r_side = x >= hx
             name = cut(d["name"], 18)
             # every site of the device by name, a link each, in lines of about 34 characters
             lines, room = [], 0
@@ -2690,21 +2705,22 @@ class H(http.server.BaseHTTPRequestHandler):
                 w = max([len(name) * 8.6] + [sum(len(nm) + 2 for _, nm in ln) * 6.9 for ln in lines])
                 hgt = 18 + 16 * len(lines)
                 side = (x + 26, y - 9, x + 26 + w, y - 9 + hgt) if r_side else (x - 26 - w, y - 9, x - 26, y - 9 + hgt)
-                cands = [(side, (x + (26 if r_side else -26), y + 5, "start" if r_side else "end")),
-                         ((x - w / 2, y + 22, x + w / 2, y + 22 + hgt), (x, y + 37, "middle")),
-                         ((x - w / 2, y - 24 - hgt, x + w / 2, y - 24), (x, y - 28 - 16 * len(lines), "middle"))]
+                below = ((x - w / 2, y + 22, x + w / 2, y + 22 + hgt), (x, y + 37, "middle"))
+                above = ((x - w / 2, y - 24 - hgt, x + w / 2, y - 24), (x, y - 28 - 16 * len(lines), "middle"))
+                cands = [(side, (x + (26 if r_side else -26), y + 5, "start" if r_side else "end"))]
+                cands += [above, below] if y < hy else [below, above]          # away from the line to the hub
                 spot = next((c for c in cands if free(c[0])), None)
                 if spot:
                     break
-            bx, (tx, ty, anc) = spot or cands[0]
+            bx, (tx, ty, anc) = spot or next((c for c in cands if c[0][0] >= 4 and c[0][2] <= W - 4), cands[0])
             boxes.append(bx)
             lab = (f'<text class="dn" x="{tx:.0f}" y="{ty:.0f}" text-anchor="{anc}">{e(name)}</text>'
-                   if labels or lines or cls in ("bad", "warn") else "")
+                   if named or lines or cls in ("bad", "warn") else "")
             role = d.get("role", "client")
             sub = ROLE_NAME.get(role, role) + " · " + (T("онлайн") if d["online"] else T("не в мережі"))
             if d["sites"]:
                 sub += ". " + T("Сайти: {0}", ", ".join(it["name"] for it in d["sites"]))
-            g = [f'<g class="nd">{self.flows("c/" + d["name"], hx, hy, x, y, end=24 if labels else 17)}<a href="/c/{d["name"]}" {self.tip(d["name"], sub, "c/" + d["name"])}>{self.dev_mark(role, cls, x, y, 1.0 if labels else .7)}{lab}</a>']
+            g = [f'<g class="nd">{self.flows("c/" + d["name"], hx, hy, x, y, end=24 if named else 17)}<a href="/c/{d["name"]}" {self.tip(d["name"], sub, "c/" + d["name"])}>{self.dev_mark(role, cls, x, y, 1.0 if named else .7)}{lab}</a>']
             # sites living on a device: a second line under the name
             for k, ln in enumerate(lines if lab else []):
                 g.append(f'<text class="mi" x="{tx:.0f}" y="{ty + 17 + 16 * k:.0f}" text-anchor="{anc}">' + ", ".join(
@@ -2712,8 +2728,9 @@ class H(http.server.BaseHTTPRequestHandler):
                     f'<tspan class="ds {self.item_cls(it)}">{e(nm)}</tspan></a>' for it, nm in ln) + "</text>")
             under.append("".join(g) + "</g>")
         out[3:3] = under
+        devs = everyone
         on = sum(d["online"] for d in devs)
-        out.append(T("<text class=\"ol\" x=\"{0}\" y=\"{1}\" text-anchor=\"end\">зовнішня орбіта: пристрої з ключами, {2}, онлайн {3}</text>", W - 24, H - 17, n, on))
+        out.append(T("<text class=\"ol\" x=\"{0}\" y=\"{1}\" text-anchor=\"end\">пристроїв з ключами: {2}, онлайн {3}</text>", W - 24, H - 17, len(devs), on))
         roles = [r for r in ROLE_ORDER if any(d.get("role") == r for d in devs)]
         lx = 24
         for r in roles:                                       # legend: colour and glyph are the role, the ring is the state
@@ -3019,26 +3036,28 @@ class H(http.server.BaseHTTPRequestHandler):
         W, H, hx, hy = 360, 356, 180, 176
         out = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{T("Схема мережі: хаб, локації і пристрої")}">'
                f'<ellipse class="ring" cx="{hx}" cy="{hy}" rx="100" ry="104"/><ellipse class="ring outer" cx="{hx}" cy="{hy}" rx="166" ry="164"/>']
+        total, on = len(devs), sum(d["online"] for d in devs)
+        places, devs = self.orbits(planets, devs, 8, 6)
+        spots = [(d, hx + 100 * math.cos(math.radians(a)), hy + 104 * math.sin(math.radians(a))) for a, _, d in places if d]
         for i, d in enumerate(devs):
             a = math.radians(-60 + 360 * i / len(devs))
-            x, y = hx + 166 * math.cos(a), hy + 164 * math.sin(a)
+            spots.append((d, hx + 166 * math.cos(a), hy + 164 * math.sin(a)))
+        for d, x, y in spots:
             cls = d["state"] if d["state"] in ("ok", "warn", "bad") else "off"
             out.append(self.flows("c/" + d["name"], hx, hy, x, y, 42, 15, 3.5)
                        + f'<a href="/c/{d["name"]}" aria-label="{e(d["name"])}"><circle class="hit" cx="{x:.0f}" cy="{y:.0f}" r="13"/>'
                        f'{self.dev_mark(d.get("role", "client"), cls, x, y, .62 if len(devs) <= 24 else .45)}</a>')
-        planets = self.fit(planets, 6)
-        start = -90 if len(planets) % 2 else 180 if len(planets) == 2 else -45
-        for i, pl in enumerate(planets):
-            a = math.radians(start + 360 * i / len(planets))
-            x, y = hx + 100 * math.cos(a), hy + 104 * math.sin(a)
+        for ang, pl, _ in places:
+            if not pl:
+                continue
+            x, y = hx + 100 * math.cos(math.radians(ang)), hy + 104 * math.sin(math.radians(ang))
             key = "l/" + pl["href"][3:] if pl["href"].startswith("/l/") else ""
             card, w, h = self.place_card(pl, x, y, key, phone=True)
             flow = self.flows(key, hx, hy, x, y, 42, self.edge(hx, hy, x, y, w, h), 3.5) if key else ""
             out.append(f'<g class="nd"><line class="spoke {pl["cls"]}" x1="{hx}" y1="{hy}" x2="{x:.0f}" y2="{y:.0f}"/>{flow}{card}</g>')
         out.append(f'<circle class="hubr" cx="{hx}" cy="{hy}" r="39"/><circle class="hubc" cx="{hx}" cy="{hy}" r="32"/>'
                    f'<text class="ht" x="{hx}" y="{hy + 5}" text-anchor="middle">VPS</text></svg>')
-        on = sum(d["online"] for d in devs)
-        return "".join(out) + f'<p class="hint">{T("Значки на зовнішньому колі: пристрої з ключами, онлайн {0} з {1}.", on, len(devs))}</p>'
+        return "".join(out) + f'<p class="hint">{T("Значки без назв: пристрої з ключами, онлайн {0} з {1}.", on, total)}</p>'
 
     LOG_SIZES = (25, 50, 100, 200)
     LOG_SRC = {"panel": T("Панель"), "ssh": T("SSH"), "client": T("Пристрій"), "sso": T("SSO"), "hub": T("Хаб")}
@@ -4527,7 +4546,7 @@ class H(http.server.BaseHTTPRequestHandler):
             cls, word = self.wake_words(w)
             btn = "" if w["up"] or w["waiting"] else (
                 f'<form method="post" action="/l/{l["name"]}/{d["name"]}">{self.csrf(s)}<input type="hidden" name="act" value="wake"><input type="hidden" name="back" value="1">'
-                f'<button class="btn" data-tone="add" data-size="sm">{icon("power")}{T("Увімкнути")}</button></form>')
+                f'<button class="btn" data-tone="info" data-size="sm">{icon("power")}{T("Увімкнути")}</button></form>')
             return f'<span class="pw"{" data-poll" if w["waiting"] else ""}><span class="pill {cls}">{word}</span>{btn}</span>'
         for d in l.get("devices") or []:
             if (d.get("wake") or {}).get("waiting"):
