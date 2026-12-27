@@ -5415,7 +5415,8 @@ class H(http.server.BaseHTTPRequestHandler):
                     raise ValueError("days")
                 args.append(opt("days", days))
             if r["kind"] == "site":
-                if "sso" in r["need"] and "admin" in (groups or r["profile"]) and not self.need_code(s, f):
+                gets = {*groups, *(r["profile"] if "sso" in r["need"] and (not groups or "profile" in groups) else [])}
+                if "admin" in gets and not self.need_code(s, f):
                     self.flash(s, "bad", T("Група admin дає повні права на сайті: потрібен код із застосунку"))
                     raise Redirect(f"/requests#yes-{num}")
                 args += [opt("groups", ",".join(groups) or "profile"), opt("keys", ",".join(many("k")))]

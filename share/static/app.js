@@ -519,9 +519,11 @@ var draw=function(){list.textContent='';
 $$('tr[data-star] input[name=on]').forEach(function(star){var i=star.closest('td').cellIndex;$$('tbody tr[data-q]:not([data-star])',star.closest('table')).forEach(function(r){
 var c=r.cells[i].querySelector('input[name=on]');if(c){c.disabled=star.checked;if(star.checked)c.checked=was(c)}})});
 var cs=cells(),gs=grants(),app=false,sum=[];
-$$('.matrix td.c').forEach(function(td){var i=td.querySelector('input[name=on]');td.classList.toggle('changed',!!i&&cs.indexOf(i)>=0)});
-$$('.matrix td.u').forEach(function(td){var b=td.querySelector('.ub'),v=sel(td).value,via=b.getAttribute('data-via');td.classList.toggle('changed',gs.indexOf(td)>=0);
-b.textContent=v||!via?words(td):via;b.classList.toggle('on',!!v);b.classList.toggle('via',!v&&!!via);b.setAttribute('aria-label',b.getAttribute('data-l')+': '+b.textContent)});
+var hot=new Set(cs.map(function(i){return i.closest('td')}).concat(gs));
+/* a big hub has thousands of cells: only what differs is written, so that a click never lays the whole table out again */
+$$('.matrix td.changed').forEach(function(td){if(!hot.has(td))td.classList.remove('changed')});hot.forEach(function(td){td.classList.add('changed')});
+$$('.matrix td.u').forEach(function(td){var b=td.querySelector('.ub'),v=sel(td).value,via=b.getAttribute('data-via'),x=v||!via?words(td):via;
+if(b.textContent!==x)b.textContent=x;b.classList.toggle('on',!!v);b.classList.toggle('via',!v&&!!via);x=b.getAttribute('data-l')+': '+x;if(b.getAttribute('aria-label')!==x)b.setAttribute('aria-label',x)});
 cs.forEach(function(i){if(i.value.indexOf('user|')===0)app=true;var l=i.getAttribute('aria-label'),x=i.checked?W.open:W.close;sum.push(l+': '+x);item(i.checked?'+':'−',l,x,function(){i.checked=was(i)})});
 gs.forEach(function(td){var s=sel(td),l=s.getAttribute('aria-label');if(colOf(td).hasAttribute('data-app'))app=true;sum.push(l+': '+words(td));
 item(!s.value?'−':s.getAttribute('data-was')?'↻':'+',l,words(td,true)+' → '+words(td),function(){back(td)})});

@@ -408,9 +408,9 @@ html.js .nojs{display:none!important}
 .matrix .grp-r th{background:var(--hover);text-align:left;font-size:12px;font-weight:600;color:var(--soft);padding:7px 12px}
 .matrix .grp-r span{position:sticky;left:12px}
 .matrix td.c{text-align:center}
-.cell{vertical-align:middle;width:100%;min-width:88px;height:40px;border-radius:8px;border:1px solid var(--line);background:transparent;display:inline-grid;place-items:center;cursor:pointer;color:var(--soft);position:relative;transition:background-color .15s,border-color .15s}
+.cell{contain:layout style;vertical-align:middle;width:100%;min-width:88px;height:40px;border-radius:8px;border:1px solid var(--line);background:transparent;display:inline-grid;place-items:center;cursor:pointer;color:var(--soft);position:relative;transition:background-color .15s,border-color .15s}
 .cell input{position:absolute;opacity:0;width:1px;height:1px}
-.cell .i-on{display:none}.cell:has(input:checked) .i-on{display:block}
+.cell .i-on{visibility:hidden}.cell:has(input:checked) .i-on{visibility:visible}
 .cell:hover{border-color:var(--ink)}
 .cell:has(input:checked),.ub.on{background:color-mix(in srgb,var(--ok) 16%,transparent);border-color:transparent;color:color-mix(in srgb,var(--ok) 75%,var(--ink))}
 .cell:has(input:focus-visible){outline:2px solid var(--info);outline-offset:2px}

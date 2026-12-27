@@ -12,6 +12,8 @@
   docs/en/security.md. **After a rollback to an older version** access given for a time is no longer closed by itself.
 - New notifications: a request (admins' group), an answer (the person), a lost device (critical, admins' group), each with a template.
 - The home page sends a strict Content-Security-Policy and cannot be framed.
+- The Access page answers a click about five times faster on a hub with many keys and sites.
+- Fixed: `wgctl-agent` could rarely miss the signal to stop, so that a restart or an update waited for a minute and a half.
 - Network map: servers stand on the inner orbit, between the locations; the outer one is for admin and client devices. Servers that do
   not fit there stay outside.
 - The "Turn on" button of a PC is blue.

@@ -4640,7 +4640,7 @@ def cmd_status(a):
         "expiring": [n for n, c in st["clients"].items() if c["status"] == "active" and c.get("autorevoke", True)
                      and not c.get("guest_until") and INACTIVE_DAYS - (now() - idle_from(c)) // 86400 <= WARN_DAYS],
         "guests": [n for n, c in st["clients"].items() if c["status"] != "revoked" and c.get("guest_until")],
-        "requests": [ask_view(st, r) for r in asks(st) if r["state"] == "open"],
+        "requests": [ask_view(st, r) for r in asks(st) if r["state"] == "open" and ask_alive(st, r)],
         "rotate_due": [n for n, c in st["clients"].items() if c["status"] == "active" and not c.get("guest_until")
                        and rotate_days(st) and (now() - c.get("rotated", c["created"])) // 86400 >= rotate_days(st)],
     }
@@ -8836,7 +8836,8 @@ def ask_view(st, r):
 
 def cmd_request_list(a):
     st = load()
-    out = [ask_view(st, r) for r in sorted(asks(st), key=lambda r: (r["state"] != "open", r["ts"] if r["state"] == "open" else -r["done"]))]
+    # one whose user, site or key has just been removed goes with the next check
+    out = [ask_view(st, r) for r in sorted((r for r in asks(st) if r["state"] != "open" or ask_alive(st, r)), key=lambda r: (r["state"] != "open", r["ts"] if r["state"] == "open" else -r["done"]))]
     if a.json:
         print(json.dumps(out, ensure_ascii=False))
         return

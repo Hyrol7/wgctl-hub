@@ -377,6 +377,12 @@ def test_panel_page(panel):
     # group admin only with a code
     c.req("POST", "/requests", {"csrf": tok, "act": "approve", "id": "1", "days": "7", "g": "admin"})
     assert "taras" not in hub.state()["sites"]["cams"]["sso_grants"]
+    hub.run("sso", "user", "set", "taras", "--role", "admin", "--display", "<b>Taras</b>")
+    time.sleep(3.2)
+    for g in ({}, {"g": "profile"}, {"g": ["viewer", "profile"]}):
+        c.req("POST", "/requests", {"csrf": tok, "act": "approve", "id": "1", "days": "7", **g})
+    assert "taras" not in hub.state()["sites"]["cams"]["sso_grants"], "as in the profile is admin too"
+    assert all("<b>Taras</b>" not in c.req("GET", u)[2] for u in ("/", "/requests"))
     c.req("POST", "/requests", {"csrf": tok, "act": "approve", "id": "1", "days": "7", "g": "viewer"})
     assert hub.state()["sites"]["cams"]["sso_grants"]["taras"]["role"] == "viewer"
     c.req("POST", "/requests", {"csrf": tok, "act": "refuse", "id": "2", "text": "--no"})
@@ -388,6 +394,26 @@ def test_panel_page(panel):
         assert c.req("POST", "/requests", {"csrf": tok, **bad})[0] == 400
     c.req("POST", "/requests", {"act": "refuse", "id": "1"})
     assert reqs(hub)[1]["state"] == "yes"
+
+
+def test_panel_page_when_the_site_the_key_or_the_user_is_gone(panel):
+    hub = panel.hub
+    hub.run("site", "add", "auth", "http://127.0.0.1:9091")
+    hub.run("site", "add", "cams", "http://127.0.0.1:8804")
+    hub.run("site", "add", "wiki", "http://127.0.0.1:8805")
+    for u in ("taras", "ira"):
+        hub.run("sso", "user", "add", u, "--password-stdin", input="correct horse battery\n")
+    hub.run("add", "tablet", "--sites", "nas")
+    hub.run("set", "tablet", "--owners", "taras")
+    hub.run("cloudflare", "--zone", "0123456789abcdef0123456789abcdef")
+    wgctl_cf(hub, "sso", "portal", "on")
+    c, _ = logged_in(panel)
+    put(hub, ("taras", "site", "cams"), ("taras", "lost", "tablet"), ("ira", "site", "wiki"))
+    for gone in (("site", "rm", "cams"), ("revoke", "tablet", "-y"), ("sso", "user", "rm", "ira")):
+        hub.run(*gone)
+        time.sleep(3.2)
+        assert [c.req("GET", u)[0] for u in ("/requests", "/")] == [200, 200], gone
+    assert not [r for r in reqs(hub).values() if r["state"] == "open"]
 
 
 def test_the_panel_cannot_take_from_the_spool():

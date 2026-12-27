@@ -481,7 +481,7 @@ def listener():
 
 def serve():
     srv, uids, slots = listener(), allowed_uids(), threading.BoundedSemaphore(MAX_CONN)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    # SIGTERM ends the process by itself: a handler in Python could miss it just before accept() and never stop
     log(f"wgctl-agent {VERSION}: listening, {len(ALLOW)} allowed operations, callers uid {sorted(uids)}")
 
     def work(conn):
