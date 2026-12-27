@@ -5,6 +5,9 @@
 - Network map: servers stand on the inner orbit, between the locations; the outer one is for admin and client devices. Servers that do
   not fit there stay outside.
 - The "Turn on" button of a PC is blue.
+- Settings: the buttons that delete a sign-in key are red, and the strip of address ranges no longer marks the numbers in use.
+- Phones and narrow windows: recent visits are a list of two lines, the roles of a new key stand one under another, two buttons of a card no
+  longer squeeze its title, long labels wrap instead of cutting the values, and the number ranges stand under the names of their groups.
 - Log: the filters stand in two rows, the days and their buttons in the second one.
 - Activity: keys (with locations and devices) and SSO accounts are never in one list. Each has its own matrix and its own bars, the filter
   has two groups, and recent visits show the key and the account in two columns. A key now counts everything opened through it, an account

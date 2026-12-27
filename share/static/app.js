@@ -342,7 +342,7 @@ d.addEventListener('click',function(ev){var b=ev.target.closest('[data-copy]');i
 
 /* ---- address ranges: the strip and the free numbers follow the typing, the hub checks again ---- */
 var ranges=function(f){var q;try{q=JSON.parse(f.getAttribute('data-ranges'))}catch(e){return}
-var own={},svg=$('.rng',f);$$('rect:not(.us)',svg).forEach(function(r){r.remove()});
+var own={},svg=$('.rng',f);$$('rect',svg).forEach(function(r){r.remove()});
 $$('input[type=text]',f).forEach(function(i){var bad='',all=0,free=0,p=i.name;
 i.value.replace(/–/g,'-').split(',').forEach(function(s){if(bad)return;var m=/^\s*(\d{1,3})\s*(?:-\s*(\d{1,3})\s*)?$/.exec(s),a=m&&+m[1],b=m&&+(m[2]||m[1]),n;if(!m||b<a){bad=q.t.form;return}
 for(n=a;n<=b&&!bad;n++){if(!q.allowed.some(function(x){return n>=x[0]&&n<=x[1]}))bad=q.t.out.replace('{0}',n);else if(own[n])bad=q.t.twice.replace('{0}',n).replace('{1}',q.names[own[n]]);else{own[n]=p;all++;if(q.used.indexOf(n)<0)free++}}

@@ -3378,9 +3378,9 @@ class H(http.server.BaseHTTPRequestHandler):
         rec, day = sorted(r["recent"][:25], key=lambda v: -v["from"]), lambda ts: datetime.fromtimestamp(ts, TZ).strftime("%d.%m")
         one = lambda w: f'<a href="{href(who=w)}">{e(name(w))}</a>' if w else '<span class="muted">-</span>'
         rows = "".join(f'<tr><td><time><b>{day(v["from"])}</b> {hm_of(v["from"])} - {hm_of(v["to"])}</time></td><td>{one(v["who"])}'
-                       + (f'<small class="us">SSO: {one("u:" + v["usr"])}</small>' if v["usr"] else "") + f'</td><td>{one(v["usr"] and "u:" + v["usr"])}'
+                       + (f'<small class="us">, SSO: {one("u:" + v["usr"])}</small>' if v["usr"] else "") + f'</td><td>{one(v["usr"] and "u:" + v["usr"])}'
                        + f'</td><td><a href="{href(site=v["site"])}">{e(v["site"])}</a></td><td>'
-                       + (f'<span class="pill bad">{T("відмова")}</span>' if v["n"] == v["denied"] else self.num(v["n"])) + "</td></tr>" for v in rec)
+                       + (f'<span class="pill bad">{T("відмова")}</span>' if v["n"] == v["denied"] else f'<small class="us">{T("запитів")} </small>' + self.num(v["n"])) + "</td></tr>" for v in rec)
         parts.append(self.card(T("Останні відвідування"), T("За сьогодні й учора. Запити з паузою до пів години рахуються як одне відвідування."),
                                f'<div class="table-container"><table class="table actr"><thead><tr><th>{T("Коли")}</th><th>{T("Ключ")}</th><th>{T("Акаунт SSO")}</th><th>{T("Сайт")}</th><th>{T("Запитів")}</th></tr></thead>'
                                f'<tbody>{rows}</tbody></table></div>' if rows else f'<p class="muted">{T("Сьогодні й учора нічого не відкривали.")}</p>',
@@ -5904,7 +5904,6 @@ class H(http.server.BaseHTTPRequestHandler):
             return ""
         lo, hi = book["allowed"][0][0], book["allowed"][-1][1]
         rects = "".join(f'<rect class="r-{p}" x="{a - lo}" width="{b - a + 1}" height="16"/>' for p, _ in self.POOLS for a, b in book["roles"][p])
-        rects += "".join(f'<rect class="us" x="{int(n) - lo + .2:.1f}" width=".6" y="4" height="8"/>' for n in book["used"] if lo <= int(n) <= hi)
         strip = f'<svg class="rng" viewBox="0 0 {hi - lo + 1} 16" preserveAspectRatio="none" role="img" aria-label="{T("Розподіл номерів")}">{rects}</svg>'
         rows, fields = "", ""
         for p, name in self.POOLS:
@@ -6163,7 +6162,7 @@ class H(http.server.BaseHTTPRequestHandler):
             rows = "".join(
                 f'<div class="ln"><span class="when">{icon("fingerprint")}{e(c.get("name", ""))}</span>'
                 f'<span class="muted">{T("додано {0}, використано {1}", fmt_ts(c.get("added")), ago(c.get("used")))}</span>'
-                f'<details class="rm"><summary class="btn" data-variant="outline" data-size="sm">{T("Видалити")}</summary>'
+                f'<details class="rm"><summary class="btn" data-variant="outline" data-tone="bad" data-size="sm">{T("Видалити")}</summary>'
                 f'<form method="post" data-confirm="{e(T("Видалити ключ «{0}»? Увійти ним більше не вийде.", c.get("name", "")))}">{cs}'
                 f'<input type="hidden" name="act" value="wa_rm"><input type="hidden" name="id" value="{e(c["id"])}">'
                 f'{self.code_field(f"rm{i}", True)}<div class="row"><button class="btn" data-tone="bad">{T("Видалити ключ")}</button></div>'
