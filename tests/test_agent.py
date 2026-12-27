@@ -21,6 +21,7 @@ check = A["check"]
     ["status", "--json"], ["list", "--json"], ["show", "phone", "--json"], ["log", "-n", "15", "--client", "phone", "--json"],
     ["qr", "phone", "--svg"], ["history", "rx:phone,tx:phone", "--range", "7d", "--json"],
     ["add", "pc", "--note=--admin", "--sites", "nas,git", "--hours", "4"],
+    ["add", "pc", "--ip", "77"], ["move", "pc", "--ip", "77"], ["addresses", "--json"],
     ["set", "pc", "--note=", "--notes=a\nb", "--autorevoke", "off", "--owner-add=anna", "--owner-add=bob"],
     ["revoke", "pc", "-y"], ["rename", "pc", "laptop"], ["disable", "pc", "--reason", "suspicious"],
     ["location", "set", "home", "--sites=nas", "--panel", "on"], ["location", "conf", "home", "--format", "mikrotik"],
@@ -50,7 +51,7 @@ def test_stdin_where_the_command_reads_it(argv, stdin):
     ["geo", "update"], ["notify", "clear"], ["notify", "flush"], ["report"], ["sso", "--backend", "127.0.0.1:9999"],
     ["sso", "--backend=127.0.0.1:9999"], ["sso", "user", "import", "--force"],
     # options the panel never passes, abbreviations argparse would expand
-    ["sso", "--back=1.2.3.4:1"], ["add", "pc", "--ip", "5"], ["add", "pc", "--qr"], ["set", "pc", "--sites", "*"],
+    ["sso", "--back=1.2.3.4:1"], ["add", "pc", "--key", "x"], ["add", "pc", "--qr"], ["set", "pc", "--sites", "*"],
     ["list", "--all"], ["show", "pc", "--js"], ["access", "apply", "--dry-run"],
     # argv injection: a positional that is really an option, a value that is the next option, "--" tricks
     ["set", "--admin", "on"], ["show", "-y"], ["set", "pc", "--note", "--admin=on"], ["revoke", "pc", "-y=1"],

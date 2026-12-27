@@ -14,7 +14,7 @@ A key is one WireGuard config for one device. Names: lowercase Latin letters, di
 | `server` | `.20–.50` | a device that hosts sites; no auto-revoke |
 | `client` | `.51–.250` | a person or someone else's computer, guests; an explicit site list only |
 
-The `[roles]` section of `config.toml` sets the ranges (`admin = "10-19"` and so on). A new key gets the first free address of its range. The panel shows the role on the key card, in the Overview filters and as the ring colour on the map. Keys created before roles get one automatically: admin if they had panel access, server if a site or TCP service lives on them, client otherwise.
+The `[roles]` section of `config.toml` sets the ranges (`admin = "10-19"` and so on). A new key gets the first free address of its range; another number can be chosen in the panel form or with `--ip N`. `wgctl addresses` shows the numbers taken and free. A deleted key frees its number at once, a disabled one keeps it. A number that a site or a service still points to is not given to a new key until they are changed. The panel shows the role on the key card, in the Overview filters and as the ring colour on the map. Keys created before roles get one automatically: admin if they had panel access, server if a site or TCP service lives on them, client otherwise.
 
 ```bash
 sudo wgctl add iphone-olena --sites nas,photos --phone +15551234567 --qr

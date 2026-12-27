@@ -227,22 +227,41 @@ def test_roles_in_panel(panel):
     cl = panel.hub.state()["clients"]["pi_4b"]
     assert (cl["role"], cl["ip"], cl["admin"]) == ("server", "10.77.0.20", False)
     _, _, t, _ = c.req("GET", "/c/pi_4b")
-    assert "Role and name" in t and "10.77.0.20" in t
+    assert "Name, role and address" in t and "10.77.0.20" in t
+    ids = re.findall(r' id="([^"]+)"', t)
+    assert len(ids) == len(set(ids)) and {"edit", "term", "conf", "remove", "ssh"} <= set(ids)
     _, _, t, _ = c.req("GET", "/keys?f=server")
-    keys = t.split('<div class="keys">', 1)[1]
+    keys = t.split("<table", 1)[1].split("</table>", 1)[0]
     assert 'href="/c/pi_4b"' in keys and 'href="/c/phone"' not in keys
     _, _, t, _ = c.req("GET", "/")
     assert "r-server" in t and "r-admin" in t, "device rings are coloured by role"
-    c.req("POST", "/c/pi_4b", {"csrf": tok, "act": "role", "role": "client"})
-    assert panel.hub.state()["clients"]["pi_4b"]["role"] == "client"
-    _, _, t, _ = c.req("GET", "/c/pi_4b")
-    assert "Move to the role" in t, "10.77.0.20 is outside the client range"
-    c.req("POST", "/c/pi_4b", {"csrf": tok, "act": "move"})
-    assert panel.hub.state()["clients"]["pi_4b"]["ip"] == "10.77.0.51"
-    _, loc, _, _ = c.req("POST", "/c/pi_4b", {"csrf": tok, "act": "rename", "new": "Pi-Bot"})
+    c.req("POST", "/c/pi_4b", {"csrf": tok, "act": "save", "role": "client", "ip": "77", "new": "pi_4b"})
+    cl = panel.hub.state()["clients"]["pi_4b"]
+    assert (cl["role"], cl["ip"]) == ("client", "10.77.0.77")
+    _, loc, _, _ = c.req("POST", "/c/pi_4b", {"csrf": tok, "act": "save", "new": "Pi-Bot"})
     assert loc == "/c/pi-bot" and "pi-bot" in panel.hub.state()["clients"]
-    c.req("POST", "/c/pi-bot", {"csrf": tok, "act": "role", "role": "admin"})
+    c.req("POST", "/c/pi-bot", {"csrf": tok, "act": "save", "role": "admin"})
     assert panel.hub.state()["clients"]["pi-bot"]["role"] == "client", "admin only through the code-protected button"
+
+
+def test_address_of_a_new_key(panel):
+    """The number is chosen in the form; a taken one, one of another role or one a site still points to is refused."""
+    c, tok = logged_in(panel)
+    new = {"csrf": tok, "kind": "perm", "role": "client", "autorevoke": "1"}
+    assert c.req("POST", "/keys/new", {**new, "name": "tv", "ip": "77"})[1] == "/c/tv"
+    assert panel.hub.state()["clients"]["tv"]["ip"] == "10.77.0.77"
+    for ip in ("77", "12", "abc"):
+        st, loc, t, _ = c.req("POST", "/keys/new", {**new, "name": "tv2", "ip": ip})
+        assert loc != "/c/tv2" and "tv2" not in panel.hub.state()["clients"], ip
+    c.req("POST", "/sites", {"csrf": tok, "name": "cast", "backend": "http://10.77.0.77:8008"})
+    _, _, t, _ = c.req("GET", "/c/tv")
+    assert "cast" in t.split('id="remove"', 1)[1].split("</dialog>", 1)[0], "deleting names the sites that run on the device"
+    c.req("POST", "/c/tv", {"csrf": tok, "act": "revoke", "code": panel.code()})
+    assert panel.hub.state()["clients"]["tv"]["status"] == "revoked"
+    c.req("POST", "/keys/new", {**new, "name": "tv2", "ip": "77"})
+    assert "tv2" not in panel.hub.state()["clients"], "requests to cast would reach the new device"
+    panel.hub.run("site", "rm", "cast")
+    assert c.req("POST", "/keys/new", {**new, "name": "tv2", "ip": "77"})[1] == "/c/tv2", "the number is free again"
 
 
 def test_underscore_key_on_site_and_log_pages(panel):
@@ -271,16 +290,16 @@ def test_server_ssh_toggle_on_key_page(panel):
     panel.hub.run("add", "pi", "--role", "server")
     c, tok = logged_in(panel)
     st, _, body, _ = c.req("GET", "/c/pi")
-    assert "Turn on SSH for admins" in body
+    assert 'href="#ssh"' in body and 'value="ssh_on"' in body
     assert c.req("POST", "/c/pi", {"act": "ssh_on", "sport": "2222", "csrf": tok})[0] == 303
     sv = panel.hub.state()["services"]["pi-ssh"]
     assert (sv["target_port"], sv["admins"]) == (2222, True)
     _, _, body, _ = c.req("GET", "/c/pi")
-    assert "Turn off SSH for admins" in body and "pi-ssh." in body
+    assert 'value="ssh_off"' in body and "pi-ssh." in body
     assert c.req("POST", "/c/pi", {"act": "ssh_off", "csrf": tok})[0] == 303
     assert "pi-ssh" not in panel.hub.state()["services"]
     _, _, body, _ = c.req("GET", "/c/phone")                  # an admin key has no such block
-    assert "<h3>SSH for admins" not in body
+    assert "SSH for admins" not in body
 
 
 def test_sites_page_sso_filters_and_add_form(panel):
@@ -491,7 +510,7 @@ def test_navigation_and_new_pages(panel):
     for href in ("/", "/locations", "/keys", "/sites", "/services", "/users", "/access", "/settings"):
         assert f'href="{href}"' in nav, href
     assert 'href="/keys" class=on aria-current=page' in nav
-    assert 'href="/c/phone"' in t and 'href="/keys/new"' in t
+    assert 'href="/c/phone"' in t and 'href="#new"' in t and 'action="/keys/new"' in t
     st, _, t, _ = c.req("GET", "/c/phone")
     assert 'href="/access?tab=keys&amp;q=phone"' in t and 'name="act" value="sites"' not in t, "site rights moved off the key page"
     st, loc, _, _ = c.req("GET", "/c/phone/access")

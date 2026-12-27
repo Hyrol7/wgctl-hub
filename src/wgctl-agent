@@ -84,6 +84,7 @@ ALLOW = {
     ("location", "list"): Spec(opts=J),
     ("location", "conf"): Spec(NAME, {"--format": V}),
     ("tcp", "list"): Spec(opts=J),
+    ("addresses",): Spec(opts=J),
     ("sso",): Spec(opts=J),                                   # never --backend: the portal address stays SSH-only
     ("sso", "user", "list"): Spec(opts=J),
     ("sso", "oidc"): Spec(opts=J),
@@ -91,10 +92,10 @@ ALLOW = {
     ("notify", "groups"): Spec(opts=J),
     # keys
     ("add",): Spec(NAME, {"--note": V, "--sites": V, "--phone": V, "--hours": V, "--expires": V,
-                          "--no-autorevoke": B, "--admin": B, "--role": V}),
+                          "--no-autorevoke": B, "--admin": B, "--role": V, "--ip": V}),
     ("set",): Spec(NAME, {"--note": V, "--notes": V, "--phone": V, "--expires": V, "--autorevoke": V, "--ssh": V,
                           "--role": V, "--admin": V, "--owner-add": M, "--owner-rm": M}),
-    ("move",): Spec(NAME),
+    ("move",): Spec(NAME, {"--ip": V}),
     ("rename",): Spec((2, 2)),
     ("revoke",): Spec(NAME, {"-y": B}),
     ("disable",): Spec(NAME, {"--reason": V}),
