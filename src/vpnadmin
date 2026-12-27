@@ -5990,7 +5990,7 @@ class H(http.server.BaseHTTPRequestHandler):
         ask = self.bform(s, "check_new", T("Перевірити зараз"), "sm")
         if new:
             kind = f' <span class="pill warn">{T("пререліз")}</span>' if new["pre"] else ""
-            notes = f'<details class="more" open><summary>{T("Що нового")}</summary><div class="notes">{self.notes_html(new["notes"])}</div></details>' if new.get("notes") else ""
+            notes = f'<details class="more" open><summary>{T("Що нового")}</summary><div class="news">{self.notes_html(new["notes"])}</div></details>' if new.get("notes") else ""
             card = self.card(T("Версія {0}", e(new["version"])) + kind, T("Вийшла {0}.", ".".join(reversed(new["date"].split("-")))) if new.get("date") else "",
                              f'<p>{T("Хаб сам зробить копію, встановить версію і перевірить, чи все працює. Якщо ні, поверне {0}.", VERSION)}</p>{notes}',
                              "" if going else ask + self.go("#install", T("Встановити"), "add"))

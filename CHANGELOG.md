@@ -10,6 +10,8 @@
   longer squeeze its title, long labels wrap instead of cutting the values, and the number ranges stand under the names of their groups.
 - The pages shown instead of a site (no access, not found, access off, site down) have the look of the panel, light or dark as on the
   device, a small moving picture for every reason and a button to the main page (while `wgctl sso portal` is on).
+- Templates: the headings of the list stand out from the templates under them.
+- Fixed: the time in "Recent notifications" was split into two lines since 1.24.0.
 - Log: the filters stand in two rows, the days and their buttons in the second one.
 - Activity: keys (with locations and devices) and SSO accounts are never in one list. Each has its own matrix and its own bars, the filter
   has two groups, and recent visits show the key and the account in two columns. A key now counts everything opened through it, an account
