@@ -27,6 +27,7 @@ sudo wgctl location conf home --format wg        # файл WireGuard для б�
 | `wgctl location set home --networks 192.168.1.0/24,192.168.2.0/24 --title "Дім" --note "…"` | змінити мережі, назву, примітку |
 | `wgctl location set home --sites nas,photos` | сайти, які може відкривати вся мережа локації (див. крок 4 нижче) |
 | `wgctl location set home --panel on` | мережі локації можна відкривати панель |
+| `wgctl location rename home flat` | інше ім'я латиницею; ключі, адреса й мережі лишаються |
 | `wgctl location reissue home` | нові ключі роутера (старий конфіг перестає працювати) |
 | `wgctl location rm home` | видалити локацію |
 | `wgctl location adopt home` | роутер, доданий вручну у `wg0.conf` до того, як wgctl почав керувати локаціями: взяти під керування (ключі не змінюються) |
@@ -111,6 +112,7 @@ sudo wgctl location device-add home laptop --ip 192.168.1.20 --pinned   # --pinn
 sudo wgctl location device-check home laptop
 sudo wgctl location device-set home laptop --sites nas,photos   # свої сайти, незалежно від сайтів локації
 sudo wgctl location device-set home laptop --admin on           # панель; лише після device-check
+sudo wgctl location device-rename home laptop studio           # інше ім'я; адреса й доступи лишаються
 ```
 
 Адреса слабша за ключ WireGuard: хтось у тій самій мережі може підробити і IP, і MAC. Тому такий пристрій не отримує доступу до SSH хаба, а зміна адреси знімає перевірку й доступ до панелі. Для повної довіри дайте пристрою власний ключ. Правило брандмауера хаба для таких пристроїв живе в ланцюгу `wgctl_tcp`; якщо панель попросить, один раз виконайте `sudo wgctl tcp setup`.

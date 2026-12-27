@@ -27,6 +27,7 @@ Networks must be private IPv4 ranges that do not overlap the VPN, another locati
 | `wgctl location set home --networks 192.168.1.0/24,192.168.2.0/24 --title "Home" --note "…"` | change networks, title, note |
 | `wgctl location set home --sites nas,photos` | sites the whole location network may open (see step 4 below) |
 | `wgctl location set home --panel on` | the location network may open the panel |
+| `wgctl location rename home flat` | another short name; keys, address and networks stay |
 | `wgctl location reissue home` | new router keys (the old config stops working) |
 | `wgctl location rm home` | delete the location |
 | `wgctl location adopt home` | a router added by hand to `wg0.conf` before wgctl managed locations: take it over (keys stay) |
@@ -111,6 +112,7 @@ Then open `https://device-check.<domain>` on the device: the page shows which ad
 sudo wgctl location device-check home laptop
 sudo wgctl location device-set home laptop --sites nas,photos   # its own sites, whatever the location may open
 sudo wgctl location device-set home laptop --admin on           # the panel; only after device-check
+sudo wgctl location device-rename home laptop studio           # another name; the address and rights stay
 ```
 
 An address is weaker than a WireGuard key: someone on the same network can fake both the IP and the MAC. So such a device gets no access to the hub's SSH, and a new address removes the check and the panel access. For full trust give the device a key of its own. The hub's firewall rule for these devices lives in the `wgctl_tcp` chain; if the panel asks for it, run `sudo wgctl tcp setup` once.

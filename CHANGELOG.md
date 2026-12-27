@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.20.0
+
+- **Every page has one layout**: the name, a mark when something needs a look (it opens the filter that shows it), one line of
+  description, tiles with the main numbers, then one row with filters on the left and the search on the right. A narrow screen
+  puts them on several rows. Page names are the same as in the menu.
+- Locations, services and SSO users have filters and a search; the search is always there, whatever the filter.
+- The log searches the text of events as you type, 2000 events back, not only by the name of a key.
+- **Locations**: networks and addresses are one column that says what each address is; the title, the short name and the
+  description are shown together. A narrow place shows less: the
+  name, the state and what does not answer.
+- **The page of a location** is three groups, each with a line about what it is for: what is in the network (connection, sites and
+  services, devices), access (sites the whole network may open, this panel) and the router (names and addresses, config, danger
+  zone). Every form opens in a window. Opening the panel to the whole network of a location is an action of its own and needs a
+  code or a key; saving names no longer touches it.
+- **Rename a location or a device in it**: the title, the short name and the description, in the panel or with
+  `wgctl location rename home flat` and `wgctl location device-rename home laptop studio`. Keys, addresses, rights and charts
+  stay, nothing changes on the router. A device now has a description: `wgctl location device-set home laptop --note "Desk"`.
+- **WG keys** are a table like locations: name and role, state, address, sites, traffic, days to auto-revoke. A phone shows only the
+  name, the role with the number, and the state. **The page of a key** is three groups: the device, access and the key itself.
+- **Choose the address of a new key**: its last number, within the range of the role. The panel says at once whether it is free and
+  offers the nearest free ones. An existing key can get another number too (its device then needs the new config).
+  `wgctl addresses` lists the ranges and the numbers taken.
+- Deleting a key frees its number at once; a disabled key keeps it. A number that a site or a service still points to is not given
+  to another key, so requests never reach someone else's device; the deletion window names those sites.
+- A device of a location has the same three groups: the address, access and the device itself.
+- The key you are connected with now is marked before you disable or delete it. A refused form of a new key keeps the chosen sites.
+  Changing the role of a key does not change its address by itself.
+
 ## 1.19.0
 
 - **Overview** keeps general facts at the top: devices, locations, sites, the certificate and four tiles of the server.

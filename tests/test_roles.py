@@ -104,3 +104,39 @@ def test_rename_keeps_keys_and_address(hub_en):
     hub_en.run("add", "phone")
     assert hub_en.run("rename", "phone", "macbook_m2", ok=False).returncode != 0
     assert hub_en.run("rename", "phone", "home", ok=False).returncode != 0, "a location's name"
+
+
+def test_choice_of_an_address(hub_en):
+    """A number is chosen by hand, a disabled key keeps its own, a deleted key frees it, unless something still points there."""
+    h = hub_en
+
+    def book():
+        return json.loads(h.run("addresses", "--json").stdout)
+
+    h.run("add", "tab", "--ip", "77")
+    assert h.state()["clients"]["tab"]["ip"] == "10.77.0.77" and book()["used"]["77"] == "tab"
+    assert h.run("add", "two", "--ip", "77", ok=False).returncode != 0
+    h.run("disable", "tab")
+    assert book()["used"]["77"] == "tab" and h.run("add", "two", "--ip", "77", ok=False).returncode != 0
+    h.run("revoke", "tab", "-y")
+    assert "77" not in book()["used"]
+    h.run("add", "two", "--ip", "77")
+    # a site lived on the device: its number is not given to another one
+    h.run("add", "box", "--role", "server")
+    ip = h.state()["clients"]["box"]["ip"]
+    n = ip.rsplit(".", 1)[1]
+    h.run("site", "add", "films", f"http://{ip}:8096")
+    assert json.loads(h.run("show", "box", "--json").stdout)["hosted"] == ["films"]
+    h.run("revoke", "box", "-y")
+    assert book()["held"] == {n: ["films"]}
+    r = h.run("add", "nas2", "--role", "server", "--ip", n, ok=False)
+    assert r.returncode != 0 and "films" in r.stderr
+    h.run("add", "nas2", "--role", "server")
+    assert h.state()["clients"]["nas2"]["ip"] != ip, "nor is it picked by itself"
+    h.run("add", "box", "--role", "server", "--ip", n)
+    assert h.state()["clients"]["box"]["ip"] == ip, "the same key may take its number back"
+    h.run("revoke", "box", "-y")
+    h.run("site", "rm", "films", "-y", ok=False)
+    h.run("site", "rm", "films", ok=False)
+    assert book()["held"] == {}
+    assert "client" in h.run("addresses").stdout
