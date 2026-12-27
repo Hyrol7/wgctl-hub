@@ -1259,6 +1259,7 @@
  "На VPS виконайте: sudo systemctl restart wg-quick@wg0": "On the VPS run: sudo systemctl restart wg-quick@wg0",
  "На VPS виконайте: sudo systemctl restart wgctl-monitor.timer": "On the VPS run: sudo systemctl restart wgctl-monitor.timer",
  "На VPS виконайте: sudo systemctl restart {0}": "On the VPS run: sudo systemctl restart {0}",
+ "На головну {0}": "Go to {0}",
  "На головній": "Home page",
  "На зв'язку": "Connected",
  "На пристрої відкрийте WireGuard і перейдіть до редагування тунелю.": "On the device open WireGuard and edit the tunnel.",

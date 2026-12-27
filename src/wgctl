@@ -1153,31 +1153,71 @@ STUBS = {
 }
 
 
-def stub_html(title, text):
+STUB_CSS = """
+:root{--bg:#f5f5f5;--card:#fff;--ink:#111;--soft:#63636b;--line:#e2e2e4;--ghost:#c9c9ce;--bad:#c81e1e;--warn:#b45309;--ok:#15803d}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0b0c;--card:#161617;--ink:#f4f4f5;--soft:#a1a1aa;--line:#2c2c2f;--ghost:#4a4a50;--bad:#f87171;--warn:#fbbf24;--ok:#4ade80}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:16px}
+main{width:100%;max-width:440px;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:24px;text-align:center}
+.k{display:flex;align-items:center;justify-content:center;gap:10px;font-weight:650;font-size:15px;margin:0}.k i{flex:none;width:28px;height:28px;border-radius:8px;background:var(--ink);color:var(--card);display:grid;place-items:center}.k svg{width:17px;height:17px}
+h1{font-size:23px;line-height:1.25;font-weight:650;letter-spacing:-.015em;margin:18px 0 8px}p{margin:0;color:var(--soft);overflow-wrap:break-word}.k{color:var(--ink)}
+.go{display:inline-flex;align-items:center;min-height:44px;max-width:100%;margin-top:20px;padding:9px 18px;border-radius:11px;background:var(--ink);color:var(--card);font-weight:600;font-size:15px;text-decoration:none;overflow-wrap:anywhere}.go:hover{opacity:.86}.go:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.art{display:block;width:100%;height:auto;margin:16px 0 0}.art *{transform-box:fill-box;transform-origin:center}
+.f{fill:var(--ink)}.c{fill:var(--card)}.o{fill:none;stroke:var(--ink);stroke-width:5;stroke-linecap:round;stroke-linejoin:round}.l{fill:none;stroke:var(--line);stroke-width:3;stroke-linecap:round}
+"""
+# One picture for every reason, drawn and moved by CSS alone: (its styles, its drawing)
+STUB_ART = {
+    "lock": ("""
+.h{stroke-width:7;transform-origin:50% 100%;animation:h 3.4s cubic-bezier(.5,0,.3,1.3) infinite}@keyframes h{0%,8%,100%{transform:translateY(-13px)}22%,92%{transform:none}}
+.s{animation:s 3.4s ease-in-out infinite}@keyframes s{0%,44%,64%,100%{transform:none}48%{transform:translateX(-6px)}52%{transform:translateX(6px)}56%{transform:translateX(-5px)}60%{transform:translateX(4px)}}
+.r{fill:none;stroke:var(--bad);stroke-width:2;opacity:0;animation:r 3.4s ease-out infinite}@keyframes r{0%,20%{opacity:0;transform:scale(.7)}26%{opacity:.5}58%,100%{opacity:0;transform:scale(1.2)}}
+.b{fill:var(--bad)}
+""", '<circle class="r" cx="160" cy="70" r="52"/><g class="s"><path class="o h" d="M140 62V46a20 20 0 0 1 40 0v16"/><rect class="f" x="126" y="60" width="68" height="54" rx="13"/>'
+             '<path class="b" d="M160 76.500a6.500 6.500 0 0 1 2.500 12.500v8a2.500 2.500 0 0 1-5 0v-8a6.500 6.500 0 0 1 2.500-12.500z"/></g>'),
+    "search": ("""
+.w{fill:none;stroke:var(--ghost);stroke-width:2.5}.d{fill:var(--ghost)}.e{stroke-dasharray:7 7;animation:e 1.4s linear infinite}@keyframes e{to{stroke-dashoffset:-14}}
+.m{animation:m 5s ease-in-out infinite}@keyframes m{0%,100%{transform:translate(-62px,-8px)}28%{transform:translate(18px,-14px)}52%{transform:translate(34px,16px)}76%{transform:translate(-40px,18px)}}
+.q{font-size:22px;font-weight:700;fill:var(--soft);text-anchor:middle}
+""", '<rect class="w" x="86" y="18" width="148" height="98" rx="12"/><path class="l" d="M86 38h148"/><circle class="d" cx="99" cy="28" r="3"/><circle class="d" cx="110" cy="28" r="3"/><circle class="d" cx="121" cy="28" r="3"/>'
+               '<path class="l e" d="M104 58h70M104 76h100M104 94h54"/><g class="m"><circle class="c" cx="160" cy="72" r="19"/><circle class="o" cx="160" cy="72" r="19"/><path class="o" d="M174 86l15 15"/><text class="q" x="160" y="80">?</text></g>'),
+    "switch": ("""
+.t{fill:var(--ghost);animation:t 3.2s infinite}@keyframes t{0%,12%,100%{fill:var(--ok)}30%,88%{fill:var(--ghost)}}
+.n{transform:translateX(-52px);animation:n 3.2s cubic-bezier(.5,0,.3,1) infinite}@keyframes n{0%,12%,100%{transform:none}30%,88%{transform:translateX(-52px)}}
+""", '<rect class="t" x="104" y="36" width="112" height="60" rx="30"/><circle class="c n" cx="186" cy="66" r="23"/>'),
+    "plug": ("""
+.a{animation:a 2.6s ease-in-out infinite}@keyframes a{0%,100%{transform:translateX(-7px)}50%{transform:translateX(5px)}}.a .l,.z .l{stroke:var(--ink)}
+.z{animation:z 2.6s ease-in-out infinite}@keyframes z{0%,100%{transform:translateX(7px)}50%{transform:translateX(-5px)}}
+.g{stroke:var(--card)}.x{stroke:var(--warn);stroke-width:2.5;opacity:0;animation:x 2.6s ease-in-out infinite}@keyframes x{0%,34%,66%,100%{opacity:0}50%{opacity:1}}
+""", '<g class="a"><path class="l" d="M30 66h70"/><rect class="f" x="98" y="46" width="34" height="40" rx="9"/><path class="o" d="M134 57h11M134 75h11"/></g>'
+             '<g class="z"><path class="l" d="M222 66h68"/><rect class="f" x="176" y="40" width="46" height="52" rx="11"/><path class="o g" d="M178 57h9M178 75h9"/></g><path class="o x" d="M160 30v-12M147 34l-7-9M173 34l7-9"/>'),
+}
+STUB_PICTURE = {"noaccess": "lock", "ssodeny": "lock", "notfound": "search", "disabled": "switch", "unavailable": "plug"}
+
+
+def stub_html(title, text, art="", home=False):
+    """A page the hub shows instead of a site. Everything is inside it: any address of the site answers with this file."""
+    css, pic = STUB_ART.get(art, ("", ""))
+    pic = pic and f'<svg class="art" viewBox="0 0 320 130" aria-hidden="true">{pic}</svg>\n'
+    css += "@media (prefers-reduced-motion:reduce){.art *{animation:none}}\n" if pic else ""
+    link = f'\n<a class="go" href="https://{DOMAIN}/">{T("На головну {0}", DOMAIN)}</a>' if home else ""
     return f"""<!doctype html>
 <html lang="{LANG}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
 <title>{title} · {html.escape(BRAND)}</title>
-<style>
-:root{{--bg:#EEF0F7;--card:#fff;--fg:#1E1B4B;--muted:#636A8A;--accent:#3B2FC9}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#121329;--card:#1C1E3A;--fg:#ECEBFF;--muted:#A3A6C6;--accent:#7C74FF}}}}
-*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:16px}}
-main{{max-width:440px;width:100%;background:var(--card);border-radius:24px;padding:28px}}
-.k{{display:flex;align-items:center;gap:10px;font-weight:700;margin:0 0 14px}}
-.k::before{{content:"";width:14px;height:14px;border-radius:50%;background:var(--accent)}}
-h1{{font-size:22px;font-weight:650;margin:0 0 10px;letter-spacing:-.02em}}p{{margin:0;color:var(--muted)}}
-</style></head><body><main>
-<p class="k">{html.escape(BRAND)}</p><h1>{title}</h1><p>{text}</p>
+<style>{STUB_CSS}{css}</style></head><body><main>
+<p class="k"><i>{PORTAL_LOGO}</i>{html.escape(BRAND)}</p>
+{pic}<h1>{title}</h1><p>{text}</p>{link}
 </main></body></html>
 """
 
 
-def write_stubs():
+def write_stubs(st):
+    """The link to the main page is there only while that page is on (wgctl sso portal on)."""
     os.makedirs(STUB_DIR, exist_ok=True)
     os.chmod(STUB_DIR, 0o755)
     for name, (title, text) in STUBS.items():
-        write_file(f"{STUB_DIR}/{name}.html", stub_html(title, text), 0o644)
+        write_file(f"{STUB_DIR}/{name}.html", stub_html(title, text, STUB_PICTURE.get(name, ""), portal_on(st) and name in STUB_PICTURE), 0o644)
 
 
 def stub_lines(page, code, indent):
@@ -1440,7 +1480,7 @@ def caddy_log_owner():
 
 
 def apply_caddy(st):
-    write_stubs()
+    write_stubs(st)
     write_portal(st)
     write_sso_users(st)
     new = render_caddy(st)
@@ -2023,8 +2063,9 @@ def cmd_config(a):
         with Lock():
             set_config_value("panel", "brand", name)
             BRAND = name
-            write_stubs()                       # pages that carry the name
-            write_portal(load())
+            st = load()
+            write_stubs(st)                     # pages that carry the name
+            write_portal(st)
         log(T("EVENT:info Назва хаба: {0}", name))
     if a.ranges is not None:
         set_ranges(a.ranges)

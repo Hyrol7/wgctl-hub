@@ -63,7 +63,7 @@ The site is `https://nas.<domain>`. A backend is always an IPv4 address (no host
 
 The Sites page has a table for every place: a location, a device, the VPS, the internet. In the form of a new site choose the place and type the address; the panel says at once whether it answers.
 
-A key without access to a site sees a friendly "no access" page; a site whose backend is down shows "Site temporarily unavailable".
+A key without access to a site sees a friendly "no access" page; a site whose backend is down shows "Site temporarily unavailable". While the SSO main page is on, these pages have a button to it.
 
 ### External backend
 
