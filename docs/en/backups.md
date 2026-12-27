@@ -17,7 +17,7 @@ sudo wgctl backup init
 ## What happens daily
 
 - a file `/var/backups/wgctl/wgctl-YYYYMMDD-HHMM.tar.gz.age` is created; the last 14 are kept;
-- if Signal is set up, the file is sent to the admins when the configuration changed, and at least once a week;
+- if Signal is set up, the file is sent to the admins' group when the configuration changed, and at least once a week;
 - if there was no backup for 36 hours, the server page and a notification say so.
 
 ```bash

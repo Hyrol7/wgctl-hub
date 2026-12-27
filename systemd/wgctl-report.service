@@ -3,4 +3,4 @@ Description=wgctl: daily report to administrators
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/wgctl report
+ExecStart=/usr/local/sbin/wgctl report --due

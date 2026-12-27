@@ -42,7 +42,7 @@ sudo wgctl show iphone-olena
 
 **Auto-revoke.** A key that has not connected for 60 days (`policy.inactive_days`) is revoked; the user and admins get a warning 7 days before. Turn it off per key with `--no-autorevoke` or `--autorevoke off`.
 
-**The hub's name** (menu, browser tab, sign-in page, SSO home page, notifications): Settings → Name and language, or `sudo wgctl config --brand "My VPN"`; after the command restart the panel: `sudo systemctl restart vpnadmin`.
+**The hub's name** (menu, browser tab, sign-in page, SSO home page, notifications): Settings → *General*, or `sudo wgctl config --brand "My VPN"`; after the command restart the panel: `sudo systemctl restart vpnadmin`.
 
 **Key rotation.** After `rotate_days` (default 180) the panel marks the key "time to rotate the key" and a reminder is sent. Change the period: `sudo wgctl config --rotate-days 90` (0 = off).
 

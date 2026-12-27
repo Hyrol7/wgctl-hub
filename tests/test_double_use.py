@@ -90,7 +90,7 @@ def test_travel_between_trusted_networks():
     now = int(time.time())
     ua = {"ts": now - 2400, "ip": "203.0.113.5", "cc": "UA", "org": "Home Net", "lat": 48.5, "lon": 35.9}
     de = {"ts": now, "ip": "198.51.100.9", "cc": "DE", "org": "Sat GmbH", "lat": 50.3, "lon": 8.5}
-    key = lambda **kw: {"countries": ["UA", "DE"], "trusted_orgs": [], **kw}
+    key = lambda **kw: {"ip": "10.77.0.50", "countries": ["UA", "DE"], "trusted_orgs": [], **kw}
     c, ev = key(), []
     m["geo_rules"]("pc", c, de, ua, ev)
     assert c["suspect_kind"] == "travel" and {x["cc"] for x in c["suspect_from"]} == {"UA", "DE"} and ev
