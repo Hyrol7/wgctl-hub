@@ -427,7 +427,8 @@ def actor():
     if from_panel():
         m = re.fullmatch(r"([A-Za-z0-9._@+-]{0,64})\|([0-9a-fA-F.:]{0,45})", os.environ.get("WGCTL_ACTOR", ""))
         return ("panel", *m.groups()) if m else ("panel", "", "")
-    if os.environ.get("INVOCATION_ID") and not os.environ.get("SUDO_USER"):     # started by systemd: a timer or a unit
+    # started by systemd: a timer or a unit. A terminal opened inside a user's own unit has the variable too, but also a person
+    if os.environ.get("INVOCATION_ID") and not os.environ.get("SUDO_USER") and not (sys.stdin and sys.stdin.isatty()):
         return "hub", "", ""
     return "ssh", os.environ.get("SUDO_USER") or os.environ.get("LOGNAME") or "root", ""
 

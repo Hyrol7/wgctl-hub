@@ -48,6 +48,7 @@ class Hub:
                         WGCTL_SIGNAL_FAKE=str(root / "signal.jsonl"),
                         WGCTL_SHARE=str(REPO / "share"),
                         WGCTL_CONFIG=str(root / "etc/wgctl/config.toml"))
+        self.env.pop("INVOCATION_ID", None)             # a CI runner is a systemd service; the tests are a person at a terminal
 
     def run(self, *args, ok=True, input=None):
         r = subprocess.run([sys.executable, "-I", str(WGCTL), *args], env=self.env, input=input,

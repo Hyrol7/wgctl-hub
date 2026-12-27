@@ -253,3 +253,11 @@ def test_big_journal_is_fast_and_trimmed(hub_en):
     with db(h) as d:
         assert d.execute("SELECT MIN(ts) FROM j").fetchone()[0] >= now - 366 * 86400
         assert d.execute("SELECT COUNT(*) FROM objs WHERE id NOT IN (SELECT id FROM j)").fetchone()[0] == 0
+
+
+def test_a_timer_is_the_hub_itself(hub_en):
+    h = hub_en
+    h.env["INVOCATION_ID"] = "0" * 32
+    h.run("add", "phone")
+    x = page(h, "--client", "c/phone")["items"][0]
+    assert (x["src"], x["who"], x["cmd"]) == ("hub", "", "")
