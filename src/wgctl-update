@@ -114,7 +114,7 @@ finish() {                               # STATE [ERROR]
 
 check_services() {
   local bad=0
-  for s in wgctl-agent.socket vpnadmin caddy "wg-quick@$(python3 -c 'import tomllib;print(tomllib.load(open("'"$CONFIG"'","rb")).get("network",{}).get("interface","wg0"))')"; do
+  for s in wgctl-agent.socket wgctl-ask.socket vpnadmin caddy "wg-quick@$(python3 -c 'import tomllib;print(tomllib.load(open("'"$CONFIG"'","rb")).get("network",{}).get("interface","wg0"))')"; do
     if systemctl is-enabled --quiet "$s" 2>/dev/null && ! systemctl is-active --quiet "$s"; then
       warn "$s is not running: journalctl -u $s -n 50"; bad=1
     fi

@@ -2,6 +2,7 @@
 import json
 import os
 import runpy
+import re
 import shutil
 import socket
 import subprocess
@@ -210,27 +211,37 @@ def test_agent_socket_is_for_the_panel_group_only():
     assert a["ExecStart"] == ["/usr/local/sbin/wgctl-agent serve"] and "User" not in a
 
 
+def test_the_program_behind_the_public_page_is_shut_in():
+    s, u = unit("wgctl-ask.socket"), unit("wgctl-ask.service")
+    assert s["ListenStream"] == ["/run/wgctl-ask.sock"]
+    assert s["SocketUser"] == ["caddy"] and s["SocketGroup"] == ["root"] and s["SocketMode"] == ["0600"]
+    for k, v in {"DynamicUser": "yes", "PrivateNetwork": "yes", "RestrictAddressFamilies": "AF_UNIX", "CapabilityBoundingSet": "",
+                 "NoNewPrivileges": "yes", "ProtectSystem": "strict", "StateDirectory": "wgctl-ask"}.items():
+        assert u.get(k) == [v], k
+    assert "ReadWritePaths" not in u and "-/run/wgctl" in u["InaccessiblePaths"][0].split()
+
+
 @pytest.mark.skipif(not shutil.which("systemd-analyze"), reason="no systemd-analyze")
 def test_units_pass_systemd_analyze_verify():
     d = Path(tempfile.mkdtemp())
     try:
-        for n in ("vpnadmin.service", "wgctl-agent.service", "wgctl-agent.socket"):
+        units = ("vpnadmin.service", "wgctl-agent.service", "wgctl-agent.socket", "wgctl-ask.service", "wgctl-ask.socket",
+                 "wgctl-ask.path", "wgctl-ask-take.service")
+        for n in units:
             text = (REPO / "systemd" / n).read_text()
             # the programs are not installed here: point ExecStart at an executable that exists
-            text = text.replace("/usr/local/sbin/vpnadmin", sys.executable).replace("/usr/local/sbin/wgctl-agent", sys.executable)
+            text = re.sub(r"/usr/local/sbin/(vpnadmin|wgctl-agent|wgctl-ask|wgctl)\b", sys.executable, text)
             (d / n).write_text(text)
-        r = subprocess.run(["systemd-analyze", "verify", *(str(d / n) for n in ("vpnadmin.service", "wgctl-agent.service",
-                            "wgctl-agent.socket"))], capture_output=True, text=True)
-        bad = [l for l in (r.stderr + r.stdout).splitlines() if any(x in l for x in ("vpnadmin.service", "wgctl-agent"))]
+        r = subprocess.run(["systemd-analyze", "verify", *(str(d / n) for n in units)], capture_output=True, text=True)
+        bad = [l for l in (r.stderr + r.stdout).splitlines() if any(x in l for x in ("vpnadmin.service", "wgctl-agent", "wgctl-ask"))]
         assert not bad, bad
     finally:
         shutil.rmtree(d)
 
 
 def test_agent_version_matches_wgctl():
-    import re
     v = lambda p: re.search(r'^VERSION = "(.+)"$', p.read_text(), re.M).group(1)
-    assert v(AGENT) == v(WGCTL) == v(REPO / "src" / "vpnadmin")
+    assert v(AGENT) == v(WGCTL) == v(REPO / "src" / "vpnadmin") == v(REPO / "src" / "wgctl-ask")
 
 
 def test_compiled_copy_follows_the_script(hub_en, tmp_path):

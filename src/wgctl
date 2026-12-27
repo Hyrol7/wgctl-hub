@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import ssl
+import stat
 import subprocess
 import sys
 import tarfile
@@ -35,7 +36,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.24.0"
+VERSION = "1.25.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -128,6 +129,8 @@ SSO_OIDC_DROPIN = P("/etc/systemd/system/authelia.service.d/wgctl-oidc.conf")
 SSO_LOOK = P("/etc/authelia/wgctl-look.yml")                       # theme and asset_path, written by wgctl
 SSO_ASSETS = P("/etc/authelia/wgctl-assets")                       # logo.png and favicon.ico of the sign-in page
 PORTAL_DIR = P("/var/lib/wgctl/portal")
+ASK_DIR = P("/var/lib/private/wgctl-ask")            # requests from the home page, left there by wgctl-ask
+ASK_SOCK = "/run/wgctl-ask.sock"
 TEST_TLS = os.environ.get("WGCTL_TEST_TLS")          # e.g. "internal" in tests
 
 DOMAIN = cfg("network", "domain", "example.com")
@@ -273,6 +276,10 @@ GROUP_RE = re.compile(r"[A-Za-z0-9+/_-]{20,64}={0,2}")
 # ---- small helpers ----------------------------------------------------------
 def now():
     return int(os.environ.get("WGCTL_NOW") or time.time())
+
+
+def today():
+    return dt.datetime.fromtimestamp(now(), TZ).date()
 
 
 def fmt_ts(ts):
@@ -581,6 +588,9 @@ EVENTS = {
     "idle": ("keys", T("Давно не підключався"), T("попередження й автовідкликання"), True, False),
     "rot": ("keys", T("Час змінити ключ"), T("ключ давно не перевидавали"), True, False),
     "off": ("keys", T("Вимкнено, увімкнено, відкликано"), T("рішення адміністратора"), True, True),
+    "ask": ("keys", T("Запити на доступ"), T("хтось просить відкрити сайт або продовжити ключ"), False, False),
+    "ans": ("keys", T("Відповіді на запити"), T("доступ відкрито чи ні, ключ продовжено, час доступу вийшов"), True, False),
+    "lost": ("keys", T("Загублений пристрій"), T("людина повідомляє, що пристрій загублено або вкрадено"), False, True),
     "loc": ("net", T("Локації"), T("зв'язок із роутером зник або повернувся"), False, True),
     "site": ("net", T("Сайти й сервіси"), T("перестав відповідати або знову працює"), False, False),
     "log": ("sec", T("Вхід у панель"), T("хто й звідки увійшов"), False, True),
@@ -592,9 +602,9 @@ EVENTS = {
     "act": ("srv", T("Інші дії адміністратора"), T("локації, сайти, сервіси; у журналі є завжди"), False, False),
 }
 EVENT_GROUPS = {"keys": T("Ключі"), "net": T("Мережа"), "sec": T("Безпека"), "srv": T("Сервер")}
-QUIET_EVENTS = ("on", "net", "act")                      # not sent to the group until someone asks for them
-OWNER_EVENTS = ("iss", "sus", "two", "exp", "idle", "off")     # what owners get by default, when there is a text for them
-GUARD_EVENTS = ("log", "bad", "adm")                     # the protection of the hub itself: the group is told when they are turned off
+QUIET_EVENTS = ("on", "net", "act", "ans")                      # not sent to the group until someone asks for them
+OWNER_EVENTS = ("iss", "sus", "two", "exp", "idle", "off", "ans")     # what owners get by default, when there is a text for them
+GUARD_EVENTS = ("log", "bad", "adm", "lost")                     # the protection of the hub itself: the group is told when they are turned off
 SAME_THING = ("on", "net", "loc", "site")                # in these a newer event replaces the older one of the same object
 # Words a text may use: name -> (what it is, an example)
 WORDS = {
@@ -605,6 +615,7 @@ WORDS = {
     "hours": (T("годин"), "2"), "addr": (T("адреса сайту чи сервісу"), "files." + DOMAIN), "mins": (T("хвилин"), "10"),
     "old": (T("попередня адреса"), HUB_IP[:-1] + "50"), "time": (T("час"), "14:05"), "date": (T("дата"), "2026-01-28"),
     "how": (T("чим підтверджено вхід"), T("ключ «{0}»", "Touch ID")), "span": (T("на скільки заблоковано"), T("{0} хв", 15)), "tries": (T("невдалих спроб"), "5"),
+    "who": (T("хто просить"), T("Олена")), "note": (T("коментар людини або відповідь адміністратора"), T("«Потрібні фото для звіту»")), "term": (T("на який час"), T("до {0}", "2026-01-31")),
     "hub": (T("назва хаба"), BRAND), "link": (T("посилання на сторінку в панелі"), f"https://{PANEL_HOST}/"),
 }
 _K = ("{name}", "{ip}")
@@ -649,6 +660,21 @@ MSGS = {
     "off.block": ("off", T("Заблоковано"), T("Заблоковано через підозрілу активність: {0} ({1})", *_K), T("{0}: доступ пристрою «{1}» вимкнено адміністратором.", *_O)),
     "off.on": ("off", T("Увімкнено"), T("Доступ увімкнено: {0} ({1})", *_K), T("{0}: доступ пристрою «{1}» знову увімкнено.", *_O)),
     "off.gone": ("off", T("Відкликано"), T("Доступ відкликано: {0} ({1})", *_K), ""),
+    "ask.site": ("ask", T("Просить доступ до сайту"), T("{0} просить доступ до {1}. {2}", "{who}", "{addr}", "{note}"), ""),
+    "ask.more": ("ask", T("Просить продовжити ключ"), T("{0} просить продовжити ключ {1}, {2}. {3}", "{who}", "{name}", "{term}", "{note}"), ""),
+    "lost.key": ("lost", T("Пристрій загублено"), T("{0} повідомляє, що пристрій {1} ({2}) загублено або вкрадено. Вимкніть цей ключ. {3}", "{who}", *_K, "{note}"), ""),
+    "ans.yes": ("ans", T("Доступ відкрито"), T("Доступ за запитом відкрито: {0}, {1}, {2}", "{who}", "{addr}", "{term}"),
+                T("{0}: вам відкрито доступ до {1}, {2}.", "{hub}", "{addr}", "{term}")),
+    "ans.no": ("ans", T("У доступі відмовлено"), T("Запит відхилено: {0}, {1}. {2}", "{who}", "{addr}", "{note}"),
+               T("{0}: доступ до {1} не відкрито. {2}", "{hub}", "{addr}", "{note}")),
+    "ans.more": ("ans", T("Ключ продовжено"), T("Ключ {0} продовжено за запитом, {1}: {2}", "{name}", "{term}", "{who}"),
+                 T("{0}: ключ «{1}» продовжено, {2}.", *_O, "{term}")),
+    "ans.nomore": ("ans", T("Ключ не продовжено"), T("Запит на продовження ключа {0} відхилено: {1}. {2}", "{name}", "{who}", "{note}"),
+                   T("{0}: ключ «{1}» не продовжено. {2}", *_O, "{note}")),
+    "ans.lost": ("ans", T("Загублений пристрій: вирішено"), T("Повідомлення про загублений пристрій {0} закрито: {1}. {2}", "{name}", "{who}", "{note}"),
+                 T("{0}: повідомлення про загублений пристрій «{1}» розглянуто. {2}", *_O, "{note}")),
+    "ans.end": ("ans", T("Час доступу вийшов"), T("Тимчасовий доступ закінчився: {0}, {1}", "{who}", "{addr}"),
+                T("{0}: доступ до {1} закінчився, бо його відкривали на час.", "{hub}", "{addr}")),
     "loc.down": ("loc", T("Немає зв'язку"), T("Локація {0}: немає зв'язку понад {1} хв", "{name}", "{mins}"), ""),
     "loc.up": ("loc", T("Зв'язок відновлено"), T("Локація {0}: зв'язок відновлено", "{name}"), ""),
     "site.down": ("site", T("Сайт не відповідає"), T("Сайт {0}: бекенд не відповідає", "{name}"), ""),
@@ -680,6 +706,9 @@ LOOK = {
     "exp.soon": ("📅", "warning"), "exp.end": ("⛔", "warning"), "exp.guestsoon": ("⏳", "warning"), "exp.guestend": ("⌛", "info"),
     "idle.soon": ("⏳", "warning"), "idle.end": ("🗑", "info"), "idle.admin": ("⚠️", "warning"), "rot.due": ("🔄", "warning"),
     "off.off": ("⏸", "info"), "off.block": ("🚫", "critical"), "off.on": ("▶️", "info"), "off.gone": ("🗑", "info"),
+    "ask.site": ("🙋", "warning", "/requests"), "ask.more": ("🙋", "warning", "/requests"), "lost.key": ("🆘", "critical", "/requests"),
+    "ans.yes": ("✅", "info"), "ans.no": ("✋", "info"), "ans.more": ("📅", "info"), "ans.nomore": ("✋", "info"),
+    "ans.lost": ("✅", "info"), "ans.end": ("⌛", "info"),
     "loc.down": ("📡", "critical", "/l/office"), "loc.up": ("✅", "info", "/l/office"),
     "site.down": ("⚠️", "warning", "/s/files"), "site.up": ("✅", "info", "/s/files"),
     "site.tcpdown": ("⚠️", "warning", "/t/nas-ssh"), "site.tcpup": ("✅", "info", "/t/nas-ssh"),
@@ -695,6 +724,7 @@ EXAMPLES = {
     "iss.more": {"days": str(INACTIVE_DAYS)}, "rot.due": {"days": "365"},
     "exp.guestsoon": {"name": "guest-oleh", "title": "guest-oleh", "until": "16:05"}, "exp.guestend": {"name": "guest-oleh", "title": "guest-oleh"},
     "idle.admin": {"name": "macbook", "title": "MacBook"},
+    **{m: {"note": T("«Пристрій уже знайшовся»")} for m in ("ans.lost",)}, **{m: {"note": T("«Цей сайт лише для бухгалтерії»")} for m in ("ans.no", "ans.nomore")},
     "loc.down": {"name": T("Офіс")}, "loc.up": {"name": T("Офіс")}, "site.down": {"name": "files"}, "site.up": {"name": "files"},
     "site.tcpdown": {"name": "nas-ssh"}, "site.tcpup": {"name": "nas-ssh"},
     **{m: {"name": "macbook"} for m in ("log.in", "log.first", "bad.try", "bad.second", "bad.lock")},
@@ -711,7 +741,7 @@ TEXT_MAX = 700
 
 def fill(tpl, v):
     """Puts the words in; only names from the list, never str.format: the texts are written in the panel."""
-    return WORD_RE.sub(lambda m: str(v.get(m.group(1), m.group(0))), tpl)
+    return WORD_RE.sub(lambda m: str(v.get(m.group(1), m.group(0))), tpl).rstrip()
 
 
 def msg_words(m, owner=False):
@@ -862,7 +892,7 @@ def parse_date(s):
         d = dt.date.fromisoformat(s)
     except ValueError:
         die(T("Дата у форматі РРРР-ММ-ДД, напр. 2026-12-31, або none"))
-    if d < dt.datetime.now(TZ).date():
+    if d < today():
         die(T("Дата {0} уже минула", d.isoformat()))
     return d.isoformat()
 
@@ -1212,6 +1242,9 @@ main{width:100%;max-width:440px;min-width:0;background:var(--card);border:1px so
 .k{display:flex;align-items:center;justify-content:center;gap:10px;font-weight:650;font-size:15px;margin:0}.k i{flex:none;width:28px;height:28px;border-radius:8px;background:var(--ink);color:var(--card);display:grid;place-items:center}.k svg{width:17px;height:17px}
 h1{font-size:23px;line-height:1.25;font-weight:650;letter-spacing:-.015em;margin:18px 0 8px}p{margin:0;color:var(--soft);overflow-wrap:break-word}.k{color:var(--ink)}
 .go{display:inline-flex;align-items:center;min-height:44px;max-width:100%;margin-top:20px;padding:9px 18px;border-radius:11px;background:var(--ink);color:var(--card);font-weight:600;font-size:15px;text-decoration:none;overflow-wrap:anywhere}.go:hover{opacity:.86}.go:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.two{background:none;color:var(--ink);box-shadow:inset 0 0 0 1px var(--line);margin-left:8px}@media (max-width:480px){.go{display:flex;justify-content:center}.two{margin:10px 0 0}}.wide{display:flex;justify-content:center;margin:10px 0 0}
+form{margin:18px 0 0;text-align:left}label{display:block;font-weight:600;font-size:14px;margin-bottom:6px}textarea{display:block;width:100%;min-height:96px;padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
+textarea:focus-visible{outline:2px solid var(--ink);outline-offset:1px}form .go{width:100%;justify-content:center;border:0;cursor:pointer;font-family:inherit}
 .art{display:block;width:100%;height:auto;margin:16px 0 0}.art *{transform-box:fill-box;transform-origin:center}
 .f{fill:var(--ink)}.c{fill:var(--card)}.o{fill:none;stroke:var(--ink);stroke-width:5;stroke-linecap:round;stroke-linejoin:round}.l{fill:none;stroke:var(--line);stroke-width:3;stroke-linecap:round}
 """
@@ -1241,15 +1274,27 @@ STUB_ART = {
 """, '<g class="a"><path class="l" d="M30 66h70"/><rect class="f" x="98" y="46" width="34" height="40" rx="9"/><path class="o" d="M134 57h11M134 75h11"/></g>'
              '<g class="z"><path class="l" d="M222 66h68"/><rect class="f" x="176" y="40" width="46" height="52" rx="11"/><path class="o g" d="M178 57h9M178 75h9"/></g><path class="o x" d="M160 30v-12M147 34l-7-9M173 34l7-9"/>'),
 }
+ASK_FORM = (f'<form method="post" action="/ask"><input type="hidden" name="kind" value="site"><input type="hidden" name="name" value="%SITE%">'
+            f'<label for="note">{T("Навіщо потрібен доступ")}</label><textarea id="note" name="note" maxlength="300" placeholder="{T("Коротко, до 300 знаків")}"></textarea>'
+            f'<button class="go">{T("Надіслати запит")}</button></form>')
 STUB_PICTURE = {"noaccess": "lock", "ssodeny": "lock", "notfound": "search", "disabled": "switch", "unavailable": "plug"}
 
 
-def stub_html(title, text, art="", home=False):
+def deny_stub(st, kind, site):
+    """The "no access" page of a site. With the home page on, every site has its own one: it can ask for this very site."""
+    return f"{kind}-{site}" if portal_on(st) and site != sso_portal_site(st) else kind
+
+
+def stub_html(title, text, art="", home=False, ask="", form=""):
     """A page the hub shows instead of a site. Everything is inside it: any address of the site answers with this file."""
     css, pic = STUB_ART.get(art, ("", ""))
     pic = pic and f'<svg class="art" viewBox="0 0 320 130" aria-hidden="true">{pic}</svg>\n'
     css += "@media (prefers-reduced-motion:reduce){.art *{animation:none}}\n" if pic else ""
     link = f'\n<a class="go" href="https://{DOMAIN}/">{T("На головну {0}", DOMAIN)}</a>' if home else ""
+    if ask:
+        link = f'\n<a class="go" href="https://{DOMAIN}/ask?site={ask}">{T("Попросити доступ")}</a>' + link.replace('"go"', '"go two"')
+    if form:
+        link = link.replace('"go"', '"go two wide"')
     return f"""<!doctype html>
 <html lang="{LANG}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1258,7 +1303,7 @@ def stub_html(title, text, art="", home=False):
 <title>{title} · {html.escape(BRAND)}</title>
 <style>{STUB_CSS}{css}</style></head><body><main>
 <p class="k"><i>{PORTAL_LOGO}</i>{html.escape(BRAND)}</p>
-{pic}<h1>{title}</h1><p>{text}</p>{link}
+{pic}<h1>{title}</h1><p>{text}</p>{form}{link}
 </main></body></html>
 """
 
@@ -1269,6 +1314,17 @@ def write_stubs(st):
     os.chmod(STUB_DIR, 0o755)
     for name, (title, text) in STUBS.items():
         write_file(f"{STUB_DIR}/{name}.html", stub_html(title, text, STUB_PICTURE.get(name, ""), portal_on(st) and name in STUB_PICTURE), 0o644)
+    own = {"ask.html": stub_html(T("Доступ до {0}", "%SITE%"), T("Запит побачить адміністратор. Коли він відповість, відповідь буде на головній {0}.", DOMAIN), "", True, form=ASK_FORM)}
+    for site in st["sites"] if portal_on(st) else ():
+        for kind in ("noaccess", "ssodeny"):
+            page = deny_stub(st, kind, site)
+            if page != kind:
+                own[f"{page}.html"] = stub_html(*STUBS[kind], STUB_PICTURE[kind], True, ask=site)
+    for f in os.listdir(STUB_DIR):
+        if re.fullmatch(r"(?:noaccess|ssodeny)-[a-z0-9-]+\.html", f) and f not in own:
+            os.remove(f"{STUB_DIR}/{f}")
+    for f, text in own.items():
+        write_file(f"{STUB_DIR}/{f}", text, 0o644)
 
 
 def stub_lines(page, code, indent):
@@ -1333,13 +1389,13 @@ def sso_grant_lines(s, m, t):
     return L + [f"{t}@sso_ok_{m} vars wgctl_ok yes"]
 
 
-def site_proxy_lines(site, indent, m, strip_cf=False, sso=None):
+def site_proxy_lines(site, indent, m, strip_cf=False, sso=None, deny="ssodeny"):
     """The proxy of a site; with --paths only those paths reach the backend, the rest gets 404 here."""
     paths = site.get("paths") or []
     if not paths:
-        return proxy_lines(site, indent, strip_cf, sso, m)
+        return proxy_lines(site, indent, strip_cf, sso, m, deny)
     t = "\t" * indent
-    return ([f"{t}@paths_{m} path {' '.join(paths)}", f"{t}handle @paths_{m} {{"] + proxy_lines(site, indent + 1, strip_cf, sso, m)
+    return ([f"{t}@paths_{m} path {' '.join(paths)}", f"{t}handle @paths_{m} {{"] + proxy_lines(site, indent + 1, strip_cf, sso, m, deny)
             + [f"{t}}}", f"{t}handle {{"] + stub_lines("notfound", 404, indent + 1) + [f"{t}}}"])
 
 
@@ -1363,7 +1419,7 @@ def sso_auth_lines(backend, t):
                f"{t}\tcopy_headers {' '.join(SSO_HEADERS)}", f"{t}}}"])
 
 
-def proxy_lines(site, indent, strip_cf=False, sso=None, m="x"):
+def proxy_lines(site, indent, strip_cf=False, sso=None, m="x", deny="ssodeny"):
     if sso:
         # SSO: every request is first checked by the portal (forward_auth); without a session the visitor is sent
         # to its login page. In a route the order is as written: identity headers that the visitor sent are removed
@@ -1373,7 +1429,7 @@ def proxy_lines(site, indent, strip_cf=False, sso=None, m="x"):
         L = [f"{t}route {{"] + sso_auth_lines(sso["backend"], t + "\t") + sso_log_lines(t + "\t") + sso_grant_lines(sso["site"], m, t + "\t")
         px = proxy_lines(site, indent + 1, strip_cf)
         px[0] = px[0].replace("reverse_proxy ", f"reverse_proxy @sso_ok_{m} ", 1)
-        return L + px + stub_lines("ssodeny", 403, indent + 1) + [f"{t}}}"]
+        return L + px + stub_lines(deny, 403, indent + 1) + [f"{t}}}"]
     t = "\t" * indent
     b = site["backend"]
     sub = [f"{t}\theader_up -{h}" for h in CF_HEADERS] if strip_cf else []
@@ -1461,8 +1517,8 @@ def render_caddy(st):
         L += [f"\t@site_{m} host {name}.{DOMAIN}", f"\thandle @site_{m} {{"] + site_log_lines(s, m, 2)
         if ips:
             L += [f"\t\t@allow_{m} remote_ip {' '.join(ips)}", f"\t\thandle @allow_{m} {{"]
-            L += bare_portal_lines(st, name, m, "\t\t\t") + site_proxy_lines(s, 3, m, strip_cf=True, sso=site_sso(st, s)) + ["\t\t}"]
-        L += ["\t\thandle {"] + stub_lines("noaccess", 403, 3) + ["\t\t}", "\t}", ""]
+            L += bare_portal_lines(st, name, m, "\t\t\t") + site_proxy_lines(s, 3, m, strip_cf=True, sso=site_sso(st, s), deny=deny_stub(st, "ssodeny", name)) + ["\t\t}"]
+        L += ["\t\thandle {"] + stub_lines(deny_stub(st, "noaccess", name), 403, 3) + ["\t\t}", "\t}", ""]
     if all_devices(st):
         # opened on a device of a location: shows which address the hub sees, and leaves it in the log for the check
         L += [f"\t@wgctl_check host {CHECK_SUB}.{DOMAIN}", "\thandle @wgctl_check {", "\t\theader Cache-Control no-store",
@@ -1483,17 +1539,21 @@ def render_caddy(st):
         L += ["\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}"]
         s = st["sites"][name]
         L += bare_portal_lines(st, name, name.replace("-", "_"), "\t")
-        L += site_proxy_lines(s, 1, name.replace("-", "_"), sso=site_sso(st, s)) + ["}"]
+        L += site_proxy_lines(s, 1, name.replace("-", "_"), sso=site_sso(st, s), deny=deny_stub(st, "ssodeny", name)) + ["}"]
     if portal_on(st):
         # The portal page DOMAIN itself: public through Cloudflare, only after signing in; every user gets
         # their own page (generated by wgctl), chosen by the Remote-User that only the SSO portal sets.
         L += ["", T("# Головна сторінка {0}: особистий список сайтів після входу через SSO", DOMAIN),
               f"{DOMAIN} {{", f"\tbind {PUBLIC_IP}"] + pub_tls + caddy_log_lines(1) + [""]
+        L += ["\theader {", f"\t\tContent-Security-Policy \"{PORTAL_CSP}\"", "\t\tX-Frame-Options DENY", "\t\tX-Content-Type-Options nosniff",
+              "\t\tReferrer-Policy same-origin", "\t}", "\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}"]
         L += ["\troute {"] + sso_auth_lines(sso_backend(st), "\t\t") + [
             # only "/" serves a page, and always the signed-in user's own: /u/<other>.html is never reachable
             "\t\t@home path /", "\t\thandle @home {", "\t\t\trewrite * /u/{http.request.header.Remote-User}.html",
             "\t\t\theader Cache-Control \"no-store\"", "\t\t\tfile_server {",
             f"\t\t\t\troot {PORTAL_DIR}", "\t\t\t}", "\t\t}",
+            "\t\t@ask path /ask", "\t\thandle @ask {", "\t\t\trequest_body {", "\t\t\t\tmax_size 6KB", "\t\t\t}",
+            f"\t\t\treverse_proxy unix/{ASK_SOCK}", "\t\t}",
             "\t\t@font path /f/onest-cyr.woff2 /f/onest-lat.woff2", "\t\thandle @font {", "\t\t\turi strip_prefix /f",
             "\t\t\theader Cache-Control \"public, max-age=604800\"", "\t\t\tfile_server {",
             f"\t\t\t\troot {SHARE}/static/fonts", "\t\t\t}", "\t\t}",
@@ -1600,7 +1660,7 @@ def client_view(name, c, peers, rdays=ROTATE_DEFAULT):
         "rx": (p or {}).get("rx", 0), "tx": (p or {}).get("tx", 0),
         "created": c["created"], "note": c.get("note", ""), "expires": c.get("expires"),
         "autorevoke": c.get("autorevoke", True), "autorevoke_in_days": left,
-        "admin": c.get("admin", False), "sites": c.get("sites", []), "except": c.get("except", []),
+        "admin": c.get("admin", False), "sites": c.get("sites", []), "except": c.get("except", []), "until": c.get("until") or {},
         "role": c.get("role", "client"), "role_ok": in_role_range(c) if c.get("role") in ROLES else True,
         "moved": (c.get("moved") or {}).get("from", ""),
         "conf_file": f"{CONF_DIR}/{name}.conf" if c.get("conf") else None,
@@ -1908,7 +1968,7 @@ def cmd_disable(a):
 def cmd_enable(a):
     with Lock():
         c = get_client(load(), a.name)
-    if c.get("expires") and c["expires"] < dt.datetime.now(TZ).date().isoformat():
+    if c.get("expires") and c["expires"] < today().isoformat():
         die(T("Термін дії {0} минув {1}. Спершу: wgctl set {2} --expires РРРР-ММ-ДД|none", a.name, c['expires'], a.name))
     change_status(a.name, "active", "", "off.on")
 
@@ -1980,6 +2040,9 @@ def cmd_rename(a):
             sv["allow"] = sorted(a.new if x == a.name else x for x in sv.get("allow", []))
             if sv.get("auto") == a.name:
                 sv["auto"] = a.new
+        for r in st.get("requests", []):
+            if r["kind"] != "site" and r["name"] == a.name:
+                r["name"] = a.new
         old_conf, new_conf = f"{CONF_DIR}/{a.name}.conf", f"{CONF_DIR}/{a.new}.conf"
         if os.path.exists(old_conf):
             os.replace(old_conf, new_conf)
@@ -2197,6 +2260,7 @@ def cmd_set(a):
             if not (new == "*" and c.get("sites") == "*"):
                 c.pop("except", None)              # a new list replaces the exceptions too
             c["sites"] = new
+            c["until"] = {n: x for n, x in (c.get("until") or {}).items() if n in new}
             msgs.append(T("сайти: {0}", sites_str(c['sites'])))
         auto = auto_ssh_of(st, a.name)
         if auto and c["role"] != "server":                 # SSH for admins belongs to the server role only
@@ -2276,6 +2340,8 @@ def grant_sites(st, who, p, sites, revoke=False):
         get_site(st, s)
     cur = p.get("sites") or []
     ext = [s for s in sites if st["sites"][s].get("external")]
+    for s in sites:                                   # decided by hand now: not for a time any more
+        (p.get("until") or {}).pop(s, None)
     if cur == "*" and ext and not revoke:
         die(T("Зовнішній сайт {0} не входить в «усі сайти»: дайте {1} явний список сайтів разом із {0}", ext[0], who))
     if cur == "*":
@@ -3433,42 +3499,55 @@ def portal_sites(st, user):
 PORTAL_CSS = """
 @font-face{font-family:Onest;src:url(/f/onest-cyr.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0400-04FF,U+2116}
 @font-face{font-family:Onest;src:url(/f/onest-lat.woff2) format("woff2");font-weight:100 900;font-display:swap}
-:root{--background:#fff;--foreground:#0a0a0a;--card:#fff;--muted:#f5f5f5;--soft:#737373;--border:#e5e5e5;--page:#f7f7f8;
---ok:#16a34a;--violet:#7c3aed;--ring:#a1a1a1;--r:12px}
-@media (prefers-color-scheme:dark){:root{--background:#0a0a0a;--foreground:#fafafa;--card:#171717;--muted:#262626;--soft:#a1a1a1;
---border:#2a2a2a;--page:#0a0a0a;--ok:#4ade80;--violet:#a78bfa;--ring:#737373}html{color-scheme:dark}}
-*{box-sizing:border-box;min-width:0}body{margin:0;background:var(--page);color:var(--foreground);
-font:15px/1.55 Onest,ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-a{color:inherit}:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
-.top{background:var(--background);border-bottom:1px solid var(--border)}
-.bar{max-width:1080px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;gap:10px}
-.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;letter-spacing:-.01em;margin-right:auto}
-.logo{width:30px;height:30px;border-radius:9px;background:var(--foreground);color:var(--background);display:grid;place-items:center;flex:none}
-.logo svg{width:18px;height:18px}
-.who{font-size:14px;font-weight:500;padding-right:6px}
-.btn{display:inline-flex;align-items:center;height:36px;padding:0 14px;border-radius:8px;border:1px solid var(--border);
-background:var(--background);font-weight:500;font-size:14px;text-decoration:none;white-space:nowrap}
-.btn:hover{background:var(--muted)}
-main{max-width:1080px;margin:0 auto;padding:32px 20px 48px}
-h1{font-size:28px;line-height:1.15;margin:0 0 6px;font-weight:650;letter-spacing:-.015em;overflow-wrap:anywhere}
-.lead{color:var(--soft);margin:0;max-width:70ch}
-h2{font-size:16px;font-weight:600;margin:30px 0 0}
-h2+p{margin:2px 0 0;color:var(--soft);font-size:13.5px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px;margin-top:12px}
-.card{display:grid;grid-template-columns:40px minmax(0,1fr);gap:2px 12px;align-content:start;background:var(--card);border:1px solid var(--border);
-border-radius:var(--r);padding:16px;text-decoration:none;box-shadow:0 1px 2px rgb(0 0 0/.03);transition:border-color .15s,box-shadow .15s}
-.card:hover{border-color:var(--ring);box-shadow:0 4px 14px rgb(0 0 0/.07)}
-.ltr{width:40px;height:40px;border-radius:10px;background:var(--muted);display:grid;place-items:center;font-weight:650;font-size:17px;grid-row:span 2}
-.card.v .ltr{background:color-mix(in srgb,var(--ok) 14%,transparent);color:color-mix(in srgb,var(--ok) 80%,var(--foreground))}
-.card b{font-weight:600;line-height:1.3;overflow-wrap:anywhere}
-.card .host{color:var(--soft);font-size:13px;line-height:1.35;overflow-wrap:anywhere}
-.badges{display:flex;flex-wrap:wrap;gap:6px;grid-column:2;margin-top:6px}
-.badge{border-radius:99px;padding:1px 9px;font-size:12px;font-weight:500;background:var(--muted);color:var(--soft)}
-.badge.role{color:var(--violet);background:color-mix(in srgb,var(--violet) 12%,transparent)}
-.empty{margin-top:24px;padding:28px;border:1px dashed var(--border);border-radius:var(--r);background:var(--background);color:var(--soft);text-align:center}
-@media (max-width:560px){.who{display:none}h1{font-size:24px}main{padding-top:24px}.grid{grid-template-columns:1fr}}
-@media (prefers-reduced-motion:reduce){.card{transition:none}}
+:root{--page:#f6f6f7;--card:#fff;--ink:#111113;--soft:#62626b;--line:#e4e4e7;--hover:#f0f0f2;--ok:#15803d;--info:#1d4ed8;--warn:#b45309;--bad:#c81e1e;--violet:#7c3aed;--idle:#a1a1aa}
+@media (prefers-color-scheme:dark){:root{--page:#0c0c0d;--card:#161617;--ink:#f4f4f5;--soft:#a1a1aa;--line:#2a2a2d;--hover:#222225;--ok:#4ade80;--info:#7aa7ff;--warn:#fbbf24;--bad:#f87171;--violet:#a78bfa;--idle:#71717a}html{color-scheme:dark}}
+*,::before,::after{box-sizing:border-box;min-width:0}body,h1,h2,p{margin:0}
+body{background:var(--page);color:var(--ink);font:15px/1.55 Onest,ui-sans-serif,system-ui,sans-serif;-webkit-text-size-adjust:100%}
+a{color:inherit}:focus-visible{outline:2px solid var(--info);outline-offset:2px}
+.top{background:var(--card);border-bottom:1px solid var(--line)}
+.bar{max-width:1080px;margin:0 auto;padding:11px 20px;display:flex;align-items:center;gap:8px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:650;font-size:16px;letter-spacing:-.01em;margin-right:auto}
+.brand>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.logo{width:30px;height:30px;border-radius:9px;background:var(--ink);color:var(--card);display:grid;place-items:center;flex:none}.logo svg{width:18px;height:18px}
+.who{font-size:14px;font-weight:500;padding-right:6px;color:var(--soft)}
+.btn{--c:var(--soft);display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:0 15px;border-radius:9px;border:1px solid color-mix(in srgb,var(--c) 26%,transparent);
+background:color-mix(in srgb,var(--c) 11%,var(--card));color:var(--c);font:550 14px/1.2 Onest,ui-sans-serif,system-ui,sans-serif;text-decoration:none;white-space:nowrap;cursor:pointer;user-select:none;transition:transform .12s,background-color .18s}
+.btn:hover{transform:translateY(-1px);background:color-mix(in srgb,var(--c) 18%,var(--card))}.btn:active{transform:scale(.97)}
+.btn.plain{color:var(--ink)}.btn.info{--c:var(--info)}.btn.bad{--c:var(--bad)}.btn.sm{min-height:34px;padding:0 12px;font-size:13.5px}
+main{max-width:1080px;margin:0 auto;padding:30px 20px 48px}
+h1{font-size:27px;line-height:1.2;font-weight:650;letter-spacing:-.015em;overflow-wrap:anywhere}
+.lead{color:var(--soft);margin-top:4px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:18px 20px 20px;margin-top:16px}
+.box h2{font-size:16px;font-weight:600}.box h2+p{color:var(--soft);font-size:13.5px;margin-top:1px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin-top:14px}
+.card{display:grid;grid-template-columns:40px minmax(0,1fr);gap:0 12px;align-content:start;background:var(--card);border:1px solid var(--line);
+border-radius:11px;padding:13px;text-decoration:none;transition:transform .15s,border-color .18s,background-color .18s}
+.card:hover{border-color:var(--idle);background:var(--hover);transform:translateY(-1px)}
+.ltr{width:40px;height:40px;border-radius:10px;background:var(--hover);display:grid;place-items:center;font-weight:650;font-size:17px;grid-row:span 2}
+.card:hover .ltr{background:var(--card)}
+.card.v .ltr{background:color-mix(in srgb,var(--ok) 13%,var(--card));color:var(--ok)}
+.card b{font-weight:600;line-height:1.35;overflow-wrap:anywhere}
+.card .host{color:var(--soft);font-size:13px;line-height:1.4;overflow-wrap:anywhere}
+.badges{display:flex;flex-wrap:wrap;gap:6px;grid-column:2;margin-top:7px}
+.badge{--c:var(--soft);display:inline-block;border-radius:7px;padding:1px 8px;font-size:12.5px;font-weight:500;line-height:1.55;background:color-mix(in srgb,var(--c) 12%,var(--card));color:var(--c)}
+.badge.role{--c:var(--violet)}.badge.ok{--c:var(--ok)}.badge.info{--c:var(--info)}.badge.warn{--c:var(--warn)}.badge.bad{--c:var(--bad)}
+.note{--c:var(--warn);display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;margin-top:16px;padding:13px 18px;border-radius:13px;border:1px solid color-mix(in srgb,var(--c) 32%,transparent);background:color-mix(in srgb,var(--c) 9%,var(--card))}
+.note.bad{--c:var(--bad)}.note.info{--c:var(--info)}.note b{font-weight:600}.note p{flex:1 1 300px}.note small{display:block;color:var(--soft);font-size:13.5px}
+.row{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto;gap:4px 18px;align-items:center;padding:13px 0;border-top:1px solid var(--line)}
+.rows{margin-top:12px}.row:last-child{padding-bottom:0}.row b{font-weight:600;overflow-wrap:anywhere}.row small{display:block;color:var(--soft);font-size:13px;overflow-wrap:anywhere}
+.row .badge{margin-left:6px}.acts{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}.row>.badge{margin:0;justify-self:end}
+details{grid-column:1/-1;border-top:1px dashed var(--line);margin-top:8px;padding-top:4px}summary{list-style:none;width:fit-content}summary::-webkit-details-marker{display:none}
+.do{display:contents}.do>details{border:0;margin:0;padding:0;grid-column:auto}.do>details[open]{grid-column:1/-1;flex:1 1 100%}
+.do>details[open]>summary{margin-bottom:10px}
+form{display:grid;gap:10px;max-width:520px;padding:14px;border-radius:11px;background:var(--hover);text-align:left}form p{color:var(--soft);font-size:13.5px}
+label{display:grid;gap:5px;font-weight:550;font-size:13.5px}select,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:9px;padding:8px 11px;width:100%}
+textarea{min-height:64px;resize:vertical;font-weight:400}form .btn{justify-self:start}
+.empty{margin-top:16px;padding:28px;border:1px dashed var(--line);border-radius:13px;background:var(--card);color:var(--soft);text-align:center}
+@media (max-width:640px){.who{display:none}h1{font-size:24px}.bar{padding:10px 14px}main{padding:22px 14px 40px}.grid{grid-template-columns:1fr}.box{padding:15px 15px 16px}.btn{min-height:42px}
+.row{grid-template-columns:1fr}.acts{justify-content:stretch}.acts>details,.note .do>details{flex:1}.acts summary.btn,.note summary.btn{width:100%}.row>.badge{justify-self:start}form .btn{width:100%}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 """
+PORTAL_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 PORTAL_LOGO = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">'
                '<path d="M12 9.5V5.5M9.8 13.3l-3.5 2M14.2 13.3l3.5 2"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/>'
                '<circle cx="12" cy="3.5" r="2"/><circle cx="4.6" cy="16.3" r="2"/><circle cx="19.4" cy="16.3" r="2"/></svg>')
@@ -3477,7 +3556,7 @@ PORTAL_LOGO = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
 # Festive home page, 24 December to 7 January: snow, a garland, snow on the cards, an embroidered star for a logo, a
 # village, a greeting for the day and the days left to the New Year. CSS and inline SVG only, as the rest of the page.
 FESTIVE_CSS = """
-:root{--page:#dce8f4;--soft:#5f6670;--capline:#a9c1d9;--cap:#fff;--far:#c3d6e9;--mid:#d8e5f1;--near:#fff;--wall:#fbf6ea;--wall2:#e4dccb;
+:root{--page:#dce8f4;--soft:#59606a;--capline:#a9c1d9;--cap:#fff;--far:#c3d6e9;--mid:#d8e5f1;--near:#fff;--wall:#fbf6ea;--wall2:#e4dccb;
 --roof:#8fa9c4;--tree:#3f6f62;--tree2:#2f5a50;--win:#f3b43f;--wood:#6b4a34;--blue:#1f6fd1;--gold:#ffd21f}
 @media (prefers-color-scheme:dark){:root{--page:#0c1526;--soft:#a9afb8;--capline:#a9c0d8;--cap:#dbe7f4;--far:#16233a;--mid:#1e2f4a;--near:#31465f;
 --wall:#56606f;--wall2:#414b5a;--roof:#22304a;--tree:#17342f;--tree2:#112925;--win:#ffc85a;--wood:#2a2019}}
@@ -3495,11 +3574,11 @@ body{min-height:100vh;display:flex;flex-direction:column;overflow-x:clip}
 .fl i:nth-child(3){--w:530px;--h:610px;--d:14s;animation-delay:0s,-5s;--t:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 530 610' fill='%23fff'%3E%3Ccircle cx='80' cy='110' r='4'/%3E%3Ccircle cx='340' cy='60' r='3.6'/%3E%3Ccircle cx='470' cy='290' r='4.3'/%3E%3Ccircle cx='210' cy='330' r='3.7'/%3E%3Ccircle cx='60' cy='500' r='4.2'/%3E%3Ccircle cx='390' cy='520' r='3.8'/%3E%3C/svg%3E")}
 @keyframes fall{to{transform:translate3d(0,var(--h),0)}}
 @keyframes sway{from{translate:-18px 0}to{translate:18px 0}}
-.card{position:relative}.card::before{content:"";position:absolute;left:-3px;right:-3px;top:-8px;height:17px;pointer-events:none;background:linear-gradient(#fff 35%,var(--capline) 95%);
--webkit-mask:var(--m) 0 0/100% 100% no-repeat;mask:var(--m) 0 0/100% 100% no-repeat;
+.box{position:relative}.box::before{content:"";position:absolute;left:-3px;right:-3px;top:-8px;height:17px;pointer-events:none;background:linear-gradient(#fff 35%,var(--capline) 95%);
+-webkit-mask:var(--m) 0 0/300px 100% round;mask:var(--m) 0 0/300px 100% round;
 --m:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 17' preserveAspectRatio='none'%3E%3Cpath d='M1 11C2 4 12 3 26 3C60 0 90 2 130 1C180 0 230 3 274 2C290 2 298 5 299 11C298 16 290 16 284 12C276 8 268 9 262 13C254 18 246 15 240 11C220 7 200 8 184 10C176 16 164 17 156 11C130 7 110 8 92 9C84 14 74 14 68 10C54 8 44 9 36 13C28 18 20 16 16 13C10 16 2 16 1 11Z'/%3E%3C/svg%3E")}
-.card{filter:drop-shadow(0 0 .6px var(--capline)) drop-shadow(0 1px 1px rgb(60 95 130/.22))}
-.grid{gap:24px 16px;margin-top:20px}
+.box{border-color:transparent;box-shadow:0 1px 3px rgb(60 95 130/.2)}.box::before{filter:drop-shadow(0 1px 1px rgb(60 95 130/.25))}
+.box{margin-top:24px}.note{margin-top:20px}
 .vil{display:block;flex:none;margin-top:auto;height:clamp(170px,22vw,280px);width:100%;position:relative;z-index:0;pointer-events:none}
 @media (prefers-reduced-motion:reduce){.fl i,.g1,.g2{animation:none}}
 """
@@ -3534,7 +3613,7 @@ def festive_day(st):
     """Today when the home page is dressed up, else None. On by default: `wgctl sso portal --festive off`."""
     if ((st.get("sso") or {}).get("portal") or {}).get("festive") is False:
         return None
-    d = dt.datetime.fromtimestamp(now(), TZ).date()
+    d = today()
     return d if (d.month, d.day) >= (12, 24) or (d.month, d.day) <= (1, 7) else None
 
 
@@ -3558,6 +3637,80 @@ def festive_count(d):
     return T("До Нового року {0} дні", n) if n < 5 else T("До Нового року {0} днів", n)
 
 
+def ask_form(kind, name, words, button, cls, e, days=False):
+    """A form of the home page behind its button; without scripts, it opens by itself."""
+    term = (f'<label>{e(T("На скільки"))}<select name="days"><option value="30">{e(T("30 днів"))}</option><option value="90">{e(T("90 днів"))}</option>'
+            f'<option value="365">{e(T("рік"))}</option></select></label>') if days else ""
+    return (f'<details><summary class="btn sm {cls}">{e(button)}</summary><form method="post" action="/ask">'
+            f'<input type="hidden" name="kind" value="{kind}"><input type="hidden" name="name" value="{e(name)}"><p>{e(words)}</p>{term}'
+            f'<label>{e(T("Коментар, якщо потрібно"))}<textarea name="note" maxlength="{ASK_NOTE}"></textarea></label>'
+            f'<button class="btn {cls}">{e(T("Надіслати"))}</button></form></details>')
+
+
+def extend_form(name, e):
+    return ask_form("extend", name, T("Адміністратор отримає запит і вирішить, на скільки продовжити. До відповіді нічого не зміниться."), T("Попросити продовження"), "info", e, True)
+
+
+def portal_keys(st, user):
+    """The devices of this person: (key, record, days left or None, a request to extend it is waiting)."""
+    day = today()
+    for n, c in sorted(st["clients"].items()):
+        if user in key_owners(c) and c["status"] != "revoked":
+            left = (dt.date.fromisoformat(c["expires"]) - day).days if c.get("expires") else None
+            yield n, c, left, {r["kind"] for r in asks(st) if r["state"] == "open" and r["user"] == user and r["kind"] != "site" and r["name"] == n}
+
+
+def portal_notes(st, user, e):
+    """What has to be seen first: a request that was not accepted, a key that ends soon or has ended."""
+    out = ""
+    said = (st.get("asks_note") or {}).get(user)
+    if said and now() - said["ts"] < 86400:
+        out += f'<div class="note info"><p>{e(said["text"])}</p></div>'
+    for n, c, left, waits in portal_keys(st, user):
+        ended = c["status"] == "disabled" and c.get("disabled_reason") == "expired"
+        if left is None or not ended and (c["status"] != "active" or left > 14):
+            continue
+        name = c.get("note") or n
+        title = (T("Термін дії ключа «{0}» закінчився", name) if ended else T("Ключ «{0}» діє останній день", name) if left <= 0
+                 else T("Ключ «{0}» діє до {1}, лишилося днів: {2}", name, day_words(c["expires"]), left))
+        out += (f'<div class="note{" bad" if ended else ""}"><p><b>{e(title)}</b><small>{e(T("Без нього сайти через VPN на цьому пристрої не відкриваються."))}</small></p>'
+                + (f'<span class="badge warn">{e(T("запит надіслано"))}</span>' if "extend" in waits else f'<div class="do">{extend_form(n, e)}</div>') + "</div>")
+    return out
+
+
+def portal_devices(st, user, e):
+    rows = ""
+    for n, c, left, waits in portal_keys(st, user):
+        on, seen = c["status"] == "active" and c.get("online"), c.get("last_seen", 0)
+        ended = c.get("disabled_reason") == "expired"
+        state = (("bad", T("закінчився термін")) if ended else ("bad", T("вимкнено"))) if c["status"] == "disabled" else ("ok", T("підключено")) if on else ("", T("не в мережі"))
+        term = (T("до {0}", fmt_ts(c["guest_until"])) if c.get("guest_until") else T("до {0}", day_words(c["expires"])) if c.get("expires") else T("без терміну дії"))
+        sub = ", ".join(x for x in (n if c.get("note") else "", c["ip"], "" if on else T("востаннє {0}", day_words(seen)) if seen else T("ще не підключався")) if x)
+        acts = ""
+        if c["status"] == "active":
+            acts = (f'<span class="badge warn">{e(T("повідомлення надіслано"))}</span>' if "lost" in waits else
+                    ask_form("lost", n, T("Адміністратори одразу отримають повідомлення й вимкнуть цей ключ. Інші ваші пристрої працюватимуть далі."), T("Загублено"), "bad", e))
+        rows += (f'<div class="row"><div><b>{e(c.get("note") or n)}</b><span class="badge {state[0]}">{e(state[1])}</span><small>{e(sub)}</small></div>'
+                 f'<small>{e(term)}</small><div class="acts do">{acts}</div></div>')
+    return (f'<section class="box"><h2>{e(T("Мої пристрої"))}</h2><p>{e(T("Ключі WireGuard, які видано вам."))}</p><div class="rows">{rows}</div></section>') if rows else ""
+
+
+def portal_requests(st, user, e):
+    rows = ""
+    for r in sorted((r for r in asks(st) if r["user"] == user), key=lambda r: -r["ts"]):
+        what = {"site": T("Доступ до {0}", ask_name(r)), "extend": T("Продовження ключа {0}", r["name"]), "lost": T("Загублено пристрій {0}", r["name"])}[r["kind"]]
+        over = r["state"] == "yes" and r["kind"] == "site" and r.get("until") and r["until"] <= now()
+        cls, word = {"open": ("warn", T("чекає на відповідь")), "yes": ("ok", {"site": T("відкрито"), "extend": T("продовжено"), "lost": T("ключ вимкнено")}[r["kind"]]),
+                     "no": ("bad", T("закрито") if r["kind"] == "lost" else T("відмовлено"))}[r["state"]]
+        if over:
+            cls, word = "", T("час вийшов")
+        elif r["state"] == "yes" and r.get("until"):
+            word += " " + T("до {0}", day_words(r["until"]))
+        rows += (f'<div class="row"><div><b>{e(what)}</b><small>{e(day_words(r["ts"]))}{e(", " + r["note"]) if r["note"] else ""}</small></div>'
+                 f'<small>{e(T("Відповідь: {0}", r["answer"])) if r.get("answer") else ""}</small><span class="badge {cls}">{e(word)}</span></div>')
+    return (f'<section class="box" id="requests"><h2>{e(T("Мої запити"))}</h2><p>{e(T("Відповіді зберігаються 30 днів."))}</p><div class="rows">{rows}</div></section>') if rows else ""
+
+
 def portal_html(st, user):
     import html as _h
     e = _h.escape
@@ -3570,13 +3723,15 @@ def portal_html(st, user):
                 f'<b>{e(x["name"])}</b><span class="host">{e(x["note"] or x["host"])}</span>'
                 + (f'<span class="badges">{"".join(tags)}</span>' if tags else "") + "</a>")
     sites = portal_sites(st, user)
-    body = ""
+    body = portal_notes(st, user, e)
     for vpn, title, hint in ((False, T("Відкриваються звідусіль"), T("Досить увійти, VPN не потрібен.")),
                              (True, T("Через VPN"), T("Спершу підключіть свій ключ WireGuard."))):
         part = [card(x) for x in sites if x["vpn"] == vpn]
         if part:
-            body += f'<h2>{e(title)}</h2><p>{e(hint)}</p><div class="grid">{"".join(part)}</div>'
-    body = body or f'<p class="empty">{e(T("Вам ще не відкрито жодного сайту."))}</p>'
+            body += f'<section class="box"><h2>{e(title)}</h2><p>{e(hint)}</p><div class="grid">{"".join(part)}</div></section>'
+    if not sites:
+        body += f'<p class="empty">{e(T("Вам ще не відкрито жодного сайту."))}</p>'
+    body += portal_devices(st, user, e) + portal_requests(st, user, e)
     auth = f"https://{sso_portal_site(st) or 'auth'}.{DOMAIN}"
     day = festive_day(st)
     css, logo, top, end = (PORTAL_CSS + FESTIVE_CSS, FESTIVE_LOGO, FESTIVE_TOP, FESTIVE_END) if day else (PORTAL_CSS, PORTAL_LOGO, "", "")
@@ -3590,11 +3745,11 @@ def portal_html(st, user):
 <meta name="color-scheme" content="light dark">
 <title>{e(DOMAIN)} · {e(BRAND)}</title>
 <style>{css}</style></head><body>
-<header class="top"><div class="bar"><span class="brand"><span class="logo">{logo}</span>{e(BRAND)}</span>
-<span class="who">{e(name)}</span><a class="btn" href="{auth}/settings">{e(T("Мій вхід"))}</a>
-<a class="btn" href="{auth}/logout?rd=https%3A%2F%2F{DOMAIN}%2F">{e(T("Вийти"))}</a></div></header>
+<header class="top"><div class="bar"><span class="brand"><span class="logo">{logo}</span><span>{e(BRAND)}</span></span>
+<span class="who">{e(name)}</span><a class="btn plain" href="{auth}/settings">{e(T("Мій вхід"))}</a>
+<a class="btn plain" href="{auth}/logout?rd=https%3A%2F%2F{DOMAIN}%2F">{e(T("Вийти"))}</a></div></header>
 {top}<main><h1>{e(hello)}</h1>
-<p class="lead">{e(T("Ваші сайти: усі, куди вам відкрито доступ."))}</p>
+<p class="lead">{e(T("Ваші сайти, пристрої та запити."))}</p>
 {count}{body}
 </main>
 {end}</body></html>
@@ -4485,6 +4640,7 @@ def cmd_status(a):
         "expiring": [n for n, c in st["clients"].items() if c["status"] == "active" and c.get("autorevoke", True)
                      and not c.get("guest_until") and INACTIVE_DAYS - (now() - idle_from(c)) // 86400 <= WARN_DAYS],
         "guests": [n for n, c in st["clients"].items() if c["status"] != "revoked" and c.get("guest_until")],
+        "requests": [ask_view(st, r) for r in asks(st) if r["state"] == "open"],
         "rotate_due": [n for n, c in st["clients"].items() if c["status"] == "active" and not c.get("guest_until")
                        and rotate_days(st) and (now() - c.get("rotated", c["created"])) // 86400 >= rotate_days(st)],
     }
@@ -4671,8 +4827,8 @@ def fetch(url, timeout):
 def cmd_geo_update(a):
     import gzip
     os.makedirs(GEO_DIR, exist_ok=True)
-    today = dt.datetime.now(TZ).date()
-    months = [today.strftime("%Y-%m"), (today.replace(day=1) - dt.timedelta(days=1)).strftime("%Y-%m")]
+    day = today()
+    months = [day.strftime("%Y-%m"), (day.replace(day=1) - dt.timedelta(days=1)).strftime("%Y-%m")]
     for kind in ("city", "asn"):
         for m in months:
             url = f"https://download.db-ip.com/free/dbip-{kind}-lite-{m}.mmdb.gz"
@@ -4859,7 +5015,7 @@ def cmd_monitor(a):
         st = load()
         peers = dump()
         t = now()
-        today = dt.datetime.now(TZ).date().isoformat()
+        day = today().isoformat()
         for name, c in st["clients"].items():
             if c["status"] == "revoked":
                 continue
@@ -4933,13 +5089,13 @@ def cmd_monitor(a):
             if rd and not c.get("rotate_warned") and (t - c.get("rotated", c["created"])) // 86400 >= rd:
                 c["rotate_warned"] = True
                 events.append(ev("rot.due", {"days": (t - c.get("rotated", c["created"])) // 86400, "ip": c["ip"]}, "warn", name))
-            if c.get("expires") and c["expires"] < today:
+            if c.get("expires") and c["expires"] < day:
                 c["status"], c["disabled_reason"] = "disabled", "expired"
                 caddy_changed = True
                 events.append(ev("exp.end", {"until": c["expires"], "ip": c["ip"]}, "access", name))
                 continue
             if c.get("expires") and not c.get("expiry_warned"):
-                left = (dt.date.fromisoformat(c["expires"]) - dt.datetime.now(TZ).date()).days
+                left = (dt.date.fromisoformat(c["expires"]) - today()).days
                 if left <= EXPIRY_WARN_DAYS:
                     c["expiry_warned"] = True
                     events.append(ev("exp.soon", {"until": c["expires"], "days": left, "ip": c["ip"]}, "warn", name))
@@ -4981,12 +5137,21 @@ def cmd_monitor(a):
                     events.append(ev("site.up" if h["ok"] else "site.down", {"name": name}, "health",
                                      link=f"/s/{name}"))
                 s["health"] = since(s.get("health"), h)
+        over = temp_over(st, t)
+        events += over
+        caddy_changed = caddy_changed or bool(over)
+        if asks_tidy(st, t):
+            caddy_changed = caddy_changed or portal_on(st)
         save(st)
         if wg_changed or caddy_changed:
             apply(st, wg=wg_changed, caddy=caddy_changed)
         elif portal_on(st):
             write_portal(st)                   # the festive look comes, changes and goes by date; writes only what differs
     notify_events(events)
+    try:
+        asks_take()                            # normally wgctl-ask.path has taken them at once
+    except Exception as ex:
+        log(f"requests: {ex!r}")
     try:
         record_all(quiet)
         for name, v in moves:                 # the journal has it already, in every detail
@@ -7431,7 +7596,7 @@ def cmd_report(a):
              if c["status"] == "active" and c.get("autorevoke", True) and not c.get("guest_until")
              and INACTIVE_DAYS - (t - idle_from(c)) // 86400 <= WARN_DAYS]
     attn += [T("{0} (термін до {1})", n, c['expires']) for n, c in cl.items() if c["status"] == "active" and c.get("expires")
-             and (dt.date.fromisoformat(c["expires"]) - dt.datetime.now(TZ).date()).days <= EXPIRY_WARN_DAYS]
+             and (dt.date.fromisoformat(c["expires"]) - today()).days <= EXPIRY_WARN_DAYS]
     attn += [T("{0} (час змінити ключ)", n) for n, c in cl.items() if c["status"] == "active" and not c.get("guest_until")
              and rotate_days(st) and (t - c.get("rotated", c["created"])) // 86400 >= rotate_days(st)]
     guests = [T("{0} до {1}", n, fmt_ts(c['guest_until'])[11:]) for n, c in cl.items() if c["status"] != "revoked" and c.get("guest_until")]
@@ -8350,6 +8515,7 @@ def access_apply(st, req):
             if not (new == "*" and c.get("sites") == "*"):
                 c.pop("except", None)
             c["sites"] = new
+            c["until"] = {n: x for n, x in (c.get("until") or {}).items() if n in new}
         for k, rv in (("grant", False), ("deny", True)):
             if k in ch:
                 grant_sites(st, name, c, batch_names(ch[k], f"keys.{name}.{k}", NAME_RE), rv)
@@ -8449,6 +8615,357 @@ def cmd_access_apply(a):
     print(json.dumps({"ok": True, "dry_run": bool(a.dry_run), "changed": changed, "changes": done}, ensure_ascii=False))
 
 
+# ---- requests from the home page ---------------------------------------------------------------------------------
+# st["requests"]: [{"id", "kind": "site" | "extend" | "lost", "user", "name": site or key, "days": asked for, "note", "ts",
+# "state": "open" | "yes" | "no", "done", "answer", "until", "was"}]. They come through wgctl-ask, which faces the internet, so
+# everything in them is checked here again. A request itself opens nothing: only an admin's answer does.
+# Rights given for a time have "until" (a moment): in the grant of the user on the site, and in c["until"][site] of a key.
+ASK_DAY = 5                        # requests of one person a day (a lost device does not count)
+ASK_KEEP = 30 * 86400              # answers stay this long
+ASK_OPEN = 200                     # waiting at once, from everybody together
+ASK_NOTE = 300
+ASK_DAYS_MAX = 366
+MONTHS = (T("{0} січня", "{0}"), T("{0} лютого", "{0}"), T("{0} березня", "{0}"), T("{0} квітня", "{0}"), T("{0} травня", "{0}"), T("{0} червня", "{0}"),
+          T("{0} липня", "{0}"), T("{0} серпня", "{0}"), T("{0} вересня", "{0}"), T("{0} жовтня", "{0}"), T("{0} листопада", "{0}"), T("{0} грудня", "{0}"))
+
+
+def asks(st):
+    return st.setdefault("requests", [])
+
+
+def day_words(d):
+    """A date or a moment as people say it: 3 January."""
+    d = dt.date.fromisoformat(d) if isinstance(d, str) else dt.datetime.fromtimestamp(d, TZ).date()
+    return MONTHS[d.month - 1].replace("{0}", str(d.day)) + ("" if d.year == dt.datetime.fromtimestamp(now(), TZ).year or abs((d - today()).days) < 200 else f" {d.year}")
+
+
+def term_words(until):
+    return T("до {0}", day_words(until)) if until else T("без обмеження в часі")
+
+
+def ask_site_need(st, user, site):
+    """What the user lacks to open the site: "sso" (a grant), "key" (no key of theirs opens a site of the VPN)."""
+    s, out = st["sites"][site], []
+    if s.get("sso") and grant_for(st, s, user) is None:
+        out.append("sso")
+    if not s.get("public") and not any(has_site(c, site, st["sites"]) for c in st["clients"].values()
+                                       if user in key_owners(c) and c["status"] == "active"):
+        out.append("key")
+    return out
+
+
+def ask_settled(st, r):
+    """The admin has already done it elsewhere in the panel."""
+    if r["kind"] == "site":
+        return bool(r["was"]) and not set(r["was"]) & set(ask_site_need(st, r["user"], r["name"]))
+    c = st["clients"][r["name"]]
+    if r["kind"] == "lost":
+        return c["status"] != "active"
+    return c["status"] == "active" and (not c.get("expires") or c["expires"] > (r["was"] or ""))
+
+
+def ask_alive(st, r):
+    """Its user and its site or key are still there."""
+    if r["user"] not in sso_users(st):
+        return False
+    if r["kind"] == "site":
+        return r["name"] in st["sites"]
+    c = st["clients"].get(r["name"])
+    return bool(c) and c["status"] != "revoked" and r["user"] in key_owners(c)
+
+
+def asks_tidy(st, t):
+    """Old answers go, so do requests about what is no longer there; what is already done counts as answered."""
+    before = json.dumps(asks(st))
+    keep = [r for r in asks(st) if (ask_alive(st, r) or r["kind"] == "lost" and r["user"] in sso_users(st) and r["name"] in st["clients"]
+                                    if r["state"] == "open" else t - r["done"] < ASK_KEEP and r["user"] in sso_users(st))]
+    for r in keep:
+        if r["state"] == "open" and ask_settled(st, r):
+            r.update(state="yes", done=t)
+    st["requests"] = keep
+    st["asks_note"] = {u: n for u, n in (st.get("asks_note") or {}).items() if t - n["ts"] < 86400 and u in sso_users(st)}
+    return json.dumps(keep) != before
+
+
+def ask_name(r):
+    return f"{r['name']}.{DOMAIN}" if r["kind"] == "site" else r["name"]
+
+
+def ask_words(st, r, **more):
+    """The words of a message about a request."""
+    c = st["clients"].get(r["name"]) if r["kind"] != "site" else None
+    return {"who": sso_users(st).get(r["user"], {}).get("display") or r["user"], "addr": ask_name(r), "name": r["name"],
+            "ip": c["ip"] if c else "", "title": (c or {}).get("note") or r["name"], **more}
+
+
+def quoted(v):
+    return f"«{v}»" if v else T("Без коментаря.")
+
+
+def ask_phone(st, r):
+    """The key whose number gets the answer: the key asked about, or any key of the person that has one."""
+    if r["kind"] != "site":
+        return r["name"]
+    return next((n for n, c in sorted(st["clients"].items()) if r["user"] in key_owners(c) and c["status"] == "active" and c.get("phone")), None)
+
+
+def ask_add(st, q, t):
+    """One request from the spool: an event to tell, or None when it is not accepted (the person then sees why)."""
+    if not isinstance(q, dict):
+        return None
+    user, kind, name, days, note = (q.get(k) for k in ("user", "kind", "name", "days", "note"))
+    u = sso_users(st).get(user) if isinstance(user, str) else None
+    if not u or u.get("disabled") or kind not in ("site", "extend", "lost") or not isinstance(name, str) or not isinstance(note, str):
+        return None
+
+    def no(why):
+        st.setdefault("asks_note", {})[user] = {"ts": t, "text": why}
+
+    mine = [r for r in asks(st) if r["user"] == user]
+    same = [r for r in mine if r["kind"] == kind and r["name"] == name]
+    c = st["clients"].get(name) if kind != "site" else None
+    if kind == "site":
+        if name not in st["sites"] or name == sso_portal_site(st):
+            return no(T("Запит не прийнято: такого сайту немає."))
+        was = ask_site_need(st, user, name)
+        if not was and (st["sites"][name].get("public") or all(has_site(x, name, st["sites"]) for x in st["clients"].values()
+                                                               if user in key_owners(x) and x["status"] == "active")):
+            return no(T("Доступ до {0} у вас уже є.", f"{name}.{DOMAIN}"))
+    else:
+        if not c or c["status"] == "revoked" or user not in key_owners(c):
+            return no(T("Запит не прийнято: такого пристрою у вас немає."))
+        was = c.get("expires") or ""
+        if kind == "extend" and (not was or c["status"] != "active" and c.get("disabled_reason") != "expired"):
+            return no(T("Ключ {0} продовжувати не потрібно або не можна.", name))
+        if kind == "lost" and c["status"] != "active":
+            return no(T("Ключ {0} уже вимкнено.", name))
+    if any(r["state"] == "open" for r in same):
+        return no(T("Такий запит уже чекає на відповідь."))
+    if kind != "lost" and any(r["state"] == "no" and t - r["done"] < 86400 for r in same):
+        return no(T("На цей запит щойно відповіли «ні». Попросити знову можна через добу."))
+    if kind != "lost" and sum(r["kind"] != "lost" and t - r["ts"] < 86400 for r in mine) >= ASK_DAY:
+        return no(T("Сьогодні вже було {0} запитів. Спробуйте завтра або зверніться до адміністратора.", ASK_DAY))
+    if sum(r["state"] == "open" for r in asks(st)) >= ASK_OPEN:
+        return no(T("Запитів зараз забагато. Спробуйте пізніше."))
+    (st.get("asks_note") or {}).pop(user, None)
+    st["request_seq"] = st.get("request_seq", 0) + 1
+    note = " ".join("".join(x if x.isprintable() else " " for x in note).split())[:ASK_NOTE]
+    r = {"id": st["request_seq"], "kind": kind, "user": user, "name": name, "note": note, "ts": t, "state": "open", "was": was,
+         "days": days if type(days) is int and 0 <= days <= ASK_DAYS_MAX else 0}
+    asks(st).append(r)
+    words = ask_words(st, r, note=quoted(note), term=T("діє до {0}", was) if kind == "extend" else "")
+    return ev({"site": "ask.site", "extend": "ask.more", "lost": "lost.key"}[kind], words, "security" if kind == "lost" else "access",
+              None if kind == "site" else name, link="/requests", owner=False)
+
+
+def asks_spool():
+    """Everything in the spool, oldest first; it is emptied. Its files belong to a program that faces the internet: no links are
+    followed, nothing but small ordinary files is read, nothing outside the directory is touched."""
+    try:
+        d = os.open(ASK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    out = []
+    try:
+        for name in sorted(os.listdir(d))[:500]:
+            try:
+                info = os.stat(name, dir_fd=d, follow_symlinks=False)
+                if name.startswith(".") and now() - info.st_mtime < 60:
+                    continue                                    # being written right now
+                if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 8192:
+                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+                    with open(fd, "rb") as f:
+                        out.append(json.loads(f.read(8192)))
+            except (OSError, ValueError, RecursionError):
+                pass
+            try:
+                os.unlink(name, dir_fd=d)
+            except IsADirectoryError:
+                try:
+                    os.rmdir(name, dir_fd=d)
+                except OSError:
+                    pass
+            except OSError:
+                pass
+    finally:
+        os.close(d)
+    return out
+
+
+def asks_take():
+    """The spool -> st["requests"], the home pages and the messages. Returns how many were accepted."""
+    if not os.path.isdir(ASK_DIR) or not os.listdir(ASK_DIR):
+        return 0
+    events = []
+    with Lock():                                 # the files go only when their requests are saved and shown
+        st = load()
+        if not portal_on(st):
+            asks_spool()
+            return 0
+        t = now()
+        asks_tidy(st, t)
+        events = [x for x in (ask_add(st, q, t) for q in asks_spool()) if x]
+        save(st)
+        write_portal(st)
+    notify_events(events)
+    return len(events)
+
+
+def cmd_request_take(a):
+    print(T("Прийнято запитів: {0}", asks_take()))
+
+
+def ask_view(st, r):
+    """For the panel: the request and what can be done about it."""
+    out = {**r, "who": sso_users(st).get(r["user"], {}).get("display") or r["user"], "what": ask_name(r)}
+    if r["state"] != "open":
+        return out
+    if r["kind"] == "site":
+        s = st["sites"].get(r["name"])
+        if s:
+            out.update(need=ask_site_need(st, r["user"], r["name"]), sso=bool(s.get("sso")), public=bool(s.get("public")),
+                       profile=[user_role(sso_users(st).get(r["user"], {})), *sorted(x for x in sso_users(st).get(r["user"], {}).get("groups") or [] if x not in SSO_ROLES)],
+                       groups=[x for x in site_roles(s)] + list(site_groups(s)),
+                       keys=[{"name": n, "note": c.get("note", ""), "has": has_site(c, r["name"], st["sites"])} for n, c in sorted(st["clients"].items())
+                             if r["user"] in key_owners(c) and c["status"] == "active"])
+    else:
+        c = st["clients"].get(r["name"]) or {}
+        out.update(expires=c.get("expires"), status=c.get("status", ""), key_note=c.get("note", ""))
+    return out
+
+
+def cmd_request_list(a):
+    st = load()
+    out = [ask_view(st, r) for r in sorted(asks(st), key=lambda r: (r["state"] != "open", r["ts"] if r["state"] == "open" else -r["done"]))]
+    if a.json:
+        print(json.dumps(out, ensure_ascii=False))
+        return
+    if not out:
+        print(T("Запитів немає."))
+        return
+    kinds = {"site": T("доступ"), "extend": T("продовжити"), "lost": T("загублено")}
+    states = {"open": T("чекає"), "yes": T("виконано"), "no": T("відмовлено")}
+    table([(T("НОМЕР"), T("КОЛИ"), T("ХТО"), T("ЩО"), T("СТАН"), T("КОМЕНТАР"))]
+          + [(str(r["id"]), fmt_ts(r["ts"]), r["who"], f"{kinds[r['kind']]} {r['what']}", states[r["state"]], r["note"] or "-") for r in out])
+
+
+def get_ask(st, num):
+    r = next((r for r in asks(st) if r["id"] == num), None)
+    if not r:
+        die(T("Запиту {0} немає", num))
+    if r["state"] != "open":
+        die(T("На запит {0} вже відповіли", num))
+    if not ask_alive(st, r):
+        die(T("Користувача, сайту чи ключа із запиту {0} вже немає", num))
+    return r
+
+
+def open_site(st, r, a, until):
+    """What the admin chose for this site: a grant for the user (a site with SSO) and access for their keys (a site of the VPN)."""
+    name, user = r["name"], r["user"]
+    s, did = st["sites"][name], False
+    if "sso" in ask_site_need(st, user, name):
+        want = [x for x in re.split(r"[,\s]+", (a.groups or PROFILE).strip()) if x]
+        g = make_grant(st, s, user, PROFILE, []) if want == [PROFILE] else make_grant(st, s, user, None, want)
+        s.setdefault("sso_grants", {})[user] = {**g, **({"until": until} if until else {})}
+        check_site_access(name, s)
+        did = True
+    for k in [x for x in re.split(r"[,\s]+", (a.keys or "").strip()) if x]:
+        c = get_client(st, k)
+        if user not in key_owners(c) or c["status"] != "active":
+            die(T("Ключ {0} не належить {1} або вимкнений", k, user))
+        if has_site(c, name, st["sites"]):
+            continue
+        grant_sites(st, k, c, [name])
+        if until:
+            c.setdefault("until", {})[name] = until
+        did = True
+    left = ask_site_need(st, user, name)
+    if "key" in left and not a.no_key:
+        die(T("Сайт {0} відкривається лише через VPN: виберіть ключ користувача {1}", name, user) if any(user in key_owners(c) and c["status"] == "active" for c in st["clients"].values())
+            else T("Сайт {0} відкривається лише через VPN, а в користувача {1} немає ключа. Спершу видайте ключ і вкажіть власника", name, user))
+    if not did and "key" not in left:
+        r["until"] = None                                      # there was access already
+        return
+    r["until"] = until
+
+
+def cmd_request_approve(a):
+    if not 0 <= a.days <= ASK_DAYS_MAX:
+        die(T("Термін: від 1 до {0} днів або 0, щоб без обмеження", ASK_DAYS_MAX))
+    with Lock():
+        st = load()
+        r = get_ask(st, a.id)
+        kind, name = r["kind"], r["name"]
+        t, before = now(), oidc_policies(st)
+        if kind == "site":
+            # the whole last day counts
+            last = dt.datetime.fromtimestamp(t, TZ).date() + dt.timedelta(days=a.days)
+            open_site(st, r, a, int(dt.datetime.combine(last, dt.time(23, 59, 59), TZ).timestamp()) if a.days else 0)
+            term = term_words(r["until"])
+        elif kind == "extend":
+            c = st["clients"][name]
+            if c["status"] != "active" and c.get("disabled_reason") != "expired":
+                die(T("{0} вимкнено не через термін дії. Спершу увімкніть його", name))
+            today = dt.datetime.fromtimestamp(t, TZ).date()
+            base = max(today, dt.date.fromisoformat(c["expires"])) if c.get("expires") else today
+            c["expires"] = (base + dt.timedelta(days=a.days)).isoformat() if a.days else None
+            c.update(status="active", disabled_reason="", expiry_warned=False, warned=False, reactivated=t)
+            r["until"], term = c["expires"], term_words(c["expires"])
+        else:
+            c, term = st["clients"][name], ""
+            if c["status"] == "active":
+                c["status"], c["disabled_reason"] = "disabled", "manual"
+        r.update(state="yes", done=t, answer="")
+        if oidc_policies(st) != before:
+            authelia_apply(st)
+        save(st)
+        apply(st, wg=kind != "site")
+        words, client = ask_words(st, r, term=term, note=T("Ключ вимкнено.")), ask_phone(st, r)
+    if kind == "lost":
+        tell("off.off", {"ip": words["ip"]}, "access", name, owner=False)
+    tell({"site": "ans.yes", "extend": "ans.more", "lost": "ans.lost"}[kind], words, "access", client, link=f"/s/{name}" if kind == "site" else None)
+    print({"site": T("Доступ до {0} відкрито: {1}, {2}", words["addr"], words["who"], term), "extend": T("Ключ {0} продовжено, {1}", name, term),
+           "lost": T("Ключ {0} вимкнено", name)}[kind])
+
+
+def cmd_request_refuse(a):
+    text = " ".join("".join(x if x.isprintable() else " " for x in a.text or "").split())[:ASK_NOTE]
+    with Lock():
+        st = load()
+        r = get_ask(st, a.id)
+        r.update(state="no", done=now(), answer=text)
+        save(st)
+        write_portal(st)
+        words, client, kind = ask_words(st, r, note=quoted(text) if text else ""), ask_phone(st, r), r["kind"]
+    tell({"site": "ans.no", "extend": "ans.nomore", "lost": "ans.lost"}[kind], words, "access", client, link=f"/s/{r['name']}" if kind == "site" else None)
+    print(T("Запит {0} закрито без змін", a.id))
+
+
+def temp_over(st, t):
+    """Access that was opened for a time and is over: closes it, returns the events. The caller saves and applies."""
+    out, before, gone = [], oidc_policies(st), set()
+    for site, s in st["sites"].items():
+        for who, g in list(site_grants(s).items()):
+            if g.get("until") and g["until"] <= t:
+                del s["sso_grants"][who]
+                gone.add((who, site))
+    for k, c in st["clients"].items():
+        for site, end in list((c.get("until") or {}).items()):
+            if end > t:
+                continue
+            c["until"].pop(site)
+            if site in st["sites"] and has_site(c, site, st["sites"]):
+                grant_sites(st, k, c, [site], revoke=True)
+                gone |= {(o, site) for o in key_owners(c)} or {(k, site)}
+    for who, site in sorted(gone):
+        r = {"kind": "site", "user": who, "name": site}
+        out.append(ev("ans.end", ask_words(st, r), "access", ask_phone(st, r), link=f"/s/{site}"))
+    if oidc_policies(st) != before:
+        authelia_apply(st)
+    return out
+
+
 # ---- CLI -------------------------------------------------------------------
 # The panel runs as user vpnadmin, without sudo; wgctl-agent (root) runs the commands on its allow-list for it and
 # marks them WGCTL_CALLER=panel (older installs: sudo, SUDO_USER=vpnadmin). This list is a second fence behind the
@@ -8460,7 +8977,7 @@ PANEL_CMDS = {"status", "addresses", "activity", "list", "show", "move", "rename
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
 PANEL_SUBCMDS = {"update": {"status", "check", "pre", "start", "rollback"}, "location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf", "device-wake", "device-state", "wake-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "allow", "deny", "list"},
              "notify": {"show", "set", "apply", "test", "groups", "create-group"}, "backup": {"run", "status"},
-             "access": {"apply"}}
+             "access": {"apply"}, "request": {"list", "approve", "refuse"}}
 PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
 
 
@@ -8474,7 +8991,7 @@ def panel_allowed(a):
     if a.cmd == "sso":                       # users and the home page; the portal address stays SSH-only
         return getattr(a, "backend", None) is None and (
             a.sso_cmd in (None, "portal", "oidc", "look") or getattr(a, "ucmd", None) in PANEL_SSO_USER)
-    sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "notify": "ncmd", "backup": "bcmd", "access": "acmd", "update": "ucmd"}.get(a.cmd)
+    sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "notify": "ncmd", "backup": "bcmd", "access": "acmd", "update": "ucmd", "request": "rcmd"}.get(a.cmd)
     return bool(sub) and getattr(a, sub, None) in PANEL_SUBCMDS.get(a.cmd, ())
 
 
@@ -8495,6 +9012,25 @@ def main():
     p.add_argument("--hours", type=int, help=T("гостьовий ключ на 1-{0} год, потім відкличеться сам", GUEST_MAX_HOURS))
     p.add_argument("--qr", action="store_true", help=T("показати QR у терміналі"))
     p.set_defaults(f=cmd_add)
+
+    p = sp.add_parser("request", help=T("запити з головної сторінки: доступ до сайту, продовження ключа, загублений пристрій"))
+    rs = p.add_subparsers(dest="rcmd", required=True)
+    q = rs.add_parser("list", help=T("хто чекає на відповідь"))
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(f=cmd_request_list)
+    q = rs.add_parser("approve", help=T("відкрити сайт, продовжити ключ або вимкнути загублений"))
+    q.add_argument("id", type=int)
+    q.add_argument("--days", type=int, default=0, help=T("на скільки днів (0 = без обмеження)"))
+    q.add_argument("--groups", help=T("групи на сайті через кому (типово як у профілі)"))
+    q.add_argument("--keys", help=T("яким ключам людини відкрити сайт у VPN"))
+    q.add_argument("--no-key", action="store_true", help=T("не відкривати сайт жодному ключу"))
+    q.set_defaults(f=cmd_request_approve)
+    q = rs.add_parser("refuse", help=T("відмовити або закрити запит без змін"))
+    q.add_argument("id", type=int)
+    q.add_argument("--text", help=T("пояснення, його побачить людина"))
+    q.set_defaults(f=cmd_request_refuse)
+    q = rs.add_parser("take", help=T("прийняти нові запити (викликає systemd)"))
+    q.set_defaults(f=cmd_request_take)
 
     p = sp.add_parser("addresses", help=T("вільні й зайняті адреси за ролями"))
     p.add_argument("--json", action="store_true")

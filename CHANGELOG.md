@@ -2,6 +2,16 @@
 
 ## 1.25.0
 
+- **Home page in the look of the panel**, light or dark as on the device; the festive look stays on top of it until 7 January. Below the
+  sites everyone sees their devices, until when each key works, and their requests.
+- **Requests**: the "No access" page of a site has a button to ask for access, a key that ends soon can be extended on request, and a lost
+  device is reported with one button. Nothing opens by itself: an admin answers on the new page Requests (or with `wgctl request`), for 1, 7,
+  30 days or forever, and the hub closes access for a time itself. The answer comes to the home page and to Signal. Only SSO users can ask,
+  five times a day at most. Needs `wgctl sso portal on`.
+- Requests are taken by `wgctl-ask`, a new program with its own user, without network and without access to wgctl or its agent; see
+  docs/en/security.md. **After a rollback to an older version** access given for a time is no longer closed by itself.
+- New notifications: a request (admins' group), an answer (the person), a lost device (critical, admins' group), each with a template.
+- The home page sends a strict Content-Security-Policy and cannot be framed.
 - Network map: servers stand on the inner orbit, between the locations; the outer one is for admin and client devices. Servers that do
   not fit there stay outside.
 - The "Turn on" button of a PC is blue.

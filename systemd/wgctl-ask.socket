@@ -1,0 +1,13 @@
+[Unit]
+Description=wgctl: requests from the home page (socket for Caddy only)
+Documentation=https://github.com/Hyrol7/wgctl-hub/blob/main/docs/en/security.md
+
+[Socket]
+ListenStream=/run/wgctl-ask.sock
+SocketUser=caddy
+SocketGroup=root
+SocketMode=0600
+Accept=no
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=wgctl: a request from the home page has arrived
+
+[Path]
+DirectoryNotEmpty=/var/lib/private/wgctl-ask
+Unit=wgctl-ask-take.service
+
+[Install]
+WantedBy=paths.target

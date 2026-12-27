@@ -158,6 +158,11 @@ def test_upgrade_from_17_keeps_every_right(old):
     now, bare = re.subn(r"(?m)^(\t+)@bare_(\w+) \{\n(?:\1\t.*\n)+\1\}\n\1redir @bare_\2 https://\S+/ 302\n", "", old.read("/etc/caddy/wgctl.caddy"))
     now, font = re.subn(r"(?m)^\t\t@font path (/f/onest-\w+\.woff2 ?)+\n\t\thandle @font \{\n(?:\t\t\t.*\n)+\t\t\}\n", "", now)
     assert bare == 1 and font == 1
+    # and three of 1.25: every site has its own "no access" page, the home page takes requests and sends security headers
+    now, own = re.subn(r"/noaccess-[a-z0-9-]+\.html", "/noaccess.html", now)
+    now, ask = re.subn(r"(?m)^\t\t@ask path /ask\n\t\thandle @ask \{\n(?:\t\t\t.*\n)+\t\t\}\n", "", now)
+    now, head = re.subn(r"(?m)^\theader \{\n\t\tContent-Security-Policy .*\n(?:\t\t.*\n)+\t\}\n\thandle_errors 502 503 504 \{\n(?:\t\t.*\n)+\t\}\n", "", now)
+    assert own and ask == 1 and head == 1
     assert strip.sub("", now) == strip.sub("", fixture_text(old, "etc/caddy/wgctl.caddy"))
     assert old.read("/etc/caddy/Caddyfile") == fixture_text(old, "etc/caddy/Caddyfile")
 

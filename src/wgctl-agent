@@ -36,7 +36,7 @@ import threading
 import time
 import tomllib
 
-VERSION = "1.24.0"
+VERSION = "1.25.0"
 
 SOCK = os.environ.get("WGCTL_AGENT_SOCKET", "/run/wgctl/agent.sock")
 WGCTL = shlex.split(os.environ.get("WGCTL_AGENT_WGCTL", "/usr/local/sbin/wgctl"))
@@ -97,6 +97,10 @@ ALLOW = {
     ("sso", "oidc"): Spec(opts=J),
     ("notify", "show"): Spec(opts=J),
     ("notify", "groups"): Spec(opts=J),
+    # requests from the home page: the answers; taking them from the spool is for systemd only
+    ("request", "list"): Spec(opts=J),
+    ("request", "approve"): Spec(NAME, {"--days": V, "--groups": V, "--keys": V}),
+    ("request", "refuse"): Spec(NAME, {"--text": V}),
     # keys
     ("add",): Spec(NAME, {"--note": V, "--sites": V, "--phone": V, "--hours": V, "--expires": V,
                           "--no-autorevoke": B, "--admin": B, "--role": V, "--ip": V}),

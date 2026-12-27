@@ -46,6 +46,16 @@ The hub itself reaches home services only through Caddy (sites) or a TCP proxy (
 - Even a fully compromised panel stays limited: the agent runs only the commands and options the panel uses, and `wgctl` itself checks again that a call from the panel is one of them. `init`, `backup restore/init/verify`, `tcp setup`, `ssh`, `location adopt`, `panel`, `cloudflare`, `sso --backend`, `render` and `geo update` work only from an SSH terminal.
 - After 20 failed sign-ins within 15 minutes from locations (addresses without a key or an admin device of their own) sign-in closes for all such addresses for a while. Admin keys and pinned admin devices are not affected, so nobody on a location's network can lock you out. Restarting `vpnadmin` over SSH lifts the blocks.
 
+### Requests from the home page (wgctl-ask)
+
+The home page is public, so what stands behind its forms is separate from the panel and from the agent and can do almost nothing:
+
+- Caddy passes only `/ask` of the home page, only after the SSO sign-in, up to 6 KB, and sets `Remote-User` from the portal's answer. **`wgctl-ask`** listens on `/run/wgctl-ask.sock`, which only user `caddy` may open (0600). It checks that the form came from the same page (`Origin`), and leaves one small file in its spool.
+- It runs as a user that exists only while it runs (`DynamicUser`), without network and capabilities, and may write only the spool. It cannot see `/etc/wgctl` or reach the agent.
+- `wgctl request take` (root, started by `wgctl-ask.path`) treats the spool as untrusted: only small ordinary files are read, links are not followed, every field is checked again. A request only waits for an admin; even a fully compromised `wgctl-ask` can do no more than file requests, within the daily limits.
+- The home page and the "No access" pages have no scripts; the CSP of the home page allows forms only to itself.
+- In the panel, access with the group `admin` needs a fresh code or a passkey.
+
 ### The panel and wgctl-agent
 
 Until 1.11 the panel ran `sudo wgctl` with any arguments, so its unit could not be sandboxed (`systemd-analyze security vpnadmin` ≈ 9.2) and a bug in its HTTP handling was a short step to root. Since 1.12:
