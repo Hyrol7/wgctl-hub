@@ -141,7 +141,7 @@ def test_restore_ignores_paths_outside_backup(hub_en, tmp_path):
 
 # --- Signal attachments: a symlink planted by the signal user is not followed by root ----------
 def test_signal_outgoing_symlink_not_followed(hub_en, tmp_path):
-    hub_en.run("notify", "set", "--admins", "+15551234567", "--sender", "+15550001111")
+    hub_en.run("notify", "set", "--admins", "+15551234567", "--sender", "+15550001111", "--group=QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=")
     victim = tmp_path / "victim.txt"
     victim.write_text("keep me\n")
     out = hub_en.root / "var/lib/signal-cli/outgoing"

@@ -2,8 +2,8 @@
 Description=wgctl: daily report to administrators (timer)
 
 [Timer]
-OnCalendar=*-*-* 08:00:00
-Persistent=true
+# every hour: "report --due" sends only at the hour from the settings, in the hub's time zone
+OnCalendar=*-*-* *:00:00
 
 [Install]
 WantedBy=timers.target

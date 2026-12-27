@@ -34,7 +34,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.22.1"
+VERSION = "1.23.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -556,8 +556,8 @@ def clean_phone(v):
     return re.sub(r"[\s()-]", "", v or "")
 
 
-# Notification levels. The group chat gets everything; admins privately get only critical events (also sent to the group).
-# Until a group is set, everything goes to admins privately.
+# Notification levels. Messages for admins go to the group chat only, never to an admin privately. Whoever uses a key gets the
+# messages about that key at the number of the key. Settings, Notifications says which events go where.
 LEVELS = ("critical", "warning", "info")
 LEVEL_BY_CAT = {"security": "critical", "health": "warning", "warn": "warning", "access": "info", "connect": "info",
                 "info": "info"}
@@ -569,54 +569,196 @@ def event_icon(cat, level):
     return ICON_BY_LEVEL.get(level) or ICON_BY_CAT.get(cat, "ℹ️")
 
 
-def ev(text, cat="access", client=None, user=None, level=None, icon=None, link=None, ip=""):
-    """An event: text for the admin, category, client, (optional) text for the user themselves,
-    level (critical | warning | info; by default from the category), icon and panel page."""
-    return {"text": text, "cat": cat, "client": client, "user": user, "level": level, "icon": icon, "link": link, "ip": ip}
+# What a message may be about: key -> (section, title, explanation, may the owner of the key get it, can it be critical)
+EVENTS = {
+    "iss": ("keys", T("Видано або перевидано ключ"), T("новий ключ, новий конфіг, інша адреса, продовження"), True, False),
+    "on": ("keys", T("Підключення й відключення"), T("кожен вхід у VPN і вихід, таких подій багато"), True, False),
+    "net": ("keys", T("Інша мережа"), T("ключ працює з іншого міста або через іншого провайдера"), True, False),
+    "sus": ("keys", T("Підозріле підключення"), T("нова країна, хостинг, Tor, неможлива подорож"), True, True),
+    "two": ("keys", T("Один ключ на кількох пристроях"), T("ключ скопійовано, хаб його вимикає"), True, True),
+    "exp": ("keys", T("Термін дії"), T("скоро закінчиться або вже закінчився, гостьові теж"), True, False),
+    "idle": ("keys", T("Давно не підключався"), T("попередження й автовідкликання"), True, False),
+    "rot": ("keys", T("Час змінити ключ"), T("ключ давно не перевидавали"), True, False),
+    "off": ("keys", T("Вимкнено, увімкнено, відкликано"), T("рішення адміністратора"), True, True),
+    "loc": ("net", T("Локації"), T("зв'язок із роутером зник або повернувся"), False, True),
+    "site": ("net", T("Сайти й сервіси"), T("перестав відповідати або знову працює"), False, False),
+    "log": ("sec", T("Вхід у панель"), T("хто й звідки увійшов"), False, True),
+    "bad": ("sec", T("Невдалі входи"), T("хибний пароль чи код, блокування"), False, True),
+    "adm": ("sec", T("Права й захист"), T("доступ до панелі, SSH, публічні сайти, ключі входу"), False, True),
+    "srv": ("srv", T("Стан сервера"), T("диск, оновлення, сертифікат, нова версія wgctl"), False, True),
+    "bak": ("srv", T("Резервні копії"), T("копія не створилась або застаріла"), False, True),
+    "rep": ("srv", T("Щоденний звіт"), T("підсумок доби одним повідомленням"), False, False),
+    "act": ("srv", T("Інші дії адміністратора"), T("локації, сайти, сервіси; у журналі є завжди"), False, False),
+}
+EVENT_GROUPS = {"keys": T("Ключі"), "net": T("Мережа"), "sec": T("Безпека"), "srv": T("Сервер")}
+QUIET_EVENTS = ("on", "net", "act")                      # not sent to the group until someone asks for them
+OWNER_EVENTS = ("iss", "sus", "two", "exp", "idle", "off")     # what owners get by default, when there is a text for them
+GUARD_EVENTS = ("log", "bad", "adm")                     # the protection of the hub itself: the group is told when they are turned off
+SAME_THING = ("on", "net", "loc", "site")                # in these a newer event replaces the older one of the same object
+# Words a text may use: name -> (what it is, an example)
+WORDS = {
+    "text": (T("стандартний текст події"), ""), "name": (T("ім'я"), "phone-anna"), "title": (T("назва пристрою"), T("Телефон Анни")),
+    "ip": (T("адреса у VPN"), HUB_IP[:-1] + "51"), "place": (T("місто й провайдер"), T("Київ, Kyivstar")),
+    "was": (T("звідки раніше"), T("Львів, Ukrtelecom")), "reason": (T("причина"), T("нова країна PL (Варшава, Orange), раніше: UA")),
+    "days": (T("днів"), "3"), "idle": (T("днів без підключень"), "57"), "until": (T("до якої дати або години"), "2026-01-31"),
+    "hours": (T("годин"), "2"), "addr": (T("адреса сайту чи сервісу"), "files." + DOMAIN), "mins": (T("хвилин"), "10"),
+    "old": (T("попередня адреса"), HUB_IP[:-1] + "50"), "time": (T("час"), "14:05"), "date": (T("дата"), "2026-01-28"),
+    "hub": (T("назва хаба"), BRAND), "link": (T("посилання на сторінку в панелі"), f"https://{PANEL_HOST}/c/phone-anna"),
+}
+_K = ("{name}", "{ip}")
+_O = ("{hub}", "{name}")
+# Every message: key -> (event, title, text for admins, text for the owner). An empty text for the owner: there is no standard one,
+# the owner gets something only after the admin has written it. The journal always keeps the standard text.
+MSGS = {
+    "iss.new": ("iss", T("Видано ключ"), T("Видано доступ: {0} ({1})", *_K), ""),
+    "iss.guest": ("iss", T("Видано гостьовий ключ"), T("Видано гостьовий доступ: {0} ({1}) на {2} год, до {3}", *_K, "{hours}", "{until}"), ""),
+    "iss.again": ("iss", T("Перевидано"), T("Перевидано конфіг: {0} ({1}); старий більше не працює", *_K),
+                  T("{0}: для пристрою «{1}» видано новий конфіг VPN. Старий більше не працює, отримайте новий в адміністратора.", *_O)),
+    "iss.move": ("iss", T("Інша адреса"), T("Нова адреса {0}: {1} -> {2}", "{name}", "{old}", "{ip}"),
+                 ""),
+    "iss.more": ("iss", T("Продовжено"), T("Продовжено: {0}, відлік {1} дн почато заново", "{name}", "{days}"), ""),
+    "iss.moreguest": ("iss", T("Продовжено гостьовий"), T("Продовжено гостьовий доступ: {0} до {1}", "{name}", "{until}"), ""),
+    "on.in": ("on", T("Підключився"), T("Підключився: {0} ({1})", "{name}", "{place}"),
+              T("{0}: пристрій «{1}» підключився до VPN ({2}).", *_O, "{place}")),
+    "on.out": ("on", T("Відключився"), T("Відключився: {0}", "{name}"), T("{0}: пристрій «{1}» відключився від VPN.", *_O)),
+    "on.moved": ("on", T("Працює з новою адресою"), T("{0} працює з новою адресою {1}", *_K), ""),
+    "net.new": ("net", T("Змінив мережу"), T("{0} змінив мережу: {1} -> {2}", "{name}", "{was}", "{place}"),
+                T("{0}: пристрій «{1}» підключається з іншої мережі: {2}. Якщо це не ви, повідомте адміністратора.", *_O, "{place}")),
+    "sus.flag": ("sus", T("Підозра"), T("Підозра: {0}: {1}. Кандидат на блокування", "{name}", "{reason}"),
+                 T("{0}: пристрій «{1}» підключився до VPN з незвичного місця ({2}). Якщо це не ви, негайно повідомте адміністратора.", *_O, "{place}")),
+    "sus.trust": ("sus", T("Знято підозру"), T("Позначено як довірене: {0} ({1})", "{name}", "{place}"), ""),
+    "two.flag": ("two", T("Ключ позначено"), T("Підозра: {0}: {1}. Кандидат на блокування", "{name}", "{reason}"), ""),
+    "two.off": ("two", T("Ключ вимкнено"),
+                T("Ключ {0} вимкнено: ним одночасно працюють кілька пристроїв ({1}). Видайте кожному власний ключ, а цей перевидайте, щоб копія перестала діяти", "{name}", "{place}"),
+                T("{0}: ключ «{1}» вимкнено, бо ним одночасно користувалися кілька пристроїв. Для кожного пристрою потрібен власний ключ. Зверніться до адміністратора.", *_O)),
+    "exp.soon": ("exp", T("Скоро закінчиться"), T("Скоро закінчиться термін дії: {0} (до {1}, {2} дн)", "{name}", "{until}", "{days}"),
+                 T("{0}: доступ пристрою «{1}» діє до {2}. Щоб продовжити, зверніться до адміністратора.", *_O, "{until}")),
+    "exp.end": ("exp", T("Закінчився"), T("Минув термін дії: {0} ({1}), доступ вимкнено", "{name}", "{until}"),
+                T("{0}: термін дії доступу пристрою «{1}» закінчився ({2}). Щоб поновити, зверніться до адміністратора.", *_O, "{until}")),
+    "exp.guestsoon": ("exp", T("Гостьовий скоро закінчиться"), T("Гостьовий доступ {0} закінчиться о {1}. Продовжити: панель або wgctl extend {2} --hours 2", "{name}", "{until}", "{name}"), ""),
+    "exp.guestend": ("exp", T("Гостьовий закінчився"), T("Гостьовий доступ завершився: {0}, ключ відкликано", "{name}"), ""),
+    "idle.soon": ("idle", T("Скоро буде відкликано"), T("Увага: {0} не підключався {1} дн, буде відкликаний через {2} дн", "{name}", "{idle}", "{days}"),
+                  T("{0}: пристрій «{1}» не підключався до VPN {2} дн. Через {3} дн доступ буде автоматично відкликано. Щоб зберегти доступ, просто підключіться до VPN.", *_O, "{idle}", "{days}")),
+    "idle.end": ("idle", T("Відкликано за неактивність"), T("Автоматично відкликано: {0} (не підключався {1} дн)", "{name}", "{idle}"), ""),
+    "idle.admin": ("idle", T("Адмін-ключ без підключень"), T("Адмін-клієнт {0} не підключався {1} дн. Продовжте (wgctl extend) або відкличте вручну", "{name}", "{idle}"), ""),
+    "rot.due": ("rot", T("Час змінити ключ"), T("Час змінити ключ: {0} (не змінювався {1} дн). Перевидайте конфіг у панелі або wgctl reissue {2}", "{name}", "{days}", "{name}"),
+                T("{0}: ключ пристрою «{1}» давно не змінювали. Отримайте новий в адміністратора.", *_O)),
+    "off.off": ("off", T("Вимкнено"), T("Доступ вимкнено: {0} ({1})", *_K), T("{0}: доступ пристрою «{1}» вимкнено адміністратором.", *_O)),
+    "off.block": ("off", T("Заблоковано"), T("Заблоковано через підозрілу активність: {0} ({1})", *_K), T("{0}: доступ пристрою «{1}» вимкнено адміністратором.", *_O)),
+    "off.on": ("off", T("Увімкнено"), T("Доступ увімкнено: {0} ({1})", *_K), T("{0}: доступ пристрою «{1}» знову увімкнено.", *_O)),
+    "off.gone": ("off", T("Відкликано"), T("Доступ відкликано: {0} ({1})", *_K), ""),
+    "loc.down": ("loc", T("Немає зв'язку"), T("Локація {0}: немає зв'язку понад {1} хв", "{name}", "{mins}"), ""),
+    "loc.up": ("loc", T("Зв'язок відновлено"), T("Локація {0}: зв'язок відновлено", "{name}"), ""),
+    "site.down": ("site", T("Сайт не відповідає"), T("Сайт {0}: бекенд не відповідає", "{name}"), ""),
+    "site.up": ("site", T("Сайт знову працює"), T("Сайт {0}: знову працює", "{name}"), ""),
+    "site.tcpdown": ("site", T("Сервіс не відповідає"), T("Сервіс {0}: ціль не відповідає", "{name}"), ""),
+    "site.tcpup": ("site", T("Сервіс знову відповідає"), T("Сервіс {0}: знову відповідає", "{name}"), ""),
+    "log.in": ("log", T("Вхід у панель"), "{text}", ""),
+    "bad.try": ("bad", T("Невдалий вхід"), "{text}", ""),
+    "adm.set": ("adm", T("Зміна прав чи захисту"), "{text}", ""),
+    "srv.bad": ("srv", T("Проблема на сервері"), "{text}", ""),
+    "srv.ok": ("srv", T("Проблема зникла"), "{text}", ""),
+    "bak.bad": ("bak", T("Проблема з копією"), "{text}", ""),
+    "bak.ok": ("bak", T("Копії в нормі"), "{text}", ""),
+    "act.do": ("act", T("Дія адміністратора"), "{text}", ""),
+}
+WORD_RE = re.compile(r"\{(\w+)\}")
+TEXT_MAX = 700
 
 
-def notify(msg, cat="access", client=None, user=None, level=None, icon=None, link=None, ip=""):
-    """Log, journal + Signal notification queue. Never breaks the main action."""
+def fill(tpl, v):
+    """Puts the words in; only names from the list, never str.format: the texts are written in the panel."""
+    return WORD_RE.sub(lambda m: str(v.get(m.group(1), m.group(0))), tpl)
+
+
+def msg_words(m, owner=False):
+    """The words this message knows."""
+    e, _, admin, own = MSGS[m]
+    out = set(WORD_RE.findall(admin + own)) | {"text", "time", "date", "hub"}
+    if EVENTS[e][0] == "keys":
+        out |= {"name", "title", "ip"}
+    return [w for w in WORDS if w in out | (set() if owner else {"link"})]
+
+
+def want(cfg, e, who):
+    """Do these events go to the group ("group"), or by the common set to the owner of a key ("owner")?"""
+    got = cfg.get("rules", {}).get(e, {}).get(who)
+    if got is not None:
+        return bool(got)
+    if who == "owner":
+        return e in OWNER_EVENTS
+    return e == "on" and bool(cfg.get("connect")) or e not in QUIET_EVENTS and (e != "rep" or bool(cfg.get("report", True)))
+
+
+def owner_wants(cfg, c, e):
+    """The owner of this key: its own exception, or else the common set."""
+    own = (c.get("notify") or {}).get(e)
+    return bool(cfg.get("users", True)) and EVENTS[e][3] and (want(cfg, e, "owner") if own is None else bool(own))
+
+
+def group_target(cfg):
+    return {"to": cfg["group"], "group": True} if cfg.get("group") else None
+
+
+def ev(m, v=None, cat="access", client=None, level=None, icon=None, link=None, ip="", owner=True, tail=""):
+    """An event for tell(), kept until the state is saved."""
+    return dict(m=m, v=v or {}, cat=cat, client=client, level=level, icon=icon, link=link, ip=ip, owner=owner, tail=tail)
+
+
+def tell(m, v=None, cat="access", client=None, level=None, icon=None, link=None, ip="", owner=True, tail=""):
+    """Journal, log and Signal queue for one message of MSGS. v: its words; owner=False: nothing to the owner of the key;
+    tail: added to the standard text for admins. Never breaks the main action."""
+    v = dict(v or {})
+    if client and "/" not in client:
+        v.setdefault("name", client)
     level = level if level in LEVELS else LEVEL_BY_CAT.get(cat, "info")
+    msg = v.get("text") or fill(MSGS[m][2], v) + tail
     about = set(_run["objs"])
     if client:
         about.add(f"{'l' if '/' in client else 'c'}/{client}")
-    m = OBJ_RE.match(link or "")
-    if m:
-        about.add("/".join(m.groups()))
+    at = OBJ_RE.match(link or "")
+    if at:
+        about.add("/".join(at.groups()))
     found = IP_RE.search(msg) if not ip and cat in ("security", "connect") else None
     record(msg, cat, level, about, ip=ip or (found.group() if found else ""))
     log(f"EVENT:{cat} {msg}")               # after the journal: a new journal takes over what is in the text log
     try:
-        cfg, phone, panel_on, is_client = notify_cfg(), "", False, False
-        try:
-            with open(STATE) as f:
-                stj = json.load(f)
-            panel_on = bool(stj.get("panel", {}).get("enabled"))
-            if client:
-                is_client = client in stj["clients"]
-                phone = (stj["clients"].get(client) or {}).get("phone", "")
-        except (OSError, ValueError, KeyError):
-            pass
-        if link is None and is_client and level != "info":
-            link = f"/c/{client}"
-        url = f"https://{PANEL_HOST}{link}" if link and panel_on else ""
-        icon = icon or event_icon(cat, level)
-        item = {"kind": "admin", "text": msg, "level": level, "icon": icon, "url": url}
-        items = []
-        if (cat != "connect" or cfg.get("connect")) and cat != "info":
-            items += [{**t, **item} for t in admin_targets(cfg, level)]
-        if user and phone and cfg.get("users", True):
-            items.append({"to": phone, "group": False, "kind": "user", "text": f"{icon} {fmt_ts(now())[11:]}  {user}"})
-        if items:
-            enqueue(items)
+        send_event(m, v, msg, level, icon or event_icon(cat, level), client, link, owner)
     except Exception as e:
         log(f"notify error: {e!r}")
 
 
+def send_event(m, v, msg, level, icon, client, link, owner=True):
+    cfg, e, c, panel_on = notify_cfg(), MSGS[m][0], None, False
+    try:
+        with open(STATE) as f:
+            stj = json.load(f)
+        panel_on = bool(stj.get("panel", {}).get("enabled"))
+        c = stj["clients"].get(client) if client else None
+    except (OSError, ValueError, KeyError):
+        pass
+    if link is None and c and level != "info":
+        link = f"/c/{client}"
+    url = f"https://{PANEL_HOST}{link}" if link and panel_on else ""
+    day, clock = fmt_ts(now()).split(" ")
+    if c:
+        v = {"title": c.get("note") or client, "ip": c["ip"], **v}
+    v = {**v, "text": msg, "time": clock, "date": day, "hub": BRAND, "link": url}
+    own = cfg.get("texts", {}).get(m, {})
+    text = fill(own["admin"], v) if own.get("admin") else msg
+    item = {"kind": "admin", "text": text, "level": level, "icon": icon, "url": "" if "{link}" in own.get("admin", "") else url,
+            "same": f"{e if e in SAME_THING else m}|{client or link or msg}"}
+    items = [{**group_target(cfg), **item}] if cfg.get("group") and want(cfg, e, "group") else []
+    tpl = own.get("owner") or MSGS[m][3]
+    if owner and tpl and c and c.get("phone") and owner_wants(cfg, c, e):
+        items.append({**item, "to": c["phone"], "group": False, "kind": "user", "url": "", "text": f"{icon} {clock}  {fill(tpl, v)}"})
+    if items:
+        enqueue(items, cfg=cfg)
+
+
 def notify_events(events):
     for e in events:
-        notify(e["text"], e["cat"], e.get("client"), e.get("user"), e.get("level"), e.get("icon"), e.get("link"), e.get("ip", ""))
+        tell(**e)
 
 
 def run(cmd, inp=None, check=True, env=None):
@@ -1074,8 +1216,8 @@ def groups_expr(names):
 def sso_grant_lines(s, m, t):
     """Who may enter an SSO site and what the backend sees in Remote-Groups, after forward_auth.
     The portal's groups are kept in a variable first. Then the grants run in order, a later one overriding an earlier
-    one: "*" (everyone signed in), then groups, then single users. A grant with a role rewrites Remote-Groups to that
-    role and the site's own groups; a grant "as in the profile" leaves the portal's groups as they are, but only for
+    one: "*" (everyone signed in), then groups, then single users. A grant with groups rewrites Remote-Groups to them;
+    a grant "as in the profile" leaves the portal's groups as they are, but only for
     the roles this site accepts. Names are [a-z0-9_-] only (checked on input), so they are safe in the expressions."""
     grants = site_grants(s)
     roles = site_roles(s)
@@ -1094,8 +1236,8 @@ def sso_grant_lines(s, m, t):
         if g.get("role") is None and role_cond:
             cond = (cond + role_cond) if cond != "true" else role_cond[4:]
         L += [f"{t}@{name} expression `{cond}`", f"{t}vars @{name} wgctl_ok yes"]
-        if g.get("role"):
-            L.append(f'{t}request_header @{name} Remote-Groups "{",".join([g["role"]] + g.get("groups", []))}"')
+        if grant_groups(g):
+            L.append(f'{t}request_header @{name} Remote-Groups "{",".join(grant_groups(g))}"')
     return L + [f"{t}@sso_ok_{m} vars wgctl_ok yes"]
 
 
@@ -1361,7 +1503,7 @@ def client_view(name, c, peers, rdays=ROTATE_DEFAULT):
         "suspect_kind": c.get("suspect_kind", ""), "trusted_orgs": c.get("trusted_orgs", []),
         "endpoints": c.get("endpoints", [])[-50:], "revoked_at": c.get("revoked_at", 0),
         "geo": (c.get("endpoints") or [{}])[-1], "countries": c.get("countries", []),
-        "notes": c.get("notes", ""), "phone": c.get("phone", ""),
+        "notes": c.get("notes", ""), "phone": c.get("phone", ""), "notify": c.get("notify") or {},
         "owners": key_owners(c), "owner": (key_owners(c) or [""])[0],
         "services": [],
         "guest": guest, "guest_until": c.get("guest_until", 0), "guest_hours": c.get("guest_hours", 0),
@@ -1501,8 +1643,7 @@ def cmd_add(a):
         write_file(f"{CONF_DIR}/{name}.conf", client_conf(priv, ip, psk))
         save(st)
         apply(st)
-    notify(T("Видано {0}доступ: {1} ({2})", T("гостьовий ") if a.hours else '', name, ip)
-           + (T(" на {0} год, до {1}", a.hours, fmt_ts(now() + a.hours * 3600)[11:]) if a.hours else ""), "access", name)
+    tell("iss.guest" if a.hours else "iss.new", {"ip": ip, "hours": a.hours, "until": fmt_ts(now() + (a.hours or 0) * 3600)[11:]}, "access", name)
     print(T("Клієнт {0} -> {1} ({2}) створено. Сайти: {3}", name, ip, ROLE_UA[role], sites_str(st['clients'][name]['sites'])))
     print(T("Конфіг: {0}/{1}.conf", CONF_DIR, name))
     if a.qr:
@@ -1522,8 +1663,7 @@ def cmd_reissue(a):
         write_file(f"{CONF_DIR}/{a.name}.conf", client_conf(priv, c["ip"], psk))
         save(st)
         apply(st, caddy=False)
-    notify(T("Перевидано конфіг: {0} ({1}); старий більше не працює", a.name, c['ip']), "access", a.name,
-           T("{0}: для пристрою «{1}» видано новий конфіг VPN. Старий більше не працює, отримайте новий в адміністратора.", BRAND, a.name))
+    tell("iss.again", {"ip": c["ip"]}, "access", a.name)
     print(T("Новий конфіг: {0}/{1}.conf (старий більше не працює)", CONF_DIR, a.name))
     if a.qr:
         qr(f"{CONF_DIR}/{a.name}.conf")
@@ -1629,7 +1769,7 @@ def cmd_show(a):
             print(f"  {fmt_ts(e['ts'])}  {e['ip']:<16} {place(e)}")
 
 
-def change_status(name, status, reason, why, cat="access", user=None, icon=None):
+def change_status(name, status, reason, m, cat="access", icon=None):
     with Lock():
         st = load()
         c = get_client(st, name)
@@ -1650,16 +1790,14 @@ def change_status(name, status, reason, why, cat="access", user=None, icon=None)
                 del st["services"][auto_ssh_of(st, name)]    # the address may go to another device later
         save(st)
         apply(st)
-    notify(f"{why}: {name} ({c['ip']})", cat, name, user, icon=icon)
+    tell(m, {"ip": c["ip"]}, cat, name, icon=icon)
     print(f"{name}: {STATUS_UA[status]}")
 
 
 def cmd_disable(a):
     sus = a.reason == "suspicious"
     change_status(a.name, "disabled", a.reason,
-                  T("Заблоковано через підозрілу активність") if sus else T("Доступ вимкнено"),
-                  "security" if sus else "access",
-                  T("{0}: доступ пристрою «{1}» вимкнено адміністратором.", BRAND, a.name), "🚫" if sus else "⏸")
+                  "off.block" if sus else "off.off", "security" if sus else "access", "🚫" if sus else "⏸")
 
 
 def cmd_enable(a):
@@ -1667,8 +1805,7 @@ def cmd_enable(a):
         c = get_client(load(), a.name)
     if c.get("expires") and c["expires"] < dt.datetime.now(TZ).date().isoformat():
         die(T("Термін дії {0} минув {1}. Спершу: wgctl set {2} --expires РРРР-ММ-ДД|none", a.name, c['expires'], a.name))
-    change_status(a.name, "active", "", T("Доступ увімкнено"), "access",
-                  T("{0}: доступ пристрою «{1}» знову увімкнено.", BRAND, a.name), "▶️")
+    change_status(a.name, "active", "", "off.on", icon="▶️")
 
 
 def cmd_revoke(a):
@@ -1676,7 +1813,7 @@ def cmd_revoke(a):
         ans = input(T("Відкликати {0} назавжди? Конфіг перестане працювати. [y/N] ", a.name))
         if ans.strip().lower() not in ("y", "yes", "т", "так"):
             die(T("Скасовано"))
-    change_status(a.name, "revoked", "", T("Доступ відкликано"), icon="🗑")
+    change_status(a.name, "revoked", "", "off.gone", icon="🗑")
 
 
 def cmd_move(a):
@@ -1709,7 +1846,7 @@ def cmd_move(a):
             write_file(path, re.sub(r"^Address = .*$", f"Address = {new}/32", conf, count=1, flags=re.M))
         save(st)
         apply(st)
-    notify(T("Нова адреса {0}: {1} -> {2}", a.name, old, new) + (T(" (переїхали: {0})", ", ".join(moved)) if moved else ""), "access", a.name)
+    tell("iss.move", {"old": old, "ip": new}, "access", a.name, tail=T(" (переїхали: {0})", ", ".join(moved)) if moved else "")
     print(T("{0}: {1} -> {2}", a.name, old, new))
     if moved:
         print(T("Бекенди переведено на нову адресу: {0}", ", ".join(moved)))
@@ -1746,7 +1883,7 @@ def cmd_rename(a):
         rename_history(a.name, a.new)
         journal_rename("c", a.name, a.new)
         _run["objs"] = (f"c/{a.new}",)
-    notify(T("Перейменовано ключ: {0} -> {1}", a.name, a.new), "access", a.new)
+    tell("act.do", {"text": T("Перейменовано ключ: {0} -> {1}", a.name, a.new)}, "access", a.new)
     print(T("{0} тепер {1}. На пристрої нічого міняти не треба.", a.name, a.new))
 
 
@@ -1781,15 +1918,14 @@ def cmd_extend(a):
             c["guest_hours"] = max(c.get("guest_hours", 0), (c["guest_until"] - now() + 3599) // 3600)
             c["guest_warned"] = False
             save(st)
-            msg = T("Продовжено гостьовий доступ: {0} до {1}", a.name, fmt_ts(c['guest_until'])[11:])
-            notify(msg, "access", a.name)
-            print(msg)
+            tell("iss.moreguest", {"until": fmt_ts(c["guest_until"])[11:]}, "access", a.name)
+            print(T("Продовжено гостьовий доступ: {0} до {1}", a.name, fmt_ts(c['guest_until'])[11:]))
             return
         if a.hours:
             die(T("--hours лише для гостьових ключів"))
         c.update(reactivated=now(), warned=False)
         save(st)
-    notify(T("Продовжено: {0}, відлік {1} дн почато заново", a.name, INACTIVE_DAYS), "access", a.name)
+    tell("iss.more", {"days": INACTIVE_DAYS}, "access", a.name)
     print(T("{0}: автовідкликання не раніше ніж через {1} дн", a.name, INACTIVE_DAYS))
 
 
@@ -2016,8 +2152,8 @@ def cmd_set(a):
         save(st)
         apply(st, wg=False)
     if (a.admin is not None or a.role) and was_admin != c["admin"]:
-        notify(T("{0} доступ до панелі: {1}", T("Надано") if c['admin'] else T("Забрано"), a.name), "security", a.name,
-               level="critical" if c["admin"] else "warning", icon="👑")
+        tell("adm.set", {"text": T("{0} доступ до панелі: {1}", T("Надано") if c['admin'] else T("Забрано"), a.name)}, "security", a.name,
+             level="critical" if c["admin"] else "warning", icon="👑")
     log(T("EVENT:info Змінено {0}: ", a.name) + "; ".join(msgs))
     print(f"{a.name}: " + "; ".join(msgs))
     if auto_ssh_of(st, a.name) and not tcp_ready():
@@ -2374,7 +2510,7 @@ def cmd_site_add(a):
             st["sites"][name]["external"] = True
         save(st)
         apply(st, wg=False)
-    notify(T("Додано сайт: {0}.{1} -> {2}", name, DOMAIN, st['sites'][name]['backend']), "access")
+    tell("act.do", {"text": T("Додано сайт: {0}.{1} -> {2}", name, DOMAIN, st['sites'][name]['backend'])}, "access")
     print(T("Сайт {0}.{1} додано. Доступ поки ні в кого: wgctl grant <клієнт> {2}", name, DOMAIN, name))
 
 
@@ -2446,7 +2582,7 @@ def cmd_site_set(a):
               " (" + ", ".join(sorted(site_grants(s))) + ")"))
     if msg:
         on = bool(st["sites"][a.name].get("public"))
-        notify(msg, "security", level="critical" if on else "warning", icon="🌍" if on else "🔒", link=f"/s/{a.name}")
+        tell("adm.set", {"text": msg}, "security", level="critical" if on else "warning", icon="🌍" if on else "🔒", link=f"/s/{a.name}")
     else:
         log(T("EVENT:info Змінено сайт {0}", a.name))
     print(msg or T("Сайт {0} оновлено", a.name))
@@ -2458,6 +2594,8 @@ def cmd_site_grant(a, revoke=False):
         st = load()
         s = get_site(st, a.name)
         who = check_who(st, a.who) if not revoke else a.who
+        if not revoke and not a.role and not a.groups:
+            die(T("Вкажіть --role або --groups"))
         before = oidc_policies(st)
         grants = s.setdefault("sso_grants", {})
         if revoke:
@@ -2465,7 +2603,7 @@ def cmd_site_grant(a, revoke=False):
                 die(T("У {0} немає призначення на сайті {1}", who, a.name))
             del grants[who]
         else:
-            grants[who] = make_grant(st, s, who, a.role, parse_site_groups(a.groups) if a.groups else [])
+            grants[who] = make_grant(st, s, who, a.role, [x for x in re.split(r"[,\s]+", (a.groups or "").strip()) if x])
             check_site_access(a.name, s)
         if oidc_policies(st) != before:
             authelia_apply(st)
@@ -2476,7 +2614,7 @@ def cmd_site_grant(a, revoke=False):
         print(T("{0}: призначення {1} прибрано", a.name, who))
         return
     g = grants[who]
-    desc = (g["role"] + (" + " + ", ".join(g["groups"]) if g["groups"] else "")) if g["role"] else T("як у профілі")
+    desc = ", ".join(grant_groups(g) or [T("як у профілі")])
     log(T("EVENT:security SSO-доступ до {0}: {1} — {2}", a.name, who, desc))
     print(T("{0}: {1} — {2}", a.name, who, desc))
     if not s.get("sso"):
@@ -3021,24 +3159,35 @@ def parse_site_groups(v):
 
 
 def make_grant(st, s, who, role, groups):
-    """A grant checked against the site: its role among the site's roles, its groups among the site's groups."""
-    if role in (None, PROFILE):
+    """What a grant gives on a site: "as in the profile", or a list of groups. A standard one (admin, user, viewer) and the
+    site's own ones are groups alike for the site; the first standard one is kept as the "role", "" when there is none."""
+    if role == PROFILE or role is None and not groups:
         if groups:
-            die(T("Групи сайту задаються лише разом із роллю (admin, user, viewer), не «{0}»", PROFILE))
+            die(T("«{0}» не поєднується з групами: виберіть щось одне", PROFILE))
         return {"role": None, "groups": []}
-    if role not in SSO_ROLES:
+    if role and role not in SSO_ROLES:
         die(T("Роль: {0} або {1}", ", ".join(SSO_ROLES), PROFILE))
-    gs = parse_site_groups(groups or [])
-    return {"role": role, "groups": gs}
+    std = [r for r in SSO_ROLES if r == role or r in groups]
+    own = parse_site_groups([g for g in groups if g not in SSO_ROLES])
+    if not std and not own:
+        die(T("Виберіть хоча б одну групу або «{0}»", PROFILE))
+    return {"role": std[0] if std else "", "groups": std[1:] + own}
+
+
+def grant_groups(g):
+    """The groups a grant gives; None: as in the profile."""
+    return None if g.get("role") is None else ([g["role"]] if g["role"] else []) + list(g.get("groups") or [])
 
 
 def check_site_access(name, s):
-    """Every grant still fits the site: a role the site accepts, groups the site has."""
+    """Every grant still fits the site: only groups that the site knows."""
     roles, groups = site_roles(s), set(site_groups(s))
     for who, g in sorted(site_grants(s).items()):
-        if g.get("role") is not None and g["role"] not in roles:
-            die(T("Сайт {0} не приймає роль {1}, а її має {2}. Спершу змініть призначення", name, g["role"], who))
-        extra = [x for x in g.get("groups", []) if x not in groups]
+        got = grant_groups(g) or []
+        bad = [x for x in got if x in SSO_ROLES and x not in roles]
+        if bad:
+            die(T("Сайт {0} не приймає роль {1}, а її має {2}. Спершу змініть призначення", name, bad[0], who))
+        extra = [x for x in got if x not in SSO_ROLES and x not in groups]
         if extra:
             die(T("У сайту {0} немає групи {1}, а її має {2}. Спершу змініть призначення", name, extra[0], who))
 
@@ -3167,7 +3316,7 @@ def portal_sites(st, user):
         vpn = any(has_site(c, n, st["sites"]) for c in keys)
         if not (s.get("public") or grant is not None or vpn):
             continue
-        role = (grant.get("role") or user_role(u)) if grant is not None else None
+        role = (user_role(u) if grant.get("role") is None else grant["role"]) if grant is not None else None
         out.append({"name": n, "host": f"{n}.{DOMAIN}", "note": s.get("note", ""), "public": bool(s.get("public")),
                     "sso": bool(s.get("sso")), "vpn": not s.get("public"),
                     "role": role, "groups": list(grant.get("groups") or []) if grant is not None else []})
@@ -3309,7 +3458,7 @@ def portal_html(st, user):
     name = u.get("display") or user
 
     def card(x):
-        tags = ([f'<span class="badge role">{e(x["role"] or "SSO")}</span>'] + [f'<span class="badge">{e(g)}</span>' for g in x["groups"]]) if x["sso"] else []
+        tags = ([f'<span class="badge role">{e(x["role"] or "SSO")}</span>'] if x["role"] or not x["groups"] else []) + ([f'<span class="badge">{e(g)}</span>' for g in x["groups"]]) if x["sso"] else []
         return (f'<a class="card{" v" if x["vpn"] else ""}" href="https://{x["host"]}"><span class="ltr" aria-hidden="true">{e(x["name"][:1].upper())}</span>'
                 f'<b>{e(x["name"])}</b><span class="host">{e(x["note"] or x["host"])}</span>'
                 + (f'<span class="badges">{"".join(tags)}</span>' if tags else "") + "</a>")
@@ -3387,7 +3536,7 @@ def cmd_sso_portal(a):
             pt["enabled"], pt["cf_record"] = False, ""
         save(st)
         apply(st, wg=False)
-    notify(T("Головна сторінка {0}: {1}", DOMAIN, T("увімкнено (публічна, після входу SSO)") if on else T("вимкнено")),
+    tell("adm.set", {"text": T("Головна сторінка {0}: {1}", DOMAIN, T("увімкнено (публічна, після входу SSO)") if on else T("вимкнено"))},
            "security", level="warning", icon="🏠")
     if on:
         print(T("Головна https://{0} увімкнена. У налаштуваннях Authelia задайте session.cookies[].default_redirection_url: https://{1}", DOMAIN, DOMAIN))
@@ -4031,7 +4180,7 @@ def cmd_site_restore(a):
                 why = str(ex.code)
         save(st)
         apply(st, wg=False)
-    notify(T("Повернуто видалений сайт: {0}.{1}", a.name, DOMAIN), "access")
+    tell("act.do", {"text": T("Повернуто видалений сайт: {0}.{1}", a.name, DOMAIN)}, "access")
     print(T("Сайт {0} повернуто разом із доступами.", a.name)
           + (" " + T("Публічним він не став, відкрийте його знову вручну: {0}", why.strip()) if why else ""))
 
@@ -4049,7 +4198,7 @@ def cmd_tcp_restore(a):
         st.setdefault("services", {})[a.name] = sv
         save(st)
         apply_tcp(st)
-    notify(T("Повернуто видалений TCP-сервіс: {0}", a.name), "access")
+    tell("act.do", {"text": T("Повернуто видалений TCP-сервіс: {0}", a.name)}, "access")
     print(T("Сервіс {0} повернуто разом із доступами.", a.name))
 
 
@@ -4071,7 +4220,7 @@ def cmd_site_rm(a):
                 p["except"].remove(a.name)
         save(st)
         apply(st, wg=False)
-    notify(T("Видалено сайт: {0}.{1}", a.name, DOMAIN), "access")
+    tell("act.do", {"text": T("Видалено сайт: {0}.{1}", a.name, DOMAIN)}, "access")
     print(T("Сайт {0} видалено", a.name))
 
 
@@ -4256,7 +4405,7 @@ def cmd_panel(a):
             die(T("Немає жодного активного адміна: wgctl set <ім'я> --admin on"))
         save(st)
         apply(st, wg=False)
-    notify(T("Вебпанель {0}", T("увімкнено") if a.state == 'on' else T("вимкнено")), "security", icon="🖥")
+    tell("adm.set", {"text": T("Вебпанель {0}", T("увімкнено") if a.state == 'on' else T("вимкнено"))}, "security", icon="🖥")
     print(T("Панель {0}: {1}", PANEL_HOST, T("увімкнено") if a.state == 'on' else T("вимкнено")))
 
 
@@ -4318,7 +4467,7 @@ def km(a, b):
     return 2 * 6371 * asin(sqrt(h))
 
 
-def flag(c, name, reason, events, user=None, kind="", seen=()):
+def flag(c, name, reason, events, owner=False, kind="", seen=()):
     """Flag "candidate for blocking" + notification (at most once an hour for the same reason).
     seen: the connections it is about; "It's me" trusts all of them, whatever the device uses by then."""
     t = now()
@@ -4330,7 +4479,8 @@ def flag(c, name, reason, events, user=None, kind="", seen=()):
     if same and t - c.get("suspect_at", 0) < 3600:
         return
     c["suspect"], c["suspect_at"] = reason, t
-    events.append(ev(T("Підозра: {0}: {1}. Кандидат на блокування", name, reason), "security", name, user, icon="🕵️"))
+    v = {"reason": reason, "ip": c["ip"], "place": place(seen[-1]) if seen else ""}
+    events.append(ev("two.flag" if kind in ("flap", "double") else "sus.flag", v, "security", name, icon="🕵️", owner=owner))
 
 
 def known_net(c, e):
@@ -4366,14 +4516,14 @@ def geo_rules(name, c, entry, prev, events):
         if not seen:
             seen.append(cc)                       # first connection = home country
         elif cc not in seen:
-            flag(c, name, T("нова країна {0} ({1}), раніше: {2}", cc, place(entry), ', '.join(seen)), events,
-                 T("{0}: пристрій «{1}» підключився до VPN з незвичного місця ({2}). Якщо це не ви, негайно повідомте адміністратора.", BRAND, name, place(entry)), kind="country", seen=[entry])
+            flag(c, name, T("нова країна {0} ({1}), раніше: {2}", cc, place(entry), ', '.join(seen)), events, True,
+                 kind="country", seen=[entry])
     if prev and "lat" in entry and "lat" in prev and not (known_net(c, entry) and known_net(c, prev)):
         dist = km(prev, entry)
         hours = max((entry["ts"] - prev["ts"]) / 3600, 1 / 60)
         if entry.get("cc") != prev.get("cc") and dist >= TRAVEL_MIN_KM and dist / hours > TRAVEL_KMH:
-            flag(c, name, T("неможлива подорож: {0} -> {1}, {2} км за {3} хв", place(prev), place(entry), int(dist), int(hours * 60)), events,
-                 T("{0}: пристрій «{1}» підключився до VPN з незвичного місця ({2}). Якщо це не ви, негайно повідомте адміністратора.", BRAND, name, place(entry)), kind="travel", seen=[prev, entry])
+            flag(c, name, T("неможлива подорож: {0} -> {1}, {2} км за {3} хв", place(prev), place(entry), int(dist), int(hours * 60)), events, True,
+                 kind="travel", seen=[prev, entry])
 
 
 def cmd_trust(a):
@@ -4389,8 +4539,8 @@ def cmd_trust(a):
                 c["trusted_orgs"].append(x["org"])
         c.update(suspect="", suspect_at=0, suspect_from=[], suspect_kind="", eps=[])
         save(st)
-    notify(T("Позначено як довірене: {0} ({1})", a.name, place(last) if last else '-'), "security", a.name,
-           level="info", icon="🤝")
+    tell("sus.trust", {"place": place(last) if last else "-"}, "security", a.name,
+         level="info", icon="🤝")
     print(T("{0}: позначку знято; довірені країни {1}", a.name, ', '.join(c['countries']) or '-'))
 
 
@@ -4596,7 +4746,7 @@ def since(was, h):
 
 
 def cmd_monitor(a):
-    events, quiet, wg_changed, caddy_changed = [], [], False, False
+    events, quiet, moves, wg_changed, caddy_changed = [], [], [], False, False
     with Lock():
         st = load()
         peers = dump()
@@ -4612,7 +4762,7 @@ def cmd_monitor(a):
                 was = c["moved"].get("rx")
                 if was is not None and p["rx"] - was > MOVED_RX and t - c["moved"].get("rx_ts", t) <= 150:
                     c["moved"] = None
-                    events.append(ev(T("{0} працює з новою адресою {1}", name, c["ip"]), "connect", name, icon="🔀"))
+                    events.append(ev("on.moved", {"ip": c["ip"]}, "connect", name, icon="🔀"))
                 else:
                     c["moved"].update(rx=p["rx"], rx_ts=t)
             if hs > c.get("last_seen", 0):
@@ -4627,6 +4777,8 @@ def cmd_monitor(a):
                     if prev and c.get("online") and hs and t - hs < ONLINE_SEC:
                         quiet.append({"text": T("{0} змінив мережу: {1} -> {2}", name, place(prev), place(entry)), "cat": "connect", "level": "info",
                                       "ip": ip.strip("[]"), "objs": [f"c/{name}"], "src": "client", "who": name})
+                    if prev and entry.get("cc") and prev.get("cc") and (entry.get("org"), entry.get("city")) != (prev.get("org"), prev.get("city")):
+                        moves.append((name, {"was": place(prev), "place": place(entry), "ip": c["ip"]}))
                     hist.append(entry)
                     del hist[:-50]
                     geo_rules(name, c, entry, prev, events)
@@ -4644,9 +4796,7 @@ def cmd_monitor(a):
                     else:
                         c.update(status="disabled", disabled_reason="double", eps=[])
                         wg_changed = caddy_changed = True
-                        events.append(ev(T("Ключ {0} вимкнено: ним одночасно працюють кілька пристроїв ({1}). Видайте кожному власний ключ, а цей перевидайте, щоб копія перестала діяти", name, where),
-                                         "security", name, icon="👥", user=
-                                         T("{0}: ключ «{1}» вимкнено, бо ним одночасно користувалися кілька пристроїв. Для кожного пристрою потрібен власний ключ. Зверніться до адміністратора.", BRAND, name)))
+                        events.append(ev("two.off", {"place": where, "ip": c["ip"]}, "security", name, icon="👥"))
                 recent = [e for e in hist if e["ts"] >= t - FLAP_WINDOW]
                 switches = len(recent) - 1
                 if c.get("suspect_kind") != "double" and c["status"] == "active" and switches >= FLAP_COUNT and len({e["ip"] for e in recent}) >= 2:
@@ -4656,38 +4806,35 @@ def cmd_monitor(a):
                 c["online"] = online
                 tag = T(" [вимкнений]") if c["status"] == "disabled" else ""
                 where = place(c["endpoints"][-1]) if c.get("endpoints") else c.get("endpoint", "").rsplit(":", 1)[0]
-                events.append(ev(T("Підключився: {0} ({1}){2}", name, where, tag) if online else T("Відключився: {0}{1}", name, tag),
-                                 "connect", name, icon="🟢" if online else "⚪", ip=c.get("endpoint", "").rsplit(":", 1)[0].strip("[]")))
+                events.append(ev("on.in" if online else "on.out", {"place": where, "ip": c["ip"]}, "connect", name, tail=tag, icon="🟢" if online else "⚪", ip=c.get("endpoint", "").rsplit(":", 1)[0].strip("[]")))
             if c.get("guest_until"):
                 left = c["guest_until"] - t
                 if left <= 0:
                     c.update(status="revoked", revoked_at=t, psk="", online=False, conf=False)
                     shred(f"{CONF_DIR}/{name}.conf")
                     wg_changed = caddy_changed = True
-                    events.append(ev(T("Гостьовий доступ завершився: {0}, ключ відкликано", name), "access", name, icon="⌛"))
+                    events.append(ev("exp.guestend", {"ip": c["ip"]}, "access", name, icon="⌛"))
                     continue
                 if left <= GUEST_WARN_SEC and not c.get("guest_warned") and c["status"] == "active":
                     c["guest_warned"] = True
-                    events.append(ev(T("Гостьовий доступ {0} закінчиться о {1}. Продовжити: панель або wgctl extend {2} --hours 2", name, fmt_ts(c['guest_until'])[11:], name), "warn", name, icon="⏳"))
+                    events.append(ev("exp.guestsoon", {"until": fmt_ts(c["guest_until"])[11:], "ip": c["ip"]}, "warn", name, icon="⏳"))
                 continue                                     # guests do not need the other rules
             if c["status"] != "active":
                 continue
             rd = rotate_days(st)
             if rd and not c.get("rotate_warned") and (t - c.get("rotated", c["created"])) // 86400 >= rd:
                 c["rotate_warned"] = True
-                events.append(ev(T("Час змінити ключ: {0} (не змінювався {1} дн). Перевидайте конфіг у панелі або wgctl reissue {2}", name, (t - c['rotated']) // 86400, name), "warn", name, icon="🔄"))
+                events.append(ev("rot.due", {"days": (t - c.get("rotated", c["created"])) // 86400, "ip": c["ip"]}, "warn", name, icon="🔄"))
             if c.get("expires") and c["expires"] < today:
                 c["status"], c["disabled_reason"] = "disabled", "expired"
                 caddy_changed = True
-                events.append(ev(T("Минув термін дії: {0} ({1}), доступ вимкнено", name, c['expires']), "access", name, level="warning", icon="⛔", user=
-                                 T("{0}: термін дії доступу пристрою «{1}» закінчився ({2}). Щоб поновити, зверніться до адміністратора.", BRAND, name, c['expires'])))
+                events.append(ev("exp.end", {"until": c["expires"], "ip": c["ip"]}, "access", name, level="warning", icon="⛔"))
                 continue
             if c.get("expires") and not c.get("expiry_warned"):
                 left = (dt.date.fromisoformat(c["expires"]) - dt.datetime.now(TZ).date()).days
                 if left <= EXPIRY_WARN_DAYS:
                     c["expiry_warned"] = True
-                    events.append(ev(T("Скоро закінчиться термін дії: {0} (до {1}, {2} дн)", name, c['expires'], left), "warn",
-                                     name, icon="📅", user=T("{0}: доступ пристрою «{1}» діє до {2}. Щоб продовжити, зверніться до адміністратора.", BRAND, name, c['expires'])))
+                    events.append(ev("exp.soon", {"until": c["expires"], "days": left, "ip": c["ip"]}, "warn", name, icon="📅"))
             if not c.get("autorevoke", True):
                 continue
             idle = (t - idle_from(c)) // 86400
@@ -4697,34 +4844,33 @@ def cmd_monitor(a):
                 c.update(status="revoked", revoked_at=t, psk="", online=False, conf=False)
                 shred(f"{CONF_DIR}/{name}.conf")
                 wg_changed = caddy_changed = True
-                events.append(ev(T("Автоматично відкликано: {0} (не підключався {1} дн)", name, idle), "access", name, icon="🗑"))
+                events.append(ev("idle.end", {"idle": idle, "ip": c["ip"]}, "access", name, icon="🗑"))
             elif not c.get("warned"):
                 c["warned"] = True
                 if idle >= INACTIVE_DAYS:
-                    events.append(ev(T("Адмін-клієнт {0} не підключався {1} дн. Продовжте (wgctl extend) або відкличте вручну", name, idle), "warn", name))
+                    events.append(ev("idle.admin", {"idle": idle, "ip": c["ip"]}, "warn", name))
                 else:
-                    events.append(ev(T("Увага: {0} не підключався {1} дн, буде відкликаний через {2} дн", name, idle, INACTIVE_DAYS - idle), "warn", name, icon="⏳", user=
-                                     T("{0}: пристрій «{1}» не підключався до VPN {2} дн. Через {3} дн доступ буде автоматично відкликано. Щоб зберегти доступ, просто підключіться до VPN.", BRAND, name, idle, INACTIVE_DAYS - idle)))
+                    events.append(ev("idle.soon", {"idle": idle, "days": INACTIVE_DAYS - idle, "ip": c["ip"]}, "warn", name, icon="⏳"))
         for name, l in st["locations"].items():
             v = location_view(name, l, peers)
             prev = l.get("last_state", "ok")
             if v["state"] == "down" and prev != "down":
-                events.append(ev(T("Локація {0}: немає зв'язку понад {1} хв", l.get("title") or name, LOCATION_DOWN_SEC // 60), "health",
-                                 level="critical", icon="📡", link="/"))
+                events.append(ev("loc.down", {"name": l.get("title") or name, "mins": LOCATION_DOWN_SEC // 60}, "health",
+                                 level="critical", icon="📡", link=f"/l/{name}"))
             if v["state"] == "ok" and prev == "down":
-                events.append(ev(T("Локація {0}: зв'язок відновлено", l.get("title") or name), "health", level="info", icon="✅"))
+                events.append(ev("loc.up", {"name": l.get("title") or name}, "health", level="info", icon="✅", link=f"/l/{name}"))
             l["last_state"] = v["state"]
         if not os.environ.get("WGCTL_NO_PROBE"):
             for name, sv in st.get("services", {}).items():
                 h = tcp_probe(sv["target"], sv["target_port"])
                 if sv.get("health") and sv["health"].get("ok") != h["ok"]:
-                    events.append(ev(T("Сервіс {0}: {1}", name, T("знову відповідає") if h['ok'] else T("ціль не відповідає")), "health",
+                    events.append(ev("site.tcpup" if h["ok"] else "site.tcpdown", {"name": name}, "health",
                                      level="info" if h["ok"] else "warning", icon="✅" if h["ok"] else "⚠️", link=f"/t/{name}"))
                 sv["health"] = since(sv.get("health"), h)
             for name, s in st["sites"].items():
                 h = probe(s["backend"])
                 if s.get("health") and s["health"].get("ok") != h["ok"]:
-                    events.append(ev(T("Сайт {0}: {1}", name, T("знову працює") if h['ok'] else T("бекенд не відповідає")), "health",
+                    events.append(ev("site.up" if h["ok"] else "site.down", {"name": name}, "health",
                                      level="info" if h["ok"] else "warning", icon="✅" if h["ok"] else "⚠️", link=f"/s/{name}"))
                 s["health"] = since(s.get("health"), h)
         save(st)
@@ -4735,6 +4881,8 @@ def cmd_monitor(a):
     notify_events(events)
     try:
         record_all(quiet)
+        for name, v in moves:                 # the journal has it already, in every detail
+            send_event("net.new", {"name": name, **v}, fill(MSGS["net.new"][2], {"name": name, **v}), "info", "🌐", name, None)
         record_all(hub_events())
         if now() // 60 % 60 == 0:
             journal_trim()
@@ -5118,7 +5266,7 @@ def cmd_ssh_setup(a):
         write_file(SSH_NFT, render_ssh_nft(st), 0o644)
         if new != text:
             nft_replace(text, new, ".before-wgctl-ssh", T("SSH до хаба лише для ключів з доступом до панелі"))
-    notify(T("SSH до хаба тепер лише для ключів з доступом до панелі"), "security", level="critical", icon="🔒")
+    tell("adm.set", {"text": T("SSH до хаба тепер лише для ключів з доступом до панелі")}, "security", level="critical", icon="🔒")
     print(T("Готово. Копія попереднього файлу: {0}.before-wgctl-ssh. Список оновлюється сам, коли змінюється доступ до панелі.", NFT_CONF))
 
 
@@ -5136,7 +5284,7 @@ def cmd_ssh_off(a):
         st.setdefault("ssh", {})["enabled"] = False
         save(st)
         nft_replace(text, new, ".before-wgctl-ssh-off", T("SSH до хаба відкрито для всіх"))
-    notify(T("SSH до хаба знову відкритий для всіх"), "security", level="critical", icon="🔓")
+    tell("adm.set", {"text": T("SSH до хаба знову відкритий для всіх")}, "security", level="critical", icon="🔓")
     print(T("Готово: SSH відкритий для всіх, як після встановлення"))
 
 
@@ -5212,7 +5360,7 @@ def cmd_tcp_add(a):
             svcs[name]["admins"] = True
         save(st)
         apply_tcp(st)
-    notify(T("Додано TCP-сервіс: {0} ({1}:{2} -> {3}:{4})", name, HUB_IP, port, ip, tport), "access")
+    tell("act.do", {"text": T("Додано TCP-сервіс: {0} ({1}:{2} -> {3}:{4})", name, HUB_IP, port, ip, tport)}, "access")
     if svcs[name].get("admins"):
         print(T("Сервіс {0}: підключення {1}.{2}:{3} -> {4}:{5}. Доступ мають усі ключі з роллю адмін.", name, name, DOMAIN, port, ip, tport))
     else:
@@ -5241,7 +5389,7 @@ def cmd_tcp_set(a):
         save(st)
         apply_tcp(st)
     if a.admins is not None:
-        notify(T("TCP-сервіс {0}: усі адміни {1}", a.name, T("мають доступ") if sv.get("admins") else T("більше не мають доступу автоматично")), "access")
+        tell("act.do", {"text": T("TCP-сервіс {0}: усі адміни {1}", a.name, T("мають доступ") if sv.get("admins") else T("більше не мають доступу автоматично"))}, "access")
     log(T("EVENT:info Змінено TCP-сервіс {0}: {1}:{2}", a.name, sv['target'], sv['target_port']))
     print(T("Сервіс {0} оновлено", a.name))
 
@@ -5254,7 +5402,7 @@ def cmd_tcp_rm(a):
         trash_put(st, "tcp", a.name, st["services"].pop(a.name))
         save(st)
         apply_tcp(st)
-    notify(T("Видалено TCP-сервіс: {0}", a.name), "access")
+    tell("act.do", {"text": T("Видалено TCP-сервіс: {0}", a.name)}, "access")
     print(T("Сервіс {0} видалено", a.name))
 
 
@@ -5867,12 +6015,12 @@ def server_alerts(info):
     cur = {k: (lvl, text) for k, lvl, text in server_checks(info)}
     for k, (lvl, text) in cur.items():
         if seen.get(k) != lvl:
-            notify(text, "health", level={"bad": "critical", "warn": "warning"}.get(lvl, "info"),
+            tell("bak.bad" if k == "backup" else "srv.bad", {"text": text}, "health", level={"bad": "critical", "warn": "warning"}.get(lvl, "info"),
                    icon={"disk": "💽", "reboot": "🔁", "security": "🩹", "backup": "💾", "cert": "🔐"}.get(k, "⬆️" if k.startswith("release:") else "🖥"),
                    link="/server")
     for k in seen:
         if k not in cur and not k.startswith("release:"):
-            notify(T("VPS: в нормі ({0})", {'disk': T("місце на диску"), 'reboot': T("перезавантаження"), 'security': T("оновлення"), 'backup': T("резервні копії"), 'cert': T("сертифікат")}.get(k, k.split(':', 1)[-1])), "health", level="info", icon="✅")
+            tell("bak.ok" if k == "backup" else "srv.ok", {"text": T("VPS: в нормі ({0})", {'disk': T("місце на диску"), 'reboot': T("перезавантаження"), 'security': T("оновлення"), 'backup': T("резервні копії"), 'cert': T("сертифікат")}.get(k, k.split(':', 1)[-1]))}, "health", level="info", icon="✅")
     write_file(ALERTS, json.dumps({k: v[0] for k, v in cur.items()}) + "\n", 0o644)
 
 
@@ -6120,7 +6268,7 @@ def cmd_backup_run(a):
     except Exception as ex:
         bs["last_error"] = str(ex)[:300]
         write_file(BACKUP_STATE, json.dumps(bs) + "\n", 0o644)
-        notify(T("Резервна копія не створилась: {0}", bs['last_error']), "health", level="critical", icon="💾", link="/server")
+        tell("bak.bad", {"text": T("Резервна копія не створилась: {0}", bs['last_error'])}, "health", level="critical", icon="💾", link="/server")
         flush_outbox()
         die(T("Помилка: {0}", ex))
     for f in backup_status()["files"][BACKUP_KEEP:]:
@@ -6144,10 +6292,9 @@ def cmd_backup_run(a):
 
 
 def backup_to_signal(path, changed):
-    """A copy of the archive for signal-cli and one message to each admin privately (not to the group)."""
+    """A copy of the archive for signal-cli and one message to the group chat. The archive opens only with the age key."""
     cfg = notify_cfg()
-    admins = cfg.get("admins", [])
-    if not admins or not cfg.get("sender"):        # the sender number is not registered yet: the backup stays on the VPS only
+    if not cfg.get("group") or not cfg.get("sender"):        # nowhere to send yet: the backup stays on the VPS only
         return []
     # The directory belongs to user signal: do not trust what is in it (links could make root
     # write or chown someone else's file), so links are never followed.
@@ -6174,8 +6321,8 @@ def backup_to_signal(path, changed):
     text = (T("Резервна копія {0} {1}, {2}. ", DOMAIN, fmt_ts(now()), human(os.path.getsize(path)))
             + (T("Конфігурація змінилась. ") if changed else T("Щотижнева копія. "))
             + T("Зашифровано: відкрити можна лише вашим ключем age. Відновлення: wgctl backup restore"))
-    enqueue([{"to": x, "group": False, "kind": "backup", "text": text, "attach": dst} for x in admins], replace_kind="backup")
-    return admins
+    enqueue([{**group_target(cfg), "kind": "backup", "text": text, "attach": dst}], replace_kind="backup")
+    return [cfg.get("group_name") or T("група")]
 
 
 def ask_identity():
@@ -6319,13 +6466,23 @@ def notify_cfg():
     return n
 
 
-def admin_targets(cfg, level="info"):
-    """Where an event goes: everything to the group; critical events also to admins privately.
-    Until there is a group, everything goes to admins privately."""
-    admins = [{"to": a, "group": False} for a in cfg.get("admins", [])]
-    if not cfg.get("group"):
-        return admins
-    return [{"to": cfg["group"], "group": True}] + (admins if level == "critical" else [])
+MERGE_SEC = 300                          # repeats of an event that is not critical within this time go as one line
+QUIET_DEFAULT = {"on": False, "from": "23:00", "to": "07:00"}
+CLOCK_RE = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+
+
+def quiet_until(cfg, t):
+    """The end of the quiet hours if t is inside them, else 0."""
+    q = {**QUIET_DEFAULT, **cfg.get("quiet", {})}
+    if not q["on"] or q["from"] == q["to"]:
+        return 0
+    at = dt.datetime.fromtimestamp(t, TZ)
+    clock = at.strftime("%H:%M")
+    if not (q["from"] <= clock < q["to"] if q["from"] < q["to"] else clock >= q["from"] or clock < q["to"]):
+        return 0
+    h, m = map(int, q["to"].split(":"))
+    end = at.replace(hour=h, minute=m, second=0, microsecond=0)
+    return int((end if end > at else end + dt.timedelta(days=1)).timestamp())
 
 
 def parse_phones(v):
@@ -6359,10 +6516,13 @@ def drop_attach(q):
         os.remove(q["attach"])
 
 
-def enqueue(items, replace_kind=None):
+def enqueue(items, replace_kind=None, cfg=None):
+    """Items with "same" are events: unless critical, they wait for the end of the quiet hours, and repeats become one line."""
     t = now()
+    quiet = quiet_until(cfg or {}, t)
     with OLock():
         ob = load_outbox()
+        last = ob["last"] = {k: x for k, x in ob.get("last", {}).items() if t - x < MERGE_SEC}
         if replace_kind:                       # e.g. a backup: only the newest one stays in the queue
             keep = []
             for q in ob["queue"]:
@@ -6373,6 +6533,18 @@ def enqueue(items, replace_kind=None):
             ob["queue"] = keep
         ob["recent"] = [r for r in ob.get("recent", []) if t - r[0] < 600]
         for it in items:
+            if it.get("same") and it.get("level") != "critical":
+                same = hashlib.sha256(f"{it['to']}|{it['same']}".encode()).hexdigest()[:16]
+                held = next((q for q in ob["queue"] if q.get("held") == same and q.get("after", 0) > t), None)
+                merge = (cfg or {}).get("merge", True)
+                if held and merge:
+                    held.update(it, ts=t, n=held.get("n", 1) + 1)
+                    continue
+                after = max(quiet, last[same] + MERGE_SEC if merge and same in last else 0)
+                if not after:
+                    last[same] = t
+                ob["queue"].append({**it, "ts": t, "tries": 0, "err": "", "held": same, "after": after})
+                continue
             key = hashlib.sha256(f"{it['to']}|{it['text']}".encode()).hexdigest()[:16]
             if any(r[1] == key for r in ob["recent"]):
                 continue                                  # the same text to the same recipient within 10 minutes
@@ -6417,11 +6589,16 @@ def utf16_len(text):
     return len(text.encode("utf-16-le")) // 2
 
 
+def times(q):
+    """" ×3" after a line that stands for several equal events."""
+    return f" ×{q['n']}" if q.get("n", 1) > 1 else ""
+
+
 def format_batch(batch):
     """A message for one recipient: a header (bold), events with icons and panel links;
     the report and messages to users as separate paragraphs. Returns (text, header length in UTF-16)."""
     adm = [q for q in batch if q["kind"] == "admin"]
-    other = [q["text"] for q in batch if q["kind"] != "admin"]
+    other = [q["text"] + times(q) for q in batch if q["kind"] != "admin"]
     levels = {q.get("level") for q in adm}
     head = ""
     lines = []
@@ -6431,7 +6608,7 @@ def format_batch(batch):
         head = f"{top} {BRAND}" + (f" · {crit}" if crit else "")
         for q in adm:
             icon = q.get("icon") or "•"
-            lines.append(f"{icon} {fmt_ts(q['ts'])[11:]}  {q['text']}")          # event time right after the icon
+            lines.append(f"{icon} {fmt_ts(q['ts'])[11:]}  {q['text']}" + times(q))          # event time right after the icon
             if q.get("url"):
                 lines.append(f"    ↳ {q['url']}")
     parts = ([head + "\n" + "\n".join(lines)] if adm else []) + other
@@ -6440,17 +6617,18 @@ def format_batch(batch):
     return "\n\n".join(parts), utf16_len(head)
 
 
-def flush_outbox(force=False):
-    """Sends the queue. Does nothing without a configured number (messages wait up to 24 hours)."""
+def flush_outbox(force=False, held=False):
+    """Sends the queue. Does nothing without a configured number (messages wait up to 24 hours).
+    held: also what waits for the end of the quiet hours or for repeats."""
     cfg = notify_cfg()
     t = now()
     with OLock():
         ob = load_outbox()
-        old = [q for q in ob["queue"] if t - q["ts"] > 86400]
+        old = [q for q in ob["queue"] if t - max(q["ts"], q.get("after", 0)) > 86400]
         if old:
             for q in old:
                 drop_attach(q)
-            ob["queue"] = [q for q in ob["queue"] if t - q["ts"] <= 86400]
+            ob["queue"] = [q for q in ob["queue"] if q not in old]
             log(T("signal: {0} повідомлень старші за 24 год, не надіслано", len(old)))
         sender = cfg.get("sender")
         if not sender or not (SIGNAL_FAKE or signal_bin()):
@@ -6464,25 +6642,29 @@ def flush_outbox(force=False):
         sent, keep = 0, []
         by_to = {}
         for q in ob["queue"]:
+            if q.get("after", 0) > t and not held:
+                keep.append(q)
+                continue
             if q.get("attach"):                      # a file: as a separate message
                 if not os.path.exists(q["attach"]):
                     continue
-                rc, out = signal_run(["-a", sender, "send", "-m", q["text"], "-a", q["attach"], q["to"]], timeout=180)
+                rc, out = signal_run(["-a", sender, "send", "-m", q["text"], "-a", q["attach"]] + (["-g", q["to"]] if q.get("group") else [q["to"]]), timeout=180)
                 if rc == 0:
                     sent += 1
                     ob["last_sent"], ob["last_error"] = t, ""
                     ob["sent_total"] = ob.get("sent_total", 0) + 1
                 else:
                     q["tries"] += 1
-                    q["err"] = ob["last_error"] = f"{q['to']}: {out}"
+                    q["err"] = ob["last_error"] = f"{T('група') if q.get('group') else q['to']}: {out}"
                     if q["tries"] < 5:
                         keep.append(q)
                     else:
-                        log(T("signal: копію не надіслано ({0}) після 5 спроб: {1}", q['to'], out))
+                        log(T("signal: копію не надіслано ({0}) після 5 спроб: {1}", T("група") if q.get("group") else q["to"], out))
                 continue
             by_to.setdefault((q["to"], bool(q.get("group"))), []).append(q)
         for (to, grp), items in by_to.items():
-            batch, rest = items[:10], items[10:]
+            n = 30 if any(q.get("after") for q in items) else 10          # the night in one message
+            batch, rest = items[:n], items[n:]
             text, bold = format_batch(batch)
             dest = ["-g", to] if grp else [to]
             rc, out = 1, ""
@@ -6492,6 +6674,7 @@ def flush_outbox(force=False):
                 rc, out = signal_run(["-a", sender, "send", "-m", text] + dest)
             if rc == 0:
                 sent += len(batch)
+                ob.setdefault("last", {}).update({q["held"]: t for q in batch if q.get("held")})
                 ob["last_sent"], ob["last_error"] = t, ""
                 ob["sent_total"] = ob.get("sent_total", 0) + len(batch)
             else:
@@ -6538,12 +6721,141 @@ def sync_group(old, new):
         else:
             msg = (T("Не вдалося оновити групу сповіщень ({0}: {1}): {2}. Перевірте склад групи вручну у Signal", what, ', '.join(nums), out))
             log(f"EVENT:security {msg}")
-            enqueue([{"to": x, "group": False, "kind": "admin", "text": msg, "level": "warning", "icon": "👥", "url": ""} for x in new])
+            enqueue([{**group_target(cfg), "kind": "admin", "text": msg, "level": "warning", "icon": "👥", "url": ""}])
             flush_outbox()
             print(msg)
 
 
+REPORT_AT = "08:00"
+NO_GROUP = T("Групового чату ще немає, тому сповіщення для адмінів нікому надсилати: wgctl notify create-group \"назва\"")
+
+
+def tell_group(msg, icon):
+    """About the notifications themselves: at once and whatever the rules say, or a change could hide itself."""
+    cfg = notify_cfg()
+    if cfg.get("group"):
+        enqueue([{**group_target(cfg), "kind": "admin", "text": msg, "level": "critical", "icon": icon, "url": ""}])
+
+
+def sample(cfg, m, owner=False):
+    """The text of a message with examples in place of the words."""
+    v = {w: x[1] for w, x in WORDS.items()}
+    v["text"] = fill(MSGS[m][2], v) if MSGS[m][2] != "{text}" else T("(тут буде опис події)")
+    own = cfg.get("texts", {}).get(m, {})
+    return fill((own.get("owner") or MSGS[m][3]) if owner else own.get("admin") or MSGS[m][2], v)
+
+
+def clean_text(m, who, v):
+    """A text of a message from the panel: a few lines, only the words this message knows."""
+    if not isinstance(v, str):
+        die(T("Текст «{0}»: потрібен рядок", MSGS[m][1]))
+    v = "\n".join(" ".join(x.split()) for x in v.replace("\r\n", "\n").split("\n")).strip()
+    if len(v) > TEXT_MAX:
+        die(T("Текст «{0}»: до {1} символів", MSGS[m][1], TEXT_MAX))
+    if any(not c.isprintable() and c not in "\n\u200d" for c in v) or v.count("\n") > 9:
+        die(T("Текст «{0}»: до 10 рядків, без керівних символів", MSGS[m][1]))
+    for w in WORD_RE.findall(v):
+        if w not in msg_words(m, who == "owner"):
+            die(T("Текст «{0}»: тут немає підстановки {1}", MSGS[m][1], "{" + w + "}"))
+    return "" if v == MSGS[m][2 if who == "admin" else 3] else v
+
+
+def notify_apply(st, req):
+    """What the panel sends: {"rules": {event: {"group"|"owner": bool}}, "users": bool, "quiet": {"on", "from", "to"}, "merge": bool,
+    "report_at": "08:00", "texts": {message: {"admin"|"owner": text or ""}}, "keys": {key: {event: true | false | null}}}.
+    Returns (what changed, protection events the group no longer gets)."""
+    batch_obj(req, "JSON", {"rules", "users", "quiet", "merge", "report_at", "texts", "keys"})
+    n = st.setdefault("notify", {})
+    done, muted = [], []
+    say = lambda v: T("так") if v else T("ні")
+    for e, ch in batch_obj(req.get("rules", {}), "rules").items():
+        if e not in EVENTS:
+            die(T("Невідома подія: {0}", e))
+        for who, v in batch_obj(ch, f"rules.{e}", {"group", "owner"}).items():
+            if not isinstance(v, bool) or who == "owner" and not EVENTS[e][3]:
+                die(T("Невідоме значення: {0}", f"rules.{e}.{who}"))
+            if want(n, e, who) == v:
+                continue
+            n.setdefault("rules", {}).setdefault(e, {})[who] = v
+            done.append(f"{EVENTS[e][1]} ({T('група') if who == 'group' else T('користувачі')}): {say(v)}")
+            if who == "group" and not v and e in GUARD_EVENTS:
+                muted.append(EVENTS[e][1])
+    for key, what in (("users", T("повідомлення користувачам")), ("merge", T("збирати повтори"))):
+        if key in req:
+            if not isinstance(req[key], bool):
+                die(T("Невідоме значення: {0}", key))
+            if n.get(key, True) != req[key]:
+                n[key] = req[key]
+                done.append(f"{what}: {say(req[key])}")
+    if "quiet" in req:
+        q = {**QUIET_DEFAULT, **n.get("quiet", {}), **batch_obj(req["quiet"], "quiet", set(QUIET_DEFAULT))}
+        if not isinstance(q["on"], bool) or any(not isinstance(q[k], str) or not CLOCK_RE.fullmatch(q[k]) for k in ("from", "to")):
+            die(T("Тихий час: години як 23:00"))
+        if q["on"] and q["from"] == q["to"]:
+            die(T("Тихий час: початок і кінець однакові"))
+        if q != {**QUIET_DEFAULT, **n.get("quiet", {})}:
+            n["quiet"] = q
+            done.append(T("тихий час: {0}", f"{q['from']}-{q['to']}" if q["on"] else T("вимкнено")))
+    if "report_at" in req:
+        if not isinstance(req["report_at"], str) or not CLOCK_RE.fullmatch(req["report_at"]) or not req["report_at"].endswith(":00"):
+            die(T("Час звіту: ціла година, напр. 08:00"))
+        if req["report_at"] != n.get("report_at", REPORT_AT):
+            n["report_at"] = req["report_at"]
+            done.append(T("щоденний звіт о {0}", req["report_at"]))
+    for m, ch in batch_obj(req.get("texts", {}), "texts").items():
+        if m not in MSGS:
+            die(T("Невідоме повідомлення: {0}", m))
+        for who, v in batch_obj(ch, f"texts.{m}", {"admin", "owner"}).items():
+            if who == "owner" and not EVENTS[MSGS[m][0]][3]:
+                die(T("Невідоме значення: {0}", f"texts.{m}.owner"))
+            v, old = clean_text(m, who, v), n.get("texts", {}).get(m, {}).get(who, "")
+            if v == old:
+                continue
+            mine = n.setdefault("texts", {}).setdefault(m, {})
+            mine[who] = v
+            if not v:
+                del mine[who]
+            if not mine:
+                del n["texts"][m]
+            done.append(T("текст «{0}»", MSGS[m][1]) + ("" if v else ": " + T("стандартний")))
+    for name, ch in batch_obj(req.get("keys", {}), "keys").items():
+        if not isinstance(name, str) or not KEY_RE.match(name):
+            die(T("access apply: неправильна назва ключа {0}", name))
+        c = get_client(st, name)
+        own = dict(c.get("notify") or {})
+        for e, v in batch_obj(ch, f"keys.{name}").items():
+            if e not in EVENTS or not EVENTS[e][3] or v not in (True, False, None) or isinstance(v, int) and not isinstance(v, bool):
+                die(T("Невідоме значення: {0}", f"keys.{name}.{e}"))
+            if own.get(e) == v:
+                continue
+            own.pop(e, None)
+            if v is not None:
+                own[e] = v
+            done.append(f"{name}: {EVENTS[e][1]}: {T('як у всіх') if v is None else say(v)}")
+        c["notify"] = own
+    return done, muted
+
+
 def cmd_notify(a):
+    if a.ncmd == "apply":
+        try:
+            req = json.loads(sys.stdin.read(200000))
+        except ValueError:
+            die(T("Очікується JSON"))
+        with Lock():
+            st = load()
+            done, muted = notify_apply(st, req)
+            if done:
+                save(st)
+        if done:
+            log(T("EVENT:info Налаштування сповіщень: ") + "; ".join(done))
+        if muted:
+            msg = T("У групу більше не надсилатимуться: {0}. Якщо це не ви, перевірте панель", ", ".join(muted))
+            log(f"EVENT:security {msg}")
+            tell_group(msg, "🔕")
+            flush_outbox()
+        print("\n".join(done) if done else T("Без змін"))
+        return
     if a.ncmd == "set":
         changes = []
         with Lock():
@@ -6575,6 +6887,8 @@ def cmd_notify(a):
                 v = getattr(a, key)
                 if v is not None:
                     n[key] = onoff(v)
+                    for e in {"connect": ("on",), "report": ("rep",)}.get(key, ()):
+                        n.get("rules", {}).get(e, {}).pop("group", None)          # the switch says it for the group
                     changes.append(f"{key}={'on' if n[key] else 'off'}")
             if not changes:
                 die(T("Нічого не змінено. Див. wgctl notify set -h"))
@@ -6583,9 +6897,7 @@ def cmd_notify(a):
         if admins is not None and set(admins) != set(old_admins):
             msg = (T("Змінено номери адміністраторів: {0} -> {1}", ', '.join(old_admins) or '-', ', '.join(admins) or '-'))
             log(f"EVENT:security {msg}")
-            # privately only, to the old and the new admins: a change cannot be hidden from whoever was removed
-            enqueue([{"to": x, "group": False, "kind": "admin", "text": msg, "level": "critical", "icon": "👤", "url": ""}
-                     for x in dict.fromkeys(old_admins + admins)])
+            tell_group(msg, "👤")                 # before the group changes, so whoever is removed still sees it
             flush_outbox()
             sync_group(old_admins, admins)
         print(T("Збережено: ") + ", ".join(changes))
@@ -6594,15 +6906,16 @@ def cmd_notify(a):
         cfg = notify_cfg()
         if a.to and not PHONE_RE.match(clean_phone(a.to)):
             die(T("Телефон у міжнародному форматі, напр. +380671234567"))
-        targets = [{"to": clean_phone(a.to), "group": False}] if a.to else admin_targets(cfg, "critical")
-        if not targets:
-            die(T("Немає ні групи, ні номерів адміністраторів: wgctl notify set --admins +380..."))
-        enqueue([{**t, "kind": "admin", "text": T("Тестове повідомлення ({0}). Якщо ви це бачите, сповіщення працюють.", fmt_ts(now())),
-                  "level": "info", "icon": "🧪", "url": ""} for t in targets])
+        target = {"to": clean_phone(a.to), "group": False} if a.to else group_target(cfg)
+        if not target:
+            die(NO_GROUP)
+        text = T("Тестове повідомлення ({0}). Якщо ви це бачите, сповіщення працюють.", fmt_ts(now()))
+        if a.text:
+            text = T("Проба тексту «{0}»:", MSGS[a.text][1]) + "\n" + sample(cfg, a.text, a.owner)
+        enqueue([{**target, "kind": "admin", "text": text, "level": "info", "icon": "🧪", "url": ""}])
         sent = flush_outbox(force=True)
         ob = load_outbox()
-        where = (T("у групу ") + (cfg.get("group_name") or "")).strip() if targets[0]["group"] else \
-            ", ".join(t["to"] for t in targets)
+        where = (T("у групу ") + (cfg.get("group_name") or "")).strip() if target["group"] else target["to"]
         if sent:
             print(T("Надіслано: {0}", where))
         elif not cfg.get("sender"):
@@ -6626,7 +6939,7 @@ def cmd_notify(a):
                 st = load()
                 st.setdefault("notify", {}).update(group=m.group(1), group_name=a.gname, group_managed=True)
                 save(st)
-            notify(T("Створено групу сповіщень «{0}» з адміністраторами: {1}", a.gname, ', '.join(cfg['admins'])), "security",
+            tell("act.do", {"text": T("Створено групу сповіщень «{0}» з адміністраторами: {1}", a.gname, ', '.join(cfg['admins']))}, "security",
                    level="info", icon="👥")
             flush_outbox(force=True)
             print(T("Групу «{0}» створено і задано для сповіщень", a.gname))
@@ -6650,7 +6963,7 @@ def cmd_notify(a):
                       + ("" if g["member"] else T("  [не учасник]")))
         return
     if a.ncmd == "flush":
-        print(T("Надіслано: {0}", flush_outbox(force=True)))
+        print(T("Надіслано: {0}", flush_outbox(force=True, held=True)))
         return
     if a.ncmd == "clear":
         with OLock():
@@ -6666,23 +6979,38 @@ def cmd_notify(a):
            "queue": len(ob["queue"]), "last_sent": ob.get("last_sent", 0), "last_error": ob.get("last_error", ""),
            "sent_total": ob.get("sent_total", 0),
            "pending": [{"ts": q["ts"], "to": q["to"], "kind": q["kind"], "text": q["text"][:120], "err": q["err"]}
-                       for q in ob["queue"][-20:]]}
+                       for q in ob["queue"][-20:]],
+           "quiet": {**QUIET_DEFAULT, **cfg.get("quiet", {})}, "merge": cfg.get("merge", True), "report_at": cfg.get("report_at", REPORT_AT),
+           "waiting": sum(q.get("after", 0) > now() for q in ob["queue"]), "groups": EVENT_GROUPS,
+           "events": [{"key": e, "in": x[0], "title": x[1], "hint": x[2], "can_own": x[3], "critical": x[4], "group": want(cfg, e, "group"),
+                       "owner": x[3] and want(cfg, e, "owner")} for e, x in EVENTS.items()],
+           "messages": [{"key": m, "event": x[0], "title": x[1], "admin": x[2], "owner": x[3], "mine": cfg.get("texts", {}).get(m, {}),
+                         "words": msg_words(m), "words_owner": msg_words(m, True)} for m, x in MSGS.items()],
+           "words": {w: {"title": x[0], "example": x[1]} for w, x in WORDS.items()}}
     if a.json:
         print(json.dumps(out, ensure_ascii=False))
         return
     print("signal-cli:          " + (T("встановлено") if out['signal_cli'] else T("не встановлено")))
     print(T("Номер-відправник:    {0}", cfg.get('sender') or T("не налаштовано")))
-    print(T("Адміністратори:      {0} (приватно: критичне і зміни адмінів)", ', '.join(cfg.get('admins', [])) or T("не задано")))
-    print(T("Груповий чат:        {0}", (cfg.get('group_name') or T("без назви")) + T(" (усі сповіщення)") if cfg.get('group') else T("не задано (усе йде адмінам приватно)")))
-    print(T("Підключення/відключення: {0}", T("надсилати") if cfg.get('connect') else T("лише журнал")))
-    print(T("Щоденний звіт 08:00: {0}", T("так") if cfg.get('report') else T("ні")))
-    print(T("Повідомлення користувачам: {0}", T("так") if cfg.get('users') else T("ні")))
+    print(T("Груповий чат:        {0}", (cfg.get('group_name') or T("без назви")) if cfg.get('group') else NO_GROUP))
+    print(T("Адміністратори:      {0}", ', '.join(cfg.get('admins', [])) or T("не задано")))
+    q = {**QUIET_DEFAULT, **cfg.get("quiet", {})}
+    print(T("Тихий час:           {0}", f"{q['from']}-{q['to']}" if q["on"] else T("вимкнено")))
+    print(T("Щоденний звіт:       {0}", cfg.get("report_at", REPORT_AT) if want(cfg, "rep", "group") else T("вимкнено")))
+    print(T("Не йде в групу:      {0}", ", ".join(EVENTS[e][1].lower() for e in EVENTS if not want(cfg, e, "group")) or T("нічого")))
+    print(T("Користувачам:        {0}", ", ".join(EVENTS[e][1].lower() for e in EVENTS if EVENTS[e][3] and want(cfg, e, "owner"))
+            if cfg.get("users", True) else T("вимкнено")))
     print(T("Черга: {0}, надіслано всього: {1}, останнє: {2}", out['queue'], out['sent_total'], fmt_ts(out['last_sent'])))
     if out["last_error"]:
         print(T("Остання помилка:     {0}", out['last_error']))
 
 
 def cmd_report(a):
+    cfg = notify_cfg()
+    if a.due:                                # the timer comes every hour; the hour of the report is a setting
+        at = dt.datetime.now(TZ)
+        if at.strftime("%H:00") != cfg.get("report_at", REPORT_AT) or not want(cfg, "rep", "group") or not cfg.get("group"):
+            return
     st = load()
     peers = dump()
     t = now()
@@ -6740,14 +7068,12 @@ def cmd_report(a):
     lines.append(T("🧾 Події за добу: ") + (", ".join(f"{CAT_UA.get(k, k)} {v}" for k, v in sorted(cnt.items()))
                                       if cnt else T("немає")))
     text = "\n".join(lines)
-    if a.print or not notify_cfg().get("report", True):
+    if a.print or not want(cfg, "rep", "group"):
         print(text)
         return
-    cfg = notify_cfg()
-    targets = admin_targets(cfg)
-    if not targets:
-        die(T("Немає ні групи, ні номерів адміністраторів: wgctl notify set --admins +380..."))
-    enqueue([{**t, "kind": "report", "text": text} for t in targets])
+    if not cfg.get("group"):
+        die(NO_GROUP)
+    enqueue([{**group_target(cfg), "kind": "report", "text": text}])
     log(T("EVENT:info Сформовано щоденний звіт"))
     print(T("Звіт у черзі, надіслано: {0}", flush_outbox()))
 
@@ -6809,7 +7135,7 @@ def cmd_event(a):
     _run["objs"], _run["cmd"] = tuple(about), ""
     if a.quiet:
         return record(text, a.cat, a.level or "info", _run["objs"])
-    notify(text, a.cat, level=a.level, icon=(a.icon or "")[:8] or None)
+    tell({"log": "log.in", "bad": "bad.try"}.get(a.kind, "adm.set"), {"text": text}, a.cat, level=a.level, icon=(a.icon or "")[:8] or None)
     flush_outbox()
 
 
@@ -7174,7 +7500,7 @@ def cmd_device(a):
             l["devices"][a.device] = d
             save(st)
             apply(st, wg=False)
-            notify(T("Додано пристрій локації: {0} ({1})", full, d["ip"]), "access", icon="💻")
+            tell("act.do", {"text": T("Додано пристрій локації: {0} ({1})", full, d["ip"])}, "access", icon="💻")
             if not tcp_ready():
                 print(T("Увага: брандмауер хаба ще не пускає пристрої локацій. Виконайте один раз: sudo wgctl tcp setup"), file=sys.stderr)
             print(T("Команди для MikroTik:\n"))
@@ -7187,7 +7513,7 @@ def cmd_device(a):
             del l["devices"][a.device]
             save(st)
             apply(st, wg=False)
-            notify(T("Видалено пристрій локації: {0}", full), "access", level="warning", icon="💻")
+            tell("act.do", {"text": T("Видалено пристрій локації: {0}", full)}, "access", level="warning", icon="💻")
             print(T("Пристрій {0} видалено", full))
             return
         if a.lcmd == "device-rename":
@@ -7203,7 +7529,7 @@ def cmd_device(a):
             rename_history(full, f"{a.name}/{a.new}")
             journal_rename("l", full, f"{a.name}/{a.new}")
             _run["objs"] = (f"l/{a.name}", f"l/{a.name}/{a.new}")
-            notify(T("Перейменовано пристрій локації: {0} -> {1}", full, f"{a.name}/{a.new}"), "access", icon="💻")
+            tell("act.do", {"text": T("Перейменовано пристрій локації: {0} -> {1}", full, f"{a.name}/{a.new}")}, "access", icon="💻")
             print(T("Пристрій {0} тепер {1}. Адреса й доступи ті самі.", full, a.new))
             return
         if a.lcmd == "device-check":
@@ -7238,7 +7564,7 @@ def cmd_device(a):
         save(st)
         apply(st, wg=False)
         if d["admin"] != was:
-            notify(T("Пристрій {0} ({1}): доступ до панелі {2}", full, d["ip"], T("дозволено") if d["admin"] else T("забрано")),
+            tell("adm.set", {"text": T("Пристрій {0} ({1}): доступ до панелі {2}", full, d["ip"], T("дозволено") if d["admin"] else T("забрано"))},
                    "security", level="warning", icon="💻")
         log(T("EVENT:info Змінено пристрій {0}", full))
         print(T("Пристрій {0} оновлено", full))
@@ -7282,7 +7608,7 @@ def cmd_location(a):
             write_file(f"{CONF_DIR}/location-{name}.conf", router_conf(priv, ip, psk))
             save(st)
             apply(st)
-            notify(T("Додано локацію {0} ({1}, мережі: {2})", name, ip, ', '.join(locs[name]['networks']) or '-'),
+            tell("act.do", {"text": T("Додано локацію {0} ({1}, мережі: {2})", name, ip, ', '.join(locs[name]['networks']) or '-')},
                    "access", icon="📍")
             print_router_conf(name, priv, ip, psk)
             return
@@ -7298,7 +7624,7 @@ def cmd_location(a):
             shred(f"{CONF_DIR}/location-{name}.conf")
             save(st)
             apply(st)
-            notify(T("Видалено локацію {0}", name), "access", level="warning", icon="📍")
+            tell("act.do", {"text": T("Видалено локацію {0}", name)}, "access", level="warning", icon="📍")
             print(T("Локацію {0} видалено", name))
         elif a.lcmd == "rename":
             new = a.new
@@ -7322,7 +7648,7 @@ def cmd_location(a):
             for dev in l["devices"]:
                 rename_history(f"{name}/{dev}", f"{new}/{dev}")
                 journal_rename("l", f"{name}/{dev}", f"{new}/{dev}")
-            notify(T("Перейменовано локацію: {0} -> {1}", name, new), "access", icon="📍")
+            tell("act.do", {"text": T("Перейменовано локацію: {0} -> {1}", name, new)}, "access", icon="📍")
             print(T("Локація {0} тепер {1}. На роутері нічого міняти не треба.", name, new))
         elif a.lcmd == "reissue":
             if not l.get("managed"):
@@ -7332,7 +7658,7 @@ def cmd_location(a):
             write_file(f"{CONF_DIR}/location-{name}.conf", router_conf(priv, l["ip"], psk))
             save(st)
             apply(st)
-            notify(T("Нові ключі для локації {0}: роутер треба налаштувати заново", name), "security", level="warning", icon="📍")
+            tell("adm.set", {"text": T("Нові ключі для локації {0}: роутер треба налаштувати заново", name)}, "security", level="warning", icon="📍")
             print_router_conf(name, priv, l["ip"], psk)
         elif a.lcmd == "adopt":
             need_tty(T("Передача локації під керування"))
@@ -7448,10 +7774,10 @@ def access_apply(st, req):
             check_who(st, who)
             batch_obj(g, f"sites.{name}.grant.{who}", {"role", "groups"})
             role = g.get("role")
-            if not isinstance(role, str):
-                die(T("access apply: у sites.{0}.grant.{1} потрібна роль: {2} або {3}", name, who, ", ".join(SSO_ROLES), PROFILE))
+            if not isinstance(role, str) and (role is not None or not g.get("groups")):
+                die(T("access apply: у sites.{0}.grant.{1} потрібні groups або роль {2}", name, who, PROFILE))
             grants[who] = make_grant(st, s, who, role, batch_names(g.get("groups", []), f"sites.{name}.grant.{who}.groups"))
-            done.append(T("{0}: {1} — {2}", name, who, grants[who]["role"] or PROFILE))
+            done.append(T("{0}: {1} — {2}", name, who, ", ".join(grant_groups(grants[who]) or [PROFILE])))
     for name, ch in sorted(batch_obj(req.get("keys", {}), "keys").items()):
         if not isinstance(name, str) or not KEY_RE.match(name):
             die(T("access apply: неправильна назва ключа {0}", name))
@@ -7574,7 +7900,7 @@ PANEL_USER = "vpnadmin"
 PANEL_CMDS = {"status", "addresses", "list", "show", "move", "rename", "log", "conf", "qr", "server", "config", "history", "visits",
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
 PANEL_SUBCMDS = {"location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "allow", "deny", "list"},
-             "notify": {"show", "set", "test", "groups", "create-group"}, "backup": {"run", "status"},
+             "notify": {"show", "set", "apply", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "access": {"apply"}}
 PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
 
@@ -7830,9 +8156,9 @@ def main():
     p = site.add_parser("grant", help=T("дати користувачу чи групі SSO роль і групи на сайті"))
     p.add_argument("name")
     p.add_argument("who", help=T("користувач, group:назва (група SSO) або * (усі, хто увійшов)"))
-    p.add_argument("--role", required=True, choices=list(SSO_ROLES) + [PROFILE],
+    p.add_argument("--role", choices=list(SSO_ROLES) + [PROFILE],
                    help=T("роль на цьому сайті; profile — як у профілі користувача (його глобальна роль і групи)"))
-    p.add_argument("--groups", help=T("групи сайту через кому (лише разом із роллю)"))
+    p.add_argument("--groups", help=T("групи на цьому сайті через кому: admin, user, viewer і власні групи сайту; можна без --role"))
     p.set_defaults(f=cmd_site_grant)
     p = site.add_parser("revoke", help=T("забрати призначення на сайті"))
     p.add_argument("name")
@@ -7862,7 +8188,7 @@ def main():
     p = nt.add_parser("show", help=T("стан і налаштування"))
     p.add_argument("--json", action="store_true")
     p = nt.add_parser("set", help=T("налаштування"))
-    p.add_argument("--admins", help=T("номери адміністраторів через кому, +380...,+380... або none"))
+    p.add_argument("--admins", help=T("учасники групи: номери адміністраторів через кому, +380...,+380... або none"))
     p.add_argument("--sender", help=T("номер-відправник, зареєстрований у signal-cli, або none"))
     p.add_argument("--group", help=T("ID групи Signal для загальних сповіщень або none"))
     p.add_argument("--group-name", help=T("назва групи (для показу)"))
@@ -7871,6 +8197,9 @@ def main():
     p.add_argument("--users", help=T("on/off: повідомлення користувачам"))
     p = nt.add_parser("test", help=T("надіслати тестове"))
     p.add_argument("--to")
+    p.add_argument("--text", choices=sorted(MSGS), metavar="MESSAGE", help=T("проба тексту цього повідомлення"))
+    p.add_argument("--owner", action="store_true", help=T("текст для користувача"))
+    nt.add_parser("apply", help=T("що, кому, коли й якими словами надсилати, JSON зі стандартного вводу"))
     p = nt.add_parser("groups", help=T("групи, у яких є номер-відправник"))
     p.add_argument("--json", action="store_true")
     p = nt.add_parser("create-group", help=T("створити групу з адміністраторами і задати її"))
@@ -7880,6 +8209,7 @@ def main():
     sp.choices["notify"].set_defaults(f=cmd_notify, ncmd="show", json=False)
     p = sp.add_parser("report", help=T("щоденний звіт адміністратору"))
     p.add_argument("--print", action="store_true", help=T("лише показати"))
+    p.add_argument("--due", action="store_true", help=T("лише в годину, задану в налаштуваннях (для таймера)"))
     p.set_defaults(f=cmd_report)
 
     p = sp.add_parser("cloudflare", help=T("налаштування Cloudflare для публічних сайтів"))
@@ -8050,6 +8380,7 @@ def main():
     p.add_argument("--icon", help=T("значок (емодзі)"))
     p.add_argument("--about", help=T("про що подія: c/ключ, l/локація, users/користувач"))
     p.add_argument("--quiet", action="store_true", help=T("лише в журнал, без сповіщення"))
+    p.add_argument("--kind", choices=("log", "bad", "adm"), default="adm", help=T("вхід, невдалий вхід або зміна захисту"))
     p.set_defaults(f=cmd_event)
     sp.add_parser("render", help=T("перегенерувати конфіги WireGuard, Caddy і TCP-сервісів")).set_defaults(
         f=lambda a: apply(load(), force_tcp=True) or print(T("Конфіги перегенеровано")))

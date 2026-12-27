@@ -51,11 +51,11 @@ install_files() {
   mv "$SHARE.new" "$SHARE"
   rm -rf "$SHARE.old"
   for u in "$SRC"/systemd/*; do install -m 0644 "$u" /etc/systemd/system/; done
+  systemctl daemon-reload
   # the panel (user vpnadmin) reads /etc/wgctl/config.toml; everything else in /etc/wgctl stays root-only (0600/0700)
   [ -d /etc/wgctl ] && chmod 0711 /etc/wgctl
   [ -f /etc/wgctl/config.toml ] && chmod 0644 /etc/wgctl/config.toml
   caddy_hardening
-  report_tz
 }
 
 # confine Caddy (templates/caddy-hardening.conf); if it then fails to start, take the file away again
@@ -79,14 +79,6 @@ caddy_check() {
   rm -f "$CADDY_HARD"
   systemctl daemon-reload
   systemctl restart caddy || true
-}
-
-# the daily report runs at 08:00 in the hub's time zone (from config.toml once it exists)
-report_tz() {
-  local tz
-  tz=$(python3 -c 'import tomllib;print(tomllib.load(open("/etc/wgctl/config.toml","rb")).get("general",{}).get("timezone","UTC"))' 2>/dev/null || echo UTC)
-  sed -i "s|^OnCalendar=\*-\*-\* 08:00:00.*|OnCalendar=*-*-* 08:00:00 $tz|" /etc/systemd/system/wgctl-report.timer
-  systemctl daemon-reload
 }
 
 # passkeys in the panel (1.10) check signatures with python3-cryptography; without it the panel keeps TOTP only
@@ -192,10 +184,8 @@ if [ -f /etc/wgctl/config.toml ]; then
   echo "Already configured, keeping it."
 elif [ -n "$DOMAIN" ]; then
   wgctl init --yes --domain "$DOMAIN"
-  report_tz
 else
   wgctl init
-  report_tz
 fi
 eval "$(python3 - <<'PY'
 import ipaddress, tomllib

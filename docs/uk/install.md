@@ -38,7 +38,7 @@ sudo ./install.sh
 2. **Файли:** `wgctl` і `vpnadmin` у `/usr/local/sbin`, спільні файли (стилі, шрифти, переклади) у `/usr/local/share/wgctl`, служби systemd, системний користувач `vpnadmin`, `wgctl-agent` із сокетом (панель не має sudo і змінює хаб лише через список дозволених операцій агента), доповнення служби Caddy з файлом токена.
 3. **Налаштування хаба:** `wgctl init` питає домен, публічну IP, порт WireGuard, VPN-мережу, часовий пояс, мову й назву панелі; записує `/etc/wgctl/config.toml`, створює ключ сервера в `/etc/wireguard/wg0.conf` і головний `/etc/caddy/Caddyfile`.
 4. **Брандмауер:** записує `/etc/nftables.conf` із [templates/nftables.conf.in](../../templates/nftables.conf.in) — вхідні SSH, WireGuard, HTTPS на `wg0` для клієнтів і локацій, HTTPS на публічному інтерфейсі лише від Cloudflare; жодного пересилання. Попередній файл зберігається як `/etc/nftables.conf.before-wgctl`. Правила перевіряються `nft -c` перед застосуванням.
-5. **Служби:** `wg-quick@wg0`, Caddy (коли токен на місці), таймери `wgctl-monitor` (щохвилини), `wgctl-geo` (щотижня), `wgctl-report` (08:00).
+5. **Служби:** `wg-quick@wg0`, Caddy (коли токен на місці), таймери `wgctl-monitor` (щохвилини), `wgctl-geo` (щотижня), `wgctl-report` (щогодини; звіт іде о годині з налаштувань, типово 08:00).
 6. **Обліковий запис панелі:** `vpnadmin setup` — пароль (від 12 символів) і застосунок-автентифікатор (TOTP); панель питає лише пароль і код. Збережіть резервні коди, які він покаже.
 
 Якщо токен пропустили: запишіть його в `/etc/caddy/cloudflare.env` як `CF_API_TOKEN=...`, потім

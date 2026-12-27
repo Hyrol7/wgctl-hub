@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.23.0
+
+**Before you upgrade:** admins no longer get private Signal messages, everything for them goes to the group chat. Without a group nobody is
+told, so check Settings, Notifications (or run `sudo wgctl notify create-group "VPN"`).
+
+- **Notifications were rebuilt.** A table of 18 events says what goes to the admins' group and what goes to users. Users have one common
+  set, and the page of a key holds the exceptions for that device. Anything can be turned off; turning off sign-ins, failed sign-ins or
+  changes of rights for the group needs a code, and the group is told about it. The journal keeps every event regardless.
+- **Quiet hours** hold what is not critical and send it afterwards in one message. Repeats within 5 minutes become one line with a
+  counter. The hour of the daily report is a setting (`wgctl-report.timer` now runs hourly).
+- **Texts**, a page of its own: every message for the group and for the user can be reworded, with the data of the event as `{name}`,
+  `{ip}` and so on, a preview, a try and the way back to the standard text.
+- Backups and changes of the admin list go to the group. Routine admin actions (sites, locations, services) stay in the journal unless
+  you turn them on. A key that shows up in another city or at another provider is an event of its own.
+- **Access**: keys and SSO users have a tab each, the matrix takes the whole width, a phone shows a list. A bar at the bottom counts
+  the unsaved changes, and "will it open?" goes through every gate step by step.
+- **Role and groups are one notion.** A site receives one list, `Remote-Groups`, so a grant is now one group or several, also only the
+  site's own (`wgctl site grant nas anna --groups editors`). Existing grants do not change; `admin` still needs a code.
+- **Settings** have seven sections: Sign in, Keys, Notifications, Texts, SSO, Server, General. Every form opens in a window. A single
+  session of the panel can be ended from the list.
+- **Faster**: the pages of keys and locations read everything twice since 1.20.0, and any page did so right after a change. The page of a key
+  now opens in about a fifth of the time after saving.
+
 ## 1.22.1
 
 - The quick search window no longer shows at the bottom of every page: 1.22.0 gave its class to the connection line of a service.

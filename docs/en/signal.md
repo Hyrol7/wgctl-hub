@@ -6,11 +6,12 @@ What is sent:
 
 | To | What |
 |---|---|
-| the group chat | everything: info 🔑, warnings ⚠️, critical 🚨, the daily report 📊 at 08:00 |
-| admins privately | critical events that need attention right away (also posted to the group), changes of the admin list, backups 💾 |
-| everything to admins privately | while no group is set |
-| each user (optional, `--users on`) | their own key: expiry, auto-revoke warning, unusual place, reissue |
-| (optional, `--connect on`) | every connect/disconnect |
+| the group chat of the admins | everything about the hub: keys, locations, sites, security, the server, the daily report 📊, backups 💾 |
+| each user | only about their own device, at the phone number of its key |
+
+Nothing for admins goes to a private chat. **While there is no group, admin notifications go to nobody**: they stay in the journal, and the panel says so on the Overview. An admin gets private messages only as an ordinary user, when their number stands in a key.
+
+The journal keeps every event regardless of these settings.
 
 ## 1. Install signal-cli
 
@@ -39,7 +40,19 @@ sudo wgctl notify test
 sudo wgctl notify show
 ```
 
-Options: `--connect on|off`, `--report on|off`, `--users on|off`. The same settings are on the panel's Settings page (changing admins or the group needs a code from the app).
+Changing the admins or the group needs a code from the app in the panel.
+
+## 4. What, to whom, when
+
+All of it is in the panel, Settings → *Notifications* and *Texts*:
+
+- **The table of events** has a column for the group and one for users. The users column is the common set for everybody; an exception for one device is made on the page of its key. Anything can be turned off. Turning off sign-ins, failed sign-ins or changes of rights for the group needs a code, and the group is told about it.
+- **Quiet hours** hold everything that is not critical; it comes after them in one message. Critical events come at once.
+- **Repeats** of the same event within 5 minutes become one line with a counter.
+- **The daily report** comes at the hour you choose (08:00 by default).
+- **Texts**: every message has a text for the group and, where users get it, a text for the user. Words in braces, such as `{name}` or `{ip}`, are replaced with the data of the event; the page shows a preview and brings the standard text back.
+
+From the command line: `sudo wgctl notify set --connect on|off --report on|off --users on|off`; `sudo wgctl notify show --json` prints everything, and `sudo wgctl notify apply` takes JSON from stdin, for example `{"rules": {"net": {"group": true}}, "quiet": {"on": true, "from": "23:00", "to": "07:00"}}`.
 
 A key's phone number for personal messages: `sudo wgctl set iphone-olena --phone +15551234567`.
 

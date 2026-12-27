@@ -40,7 +40,7 @@ def test_key_matrix_shows_rights_and_automatic_cells(panel):
     set_state(hub, lambda st: st["sites"]["blog"].update(public=True))
     c, tok = logged_in(panel)
     st, _, t, _ = c.req("GET", "/access")
-    assert st == 200 and 'id="m-acc"' in t and 'id="acc-pending"' in t
+    assert st == 200 and 'id="m-keys"' in t and 'id="acc-pending"' in t
     on = checked(t)
     assert "key|laptop|s|nas" in on and "key|laptop|s|blog" not in on
     assert "key|mac|s|nas" in on, "all sites: on, a click makes an exception"
@@ -51,11 +51,9 @@ def test_key_matrix_shows_rights_and_automatic_cells(panel):
     assert "loc|home|s|nas" in t and "loc|home|t|" not in t, "locations get sites, not TCP services"
     # search: rows are filtered, the rest stays on the page (hidden) so the form still sends it
     st, _, t, _ = c.req("GET", "/access?q=lapt")
-    assert re.search(r'<tr data-q="laptop[^"]*">', t) and re.search(r'<tr data-q="mac[^"]*" hidden>', t)
+    assert re.search(r'<tr data-q="laptop[^"]*" data-t="laptop">', t) and re.search(r'<tr data-q="mac[^"]*" data-t="mac" hidden>', t)
     st, _, t, _ = c.req("GET", "/access?q=blo")
-    assert re.search(r'<th class="col" data-n="nas" hidden>', t) and re.search(r'<th class="col" data-n="blog">', t)
-    st, _, t, _ = c.req("GET", "/access?f=1&q=")
-    assert 'class="matrix noauto"' in t
+    assert re.search(r'<th class="col" data-n="nas"[^>]* hidden>', t) and re.search(r'<th class="col" data-n="blog" data-place="[^"]*">', t)
 
 
 def test_key_matrix_form_without_js(panel):
@@ -122,15 +120,13 @@ def test_user_matrix_roles_groups_and_code(panel):
     hub = sso_hub(panel)
     c, tok = logged_in(panel)
     st, _, t, _ = c.req("GET", "/access?tab=users")
-    assert st == 200 and '<div id="p-matrix">' in t and "SSO users and groups" in t
+    assert st == 200 and '<div id="p-users">' in t and '<div id="p-keys" hidden>' in t
     assert 'name="r|bob|wiki"' in t and 'name="r|group:team|wiki"' in t and 'name="r|*|wiki"' in t
     assert 'name="g|bob|wiki" value="editors"' in t
     assert "has it through everyone who signed in: user" in t, "a new SSO site starts with * (as in the profile)"
-    hub.run("grant", "laptop", "nas")
-    time.sleep(3.2)
-    assert "bob → nas: Through keys: laptop" in c.req("GET", "/access")[2], "VPN sites through the user's keys"
+    assert 'data-n="nas"' not in t[t.index('id="m-users"'):], "only sites with SSO"
     # no JS: bob gets user + editors, * goes away
-    st, loc, _, _ = c.req("POST", "/access/apply", {"csrf": tok, "tab": "users", "r|bob|wiki": "user", "g|bob|wiki": "editors",
+    st, loc, _, _ = c.req("POST", "/access/apply", {"csrf": tok, "tab": "users", "r|bob|wiki": "own", "g|bob|wiki": ["user", "editors"],
                                                     "r|*|wiki": "", "r|anna|wiki": ""})
     assert loc == "/access?tab=users"
     g = hub.state()["sites"]["wiki"]["sso_grants"]
@@ -162,8 +158,8 @@ def test_check_access(panel):
     hub = sso_hub(panel)
     c, tok = logged_in(panel)
     st, _, t, _ = c.req("GET", "/access?tab=check&u=bob&k=laptop&s=wiki")
-    assert st == 200 and '<div id="p-check">' in t and 'class="verdict ok"' in t and "Key laptop has access" in t
-    assert "Role user on wiki (through “everyone who signed in”)" in t
+    assert st == 200 and '<div id="p-check">' in t and 'class="verdict ok"' in t and "laptop has access to wiki" in t
+    assert "The site receives the groups: user, team (through “everyone who signed in”)" in t
     st, _, t, _ = c.req("GET", "/access?tab=check&u=anna&k=laptop&s=wiki")
     assert 'class="verdict ok"' in t and "is not an owner" not in t, "with SSO the role decides, not the key's owner"
     st, _, t, _ = c.req("GET", "/access?tab=check&u=anna&k=laptop&s=nas")
@@ -171,7 +167,7 @@ def test_check_access(panel):
     st, _, t, _ = c.req("GET", "/access?tab=check&u=bob&k=&s=wiki")
     assert 'class="verdict no"' in t and "the device has no key" in t
     st, _, t, _ = c.req("GET", "/access?tab=check&u=bob&k=phone&s=wiki")
-    assert "Key phone has no access to wiki" in t
+    assert "phone has no access to wiki" in t
     hub.run("site", "grant", "wiki", "anna", "--role", "admin")
     hub.run("site", "revoke", "wiki", "*")
     time.sleep(3.2)                                     # the panel caches wgctl reads for 3 s
@@ -234,7 +230,6 @@ def test_applications_in_the_matrix(panel):
     c, tok = logged_in(panel)
     st, _, t, _ = c.req("GET", "/access")
     assert "user|anna|a|viewer" in checked(t) and "user|*|a|cloud" in checked(t) and "user|bob|a|viewer" not in checked(t)
-    assert "Site wiki opens, but this user is refused by application Viewer" in t and "sign-in refused" in t
     assert "The site opens, but the application refuses: bob." in t
     st, _, t, _ = c.req("GET", "/access?tab=check&u=bob&k=laptop&s=wiki")
     assert 'class="verdict no"' in t and "access_denied" in t
@@ -269,3 +264,43 @@ def test_application_linked_to_a_site(panel):
     assert apps(hub)["viewer"]["site"] == "wiki"
     c.req("POST", "/apps/viewer", {"csrf": tok, "act": "save", "name": "Viewer", "site": "", "redirects": "https://wiki.example.org/cb"})
     assert "site" not in apps(hub)["viewer"] and apps(hub)["viewer"]["allow"] == ["bob"]
+
+
+def test_own_groups_only(panel):
+    """A grant may give just the site's own groups, or several groups; the batch and the CLI take the same list."""
+    hub = sso_hub(panel)
+    c, tok = logged_in(panel)
+    grants = lambda: hub.state()["sites"]["wiki"]["sso_grants"]
+    post = lambda g: post_json(c, "/access/apply", {"csrf": tok, "batch": {"sites": {"wiki": {"grant": g}}}})
+    assert post({"bob": {"groups": ["editors"]}})[0] == 200 and grants()["bob"] == {"role": "", "groups": ["editors"]}
+    caddy = hub.read("/etc/caddy/wgctl.caddy")
+    assert 'Remote-Groups "editors"' in caddy, "the profile's groups never reach the site with this grant"
+    st, _, t, _ = c.req("GET", "/access?tab=users")
+    assert re.search(r'data-l="[^"]*bob[^"]* → wiki">editors</button>', t, re.I)
+    assert post({"bob": {"groups": ["editors", "viewer", "user"]}})[0] == 200
+    assert grants()["bob"] == {"role": "user", "groups": ["viewer", "editors"]} and 'Remote-Groups "user,viewer,editors"' in hub.read("/etc/caddy/wgctl.caddy")
+    before = grants()
+    # nothing chosen, an unknown group, a profile with groups, another spelling of admin: refused, nothing changes
+    for g in ({"groups": []}, {}, {"groups": ["nope"]}, {"role": "profile", "groups": ["editors"]}, {"groups": ["Admin"]}, {"role": "", "groups": []},
+              {"role": 5, "groups": ["editors"]}, {"groups": "admin"}, {"groups": [["admin"]]}, {"role": "root"}):
+        assert post({"bob": g})[0] == 400 and grants() == before, g
+    # admin among the groups asks for a code like the role did
+    st, _, t, _ = post({"bob": {"groups": ["editors", "admin"]}})
+    assert st == 400 and json.loads(t)["need_code"] and grants() == before
+
+
+def test_groups_from_the_command_line(panel):
+    hub = sso_hub(panel)
+    hub.run("site", "grant", "wiki", "bob", "--groups", "editors")
+    assert hub.state()["sites"]["wiki"]["sso_grants"]["bob"] == {"role": "", "groups": ["editors"]}
+    hub.run("site", "grant", "wiki", "bob", "--groups", "viewer,editors")
+    assert hub.state()["sites"]["wiki"]["sso_grants"]["bob"] == {"role": "viewer", "groups": ["editors"]}
+    hub.run("site", "grant", "wiki", "bob", "--role", "user", "--groups", "editors")
+    assert hub.state()["sites"]["wiki"]["sso_grants"]["bob"] == {"role": "user", "groups": ["editors"]}
+
+
+def test_locations_in_the_check(panel):
+    sso_hub(panel)
+    c, _ = logged_in(panel)
+    st, _, t, _ = c.req("GET", "/access?tab=check&u=bob&k=l:home&s=wiki")
+    assert st == 200 and 'class="verdict no"' in t and "Through the tunnel of the location" in t and "has no access to wiki" in t

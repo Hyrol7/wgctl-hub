@@ -381,7 +381,7 @@ def test_users_section(panel):
     st, _, t, _ = c.req("GET", "/users/anna")
     assert 'href="/s/nas">nas</a>' in t and "everyone who signed in" in t
     # site rights live on the Access page: only bob and the group team on nas
-    c.req("POST", "/access/apply", {"csrf": tok, "tab": "users", "r|bob|nas": "user", "r|group:team|nas": "profile", "r|*|nas": ""})
+    c.req("POST", "/access/apply", {"csrf": tok, "tab": "users", "r|bob|nas": "own", "g|bob|nas": "user", "r|group:team|nas": "profile", "r|*|nas": ""})
     assert sorted(panel.hub.state()["sites"]["nas"]["sso_grants"]) == ["bob", "group:team"]
     # new password: generated and shown once
     c.req("POST", "/users/bob", {"csrf": tok, "act": "password"})
@@ -685,6 +685,7 @@ def test_address_ranges_in_settings(panel):
     n = len(panel.hub.state()["locations"])
     for i in range(n, 2):
         panel.hub.run("location", "add", f"loc{i}")
+    time.sleep(panel.mod["CACHE_SEC"] + .1)
     _, _, t, _ = c.req("GET", "/locations")
     assert 'name="networks"' not in t and "Address ranges" in t, "the form is replaced by the reason"
     c.req("POST", "/locations", {"csrf": tok, "act": "add", "name": "extra", "code": panel.code()})
@@ -694,6 +695,7 @@ def test_address_ranges_in_settings(panel):
 def test_keys_stand_in_tables_by_role(panel):
     c, tok = logged_in(panel)
     panel.hub.run("add", "box", "--role", "server")
+    time.sleep(panel.mod["CACHE_SEC"] + .1)        # changed past the panel, so it may show what it has read
     t = c.req("GET", "/keys")[2]
     assert t.count("<table") == len({k["role"] for k in panel.hub.state()["clients"].values() if k["status"] != "revoked"})
     assert t.index("kg-h r-admin") < t.index("kg-h r-server")
@@ -713,6 +715,7 @@ def test_key_page_explains_what_to_do(panel):
         old = json.dumps(st)
         st["clients"]["phone"].update(change)
         f.write_text(json.dumps(st))
+        time.sleep(panel.mod["CACHE_SEC"] + .1)
         page = html.unescape(c.req("GET", "/c/phone")[2]).lower()
         for w in words:
             assert w.lower() in page, (change, w)
@@ -723,3 +726,88 @@ def test_closed_windows_stay_hidden():
     """A class with a display of its own must not reveal a closed <dialog> (1.22.0 showed the quick search on every page)."""
     css = (Path(__file__).resolve().parent.parent / "share/static/app.css").read_text()
     assert "dialog:not([open]){display:none!important}" in css
+
+
+def test_who_gets_which_messages(panel):
+    """The table of events: saved as it stands; the guard events of the group go off only with a code."""
+    c, tok = logged_in(panel)
+    show = lambda: json.loads(panel.hub.run("notify", "show", "--json").stdout)
+    ev = lambda: {x["key"]: x for x in show()["events"]}
+    t = c.req("GET", "/settings?part=notify")[2]
+    assert "There is no group chat" in t and "goes to nobody" not in t.split("<table")[1]
+    was = ev()
+    form = {"csrf": tok, "act": "notify_rules", "users": "1",
+            **{f"{k}-{x['key']}": "1" for x in was.values() for k in ("group", "owner") if x[k]}}
+    c.req("POST", "/settings", {k: v for k, v in form.items() if k != "group-log"})
+    assert ev() == was, "no code, nothing is saved"
+    form.pop("owner-exp")
+    form["group-on"] = "1"
+    c.req("POST", "/settings", form)
+    assert ev()["exp"]["owner"] is False and ev()["on"]["group"] is True
+    c.req("POST", "/settings", {"csrf": tok, "act": "notify_when", "on": "1", "from": "22:30", "to": "06:15", "report_at": "09:00"})
+    n = show()
+    assert n["quiet"] == {"on": True, "from": "22:30", "to": "06:15"} and n["merge"] is False and n["report_at"] == "09:00"
+    c.req("POST", "/settings", {"csrf": tok, "act": "notify_when", "from": "25:99", "to": "x", "report_at": "09:30"})
+    assert show()["quiet"] == n["quiet"] and show()["report_at"] == "09:00"
+    c.req("POST", "/settings", {"csrf": "x", "act": "notify_when", "from": "01:00", "to": "02:00"})
+    assert show()["quiet"] == n["quiet"]
+    form.pop("group-log")
+    c.req("POST", "/settings", {**form, "code": panel.code()})
+    assert ev()["log"]["group"] is False
+
+
+def test_page_of_message_texts(panel):
+    c, tok = logged_in(panel)
+    texts = lambda: {m["key"]: m for m in json.loads(panel.hub.run("notify", "show", "--json").stdout)["messages"]}
+    for k in texts():
+        assert c.req("GET", "/texts?m=" + k)[0] == 200, k
+    assert c.req("GET", "/texts?m=nope")[0] == 200
+    m = next(m for m in texts().values() if m["owner"] and "name" in m["words"])
+    where = "/texts?m=" + m["key"]
+    assert c.req("POST", where, {"csrf": tok, "act": "text", "admin": "<b>{name}</b> & co", "owner": m["owner"]})[1] == where
+    assert texts()[m["key"]]["mine"] == {"admin": "<b>{name}</b> & co"}
+    t = c.req("GET", where)[2]
+    assert "&lt;b&gt;{name}&lt;/b&gt; &amp; co</textarea>" in t and "<b>{name}" not in t
+    c.req("POST", where, {"csrf": tok, "act": "text", "admin": "{nosuch}", "owner": ""})
+    assert texts()[m["key"]]["mine"] == {"admin": "<b>{name}</b> & co"}, "an unknown word is refused"
+    c.req("POST", where, {"csrf": "x", "act": "text_std"})
+    assert texts()[m["key"]]["mine"]
+    c.req("POST", where, {"csrf": tok, "act": "text_std"})
+    assert not texts()[m["key"]]["mine"]
+
+
+def test_exceptions_of_a_key(panel):
+    c, tok = logged_in(panel)
+    panel.hub.run("set", "phone", "--phone", "+15551230009")
+    own = lambda: panel.hub.state()["clients"]["phone"].get("notify") or {}
+    assert "No exceptions" in c.req("GET", "/c/phone")[2]
+    c.req("POST", "/c/phone", {"csrf": tok, "act": "own", "exp": "0", "net": "1", "bad": "1", "sus": ""})
+    assert own() == {"exp": False, "net": True}, "events that are not for users stay out"
+    assert "Exceptions:" in c.req("GET", "/c/phone")[2]
+    c.req("POST", "/c/phone", {"csrf": tok, "act": "own_reset"})
+    assert own() == {}
+
+
+def test_end_one_session(panel):
+    c, tok = logged_in(panel)
+    t = c.req("GET", "/settings?part=panel")[2]
+    assert "this session" in t and 'value="session_end"' not in t
+    d = Client(panel)
+    d.login(code=panel.code())
+    t = c.req("GET", "/settings?part=panel")[2]
+    sid = re.search(r'name="sid" value="([^"]+)"', t).group(1)
+    assert sid not in d.cookie, "the page never shows the session itself"
+    c.req("POST", "/settings", {"csrf": tok, "act": "session_end", "sid": "nope"})
+    assert d.req("GET", "/")[0] == 200
+    c.req("POST", "/settings", {"csrf": tok, "act": "session_end", "sid": sid})
+    assert d.req("GET", "/")[0] == 303 and c.req("GET", "/")[0] == 200
+
+
+def test_reading_never_clears_the_cache(panel):
+    """A read taken for a change would throw away what the page has just read, and every call would run twice."""
+    src = (Path(__file__).resolve().parent.parent / "src/vpnadmin").read_text()
+    calls = re.findall(r'wgj\(("[^)]*)\)', src) + re.findall(r'\(("[a-z]+"(?:, "[a-z0-9-]+")*),?\)', " ".join(re.findall(r"prefetch\((.*)", src)))
+    assert len(calls) > 40
+    for c in calls:
+        args = re.findall(r'"([^"]*)"', c)
+        assert panel.mod["_is_read"]([*args, "--json"]), c
