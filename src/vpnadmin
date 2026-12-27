@@ -44,7 +44,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.21.0"
+VERSION = "1.22.0"
 
 
 def _load_config():
@@ -620,7 +620,7 @@ def cli_backup_codes():
 CACHE_SEC = 3
 _cache, _cache_lock = {}, threading.Lock()
 _READ = {"status", "list", "show", "log", "conf", "qr", "server", "config", "history", "visits"}
-_READ2 = {("site", "list"), ("notify", "show"), ("notify", "groups"), ("tcp", "list"), ("sso", "--json"), ("sso", "user"), ("sso", "oidc"), ("location", "list"),
+_READ2 = {("site", "list"), ("site", "check"), ("notify", "show"), ("notify", "groups"), ("tcp", "list"), ("sso", "--json"), ("sso", "user"), ("sso", "oidc"), ("location", "list"),
           ("location", "device-conf")}
 
 
@@ -879,13 +879,12 @@ def opt(name, value):
     return f"--{name}={str(value)[:4000]}"
 
 
-SSO_ROLES = (("admin", T("Адмін")), ("user", T("Користувач")), ("viewer", T("Лише перегляд")))
 SSO_ROLE_SHORT = {"admin": T("адмін"), "user": T("користувач"), "viewer": T("перегляд")}
 
 
-def role_options(cur):
-    return "".join(f'<option value="{v}"{" selected" if v == cur else ""}>{e(t)}</option>' for v, t in SSO_ROLES)
-
+# words with an apostrophe, for f-strings in single quotes
+W_NAME, W_SHOWN, W_MORE_GROUPS, W_EMAIL = T("Ім'я"), T("Ім'я для показу"), T("Ще групи (через кому, необов'язково)"), T("Email (необов'язково)")
+W_SITE_AS, W_SVC_AS = T("Сайт відкриватиметься як ім'я.{0}", DOMAIN), T("Підключення: ім'я.{0}:порт", DOMAIN)
 
 SSO_ROLE_NAMES = ("admin", "user", "viewer")
 SSO_THEMES = (("auto", T("як у пристрої")), ("light", T("світла")), ("dark", T("темна")), ("grey", T("сіра")), ("oled", T("чорна")))
@@ -1041,7 +1040,7 @@ def btn_cls(kind):
 
 # what a button does -> its colour: add green, info blue, warn orange, bad red; saving stays black
 TONE = {"guest_more": "info", "extend": "info", "enable": "add", "trust": "add", "clear": "info", "reissue": "warn", "move": "warn",
-        "disable": "bad", "block": "bad", "panel_off": "bad", "admin_off": "bad", "guest_end": "bad", "delete": "bad", "revoke": "bad", "backup": "info", "notify_test": "info"}
+        "mfa_on": "add", "disable": "bad", "block": "bad", "panel_off": "bad", "admin_off": "bad", "guest_end": "bad", "delete": "bad", "revoke": "bad", "backup": "info", "notify_test": "info"}
 
 
 def icon(name, cls="ic"):
@@ -1411,6 +1410,12 @@ class H(http.server.BaseHTTPRequestHandler):
         if "keep" not in kind.split():                       # one-time secrets are shown once and never again
             s["notes"] = [(int(time.time()), kind, text)] + s["notes"][:self.NOTES - 1]
 
+    def refused(self, s, err, form):
+        """The page of a form that was not accepted: what is wrong and the form with what was typed."""
+        err = err.strip() or T("Помилка")
+        self.note(s, "bad", err)
+        return f'<div class="note bad">{e(err)}</div><section><div class="panel">{form}</div></section>'
+
     # -- routing
     def do_GET(self):
         self.route("GET")
@@ -1479,6 +1484,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.live(tok)
             elif path == "/api/notes" and method == "GET":
                 return self.send_json([{"t": fmt_ts(ts), "k": k, "x": x} for ts, k, x in s["notes"]])
+            elif path == "/api/try" and method == "GET":
+                return self.send_json(self.site_try(qs))
             elif path == "/api/search" and method == "GET":
                 return self.send(200, json.dumps(self.search_index(), ensure_ascii=False),
                                  "application/json; charset=utf-8")
@@ -2229,28 +2236,6 @@ class H(http.server.BaseHTTPRequestHandler):
         """Search in the list below it (app.js); n is the length of the whole list, so a filter does not hide it."""
         return f'<input type="search" class="find only-js" data-find placeholder="{label}" aria-label="{label}" autocomplete="off">' if n > 1 else ""
 
-    def site_card(self, st):
-        h = st.get("health") or {}
-        cls = "ok" if h.get("ok") else ("bad" if h else "idle")
-        hs = T("{0} мс", h.get('ms')) if h.get("ok") else (T("не відповідає") if h else T("ще не перевірено"))
-        pills = [f'<span class="pill {cls if cls != "idle" else ""}">{e(hs)}</span>']
-        if st.get("public"):
-            pills.append(T("<span class=\"pill warn\">публічний</span>"))
-        if st.get("sso"):
-            pills.append('<span class="pill ok">SSO</span>')
-        if st.get("external"):
-            pills.append(T("<span class=\"pill\">зовнішній</span>"))
-        if st.get("paths"):
-            pills.append(T("<span class=\"pill\">лише шляхи</span>"))
-        if st.get("home") is False:
-            pills.append(T("<span class=\"pill\">не на головній</span>"))
-        pills.append(T("<span class=\"pill\">{0} з доступом</span>", T("усі") if st.get("public") else len(st["access"])))
-        ico = (f'<svg class="pl-ico" viewBox="0 0 44 44" aria-hidden="true"><circle class="pl {cls}" cx="22" cy="22" r="17"/>'
-               f'<circle class="dt {cls}" cx="22" cy="22" r="5"/></svg>')
-        return (f'<a class="k site {cls}" href="/s/{st["name"]}"><div class="top">{ico}<div class="lf">'
-                f'<span>{e(self.where(st))}</span><span>{e(st["backend"].split("://", 1)[-1])}</span></div></div>'
-                f'<div class="nm">{e(st["name"])}</div><div class="pills">{"".join(pills)}</div></a>')
-
     def events(self, items, empty=T("Подій поки немає.")):
         if not items:
             return f'<p class="muted">{empty}</p>'
@@ -2444,7 +2429,7 @@ class H(http.server.BaseHTTPRequestHandler):
             tip = f"{when}: " + (T("немає даних") if v is None else f"{v * 100:.0f}%")
             cells.append(f'<rect class="sc {cls}" x="{x0 + i * bw:.1f}" y="2" width="{max(1, bw - 1):.1f}" height="16" rx="2"><title>{e(tip)}</title></rect>')
         vals = list(data.values())
-        pct = f"{sum(vals) / len(vals) * 100:.1f}%" if vals else T("немає даних")
+        pct = f"{sum(vals) / len(vals) * 100:.1f}%" if vals else "-"
         return (f'<svg viewBox="0 0 {W} 20" class="{wcls}" role="img" aria-label="{e(label)}: {pct}">'
                 f'<text class="ax" x="{x0 - 6}" y="14" text-anchor="end">{pct}</text>{"".join(cells)}</svg>')
 
@@ -2455,12 +2440,19 @@ class H(http.server.BaseHTTPRequestHandler):
             return {"range": self.rng(), "step": 3600, "from": int(time.time()) - 86400, "to": int(time.time()),
                     "series": {k: [] for k in keys}}
 
+    def uptime(self, name):
+        """The share of checks a site or a service answered during 30 days."""
+        try:
+            pts = wgj("history", f"up:{name}", "--range", "30d")["series"].get(f"up:{name}") or []
+        except (RuntimeError, ValueError, KeyError):
+            pts = []
+        return f"{sum(v for _, v in pts) / len(pts) * 100:.1f}%" if pts else "-"
+
     def availability(self, base, name):
         h = self.hist(f"up:{name}", f"ms:{name}")
-        return (T("<section id=\"av\"><h2>Доступність і швидкість</h2>{0}<div class=\"panel\">", self.range_tabs(base, "av"))
-                + self.strip(h, f"up:{name}", "status", T("частка перевірок, коли ціль відповідала"))
-                + self.chart(h, [(f"ms:{name}", T("відповідь"), "c1")], "line", lambda v: f"{v:.0f}", T(" мс"), "ms")
-                + T("<p class=\"hint\">Час відповіді, мс. Перевірка щохвилини з VPS.</p></div></section>"))
+        return self.card(T("Доступність і швидкість"), T("Час відповіді, мс. Перевірка щохвилини з VPS."),
+                         self.strip(h, f"up:{name}", "status", T("частка перевірок, коли ціль відповідала"))
+                         + self.chart(h, [(f"ms:{name}", T("відповідь"), "c1")], "line", lambda v: f"{v:.0f}", T(" мс"), "ms"), self.range_tabs(base, "av"), cid="av")
 
     def visits_block(self, rows, who_col=True):
         if not rows:
@@ -3166,6 +3158,33 @@ class H(http.server.BaseHTTPRequestHandler):
              if groups[flt] else T("<p class=muted>Нічого не знайдено.</p>"))
         return self.layout(s, T("Ключі WG"), hero, f"<section>{lst}</section>" + self.modal("new", T("Новий ключ"), self.key_form(s, {}, book)), "keys", self.sys_state()[0])
 
+    def svc_table(self, items):
+        """TCP services: what it is, whether the target answers, how to connect, where the target is, who may connect."""
+        rows = []
+        for x in items:
+            href = f'/t/{x["name"]}'
+            rows.append(
+                f'<tr data-href="{href}"><td><a href="{href}"><b>{e(x["name"])}</b></a><span class="mono only-n">:{x["port"]}</span><small>{e(x.get("note") or SVC_KINDS.get(x["kind"], SVC_KINDS["tcp"])[0])}</small></td>'
+                + self.answer_cell(x.get("health"), True)
+                + f'<td data-s="{x["port"]}"><b class="mono">:{x["port"]}</b><small class="mono brk">{e(x["host"])}</small></td>'
+                f'<td>{e(self.where(x))}<small class="mono">{e(x["target"])}:{x["target_port"]}</small></td>'
+                f'<td data-s="{len(x["allow"])}">{T("ключів: {0}", len(x["allow"])) if x["allow"] else T("ніхто")}' + (f'<small>{e(self.names_line(x["allow"]))}</small>' if x["allow"] else "") + "</td></tr>")
+        heads = "".join(f"<th>{x}</th>" for x in (T("Сервіс"), T("Стан"), T("Як підключитися"), T("Де працює"), T("Хто має доступ")))
+        return (f'<div class="panel flush"><div class="table-container"><table class="table locs vs" data-sort><thead><tr>{heads}</tr></thead>'
+                f'<tbody>{"".join(rows)}</tbody></table></div></div>')
+
+    def svc_form(self, s):
+        opts = "".join(f'<option value="{k}">{e(v[0])}{T(" (порт {0})", v[1]) if v[1] else ""}</option>' for k, v in SVC_KINDS.items())
+        return (f'<form method="post" action="/t/new">{self.csrf(s)}<div class="g2">'
+                f'<div><label class="f" for="tn">{W_NAME}</label><input type="text" id="tn" name="name" required data-name maxlength="31" autocapitalize="none" autocomplete="off" spellcheck="false" '
+                f'pattern="{NAME_PATTERN}" title="{NAME_HINT}" placeholder="notebook-ssh"><p class="hint">{W_SVC_AS}</p></div>'
+                f'<div><label class="f" for="tk">{T("Тип")}</label><select id="tk" name="kind">{opts}</select></div>'
+                f'<div><label class="f" for="ti">{T("Адреса цілі")}</label><input type="text" id="ti" name="target" required placeholder="192.168.1.20" inputmode="decimal"></div>'
+                f'<div><label class="f" for="tp">{T("Порт цілі (для іншого TCP)")}</label><input type="text" id="tp" name="tport" inputmode="numeric" placeholder="{T("типово за типом")}"></div></div>'
+                f'<label class="f" for="tnt">{T("Опис")}</label><input type="text" id="tnt" name="note" maxlength="80">'
+                f'<p class="hint">{T("Ціль: пристрій у мережі локації (напр. 192.168.1.X) або пристрій із ключем ({0}X). Роутер локації чи брандмауер пристрою має пускати хаб ({1}) на цей порт.", NET, HUB_IP)}</p>'
+                f'<div class="row"><button class="btn" data-tone="add">{T("Додати сервіс")}</button></div></form>')
+
     # -- TCP services as a page of their own
     def page_services(self, s):
         tcp = self.tcp_list()
@@ -3181,8 +3200,14 @@ class H(http.server.BaseHTTPRequestHandler):
         hero = self.hero(T("Сервіси"), T("SSH, віддалений робочий стіл та інші TCP-сервіси. Кожен має власний порт на хабі."),
                          f'<a class="btn" data-tone="add" href="#add-tcp">{icon("plus")}{T("Додати сервіс")}</a>', facts,
                          chip=T("Не відповідають: {0}", len(down)) if down else "", chip_href="/services?f=down", chip_cls="s-bad")
-        bar = self.bar(self.flt_links("/services", flt, [(k, t, len(groups[k])) for k, t in names]), self.find(T("Знайти сервіс"), len(items))) if items else ""
-        return self.layout(s, T("Сервіси"), hero, self.tcp_section(s, tcp, groups[flt], bar), "services", self.sys_state()[0])
+        ready = "" if tcp["ready"] else (
+            T("<div class=\"note warn\">Щоб сервіси запрацювали, один раз виконайте на VPS через SSH: <span class=\"mono\">sudo wgctl tcp setup</span>. Команда покаже зміни в брандмауері й попросить підтвердження.</div>"))
+        if items:
+            lst = self.bar(self.flt_links("/services", flt, [(k, t, len(groups[k])) for k, t in names]), self.find(T("Знайти сервіс, порт, адресу"), len(items))) + \
+                (self.svc_table(groups[flt]) if groups[flt] else T("<p class=muted>Нічого не знайдено.</p>"))
+        else:
+            lst = T("<p class=\"muted\">Сервісів ще немає.</p>")
+        return self.layout(s, T("Сервіси"), hero, f'<section id="tcp">{ready}{lst}</section>' + self.modal("add-tcp", T("Новий сервіс"), self.svc_form(s)), "services", self.sys_state()[0])
 
     # -- access (2.0): who may reach what, on one page
     ACCESS_TABS = (("matrix", "lock-access", T("Матриця")), ("check", "zoom-check", T("Перевірити доступ")))
@@ -4492,30 +4517,159 @@ class H(http.server.BaseHTTPRequestHandler):
                 f'<div class="row"><button class="btn" data-tone="add">{T("Видати ключ")}</button></div></form>')
 
     # -- sites
+    def answer(self, h, svc=False):
+        """How a site or a service answers: (class, words for the mark, the line under it)."""
+        if not h:
+            return "idle", T("Ще не перевірено"), ""
+        when = h.get("since")
+        if h.get("ok"):
+            return "ok", T("Відповідає"), T("{0} мс", h.get("ms"))
+        return "bad", T("Ціль не відповідає") if svc else T("Не відповідає"), T("з {0}", fmt_ts(when)[11:] if time.time() - when < 86400 else fmt_ts(when)[:10]) if when else ""
+
+    def answer_cell(self, h, svc=False):
+        cls, words, sub = self.answer(h, svc)
+        return (f'<td data-s="{("bad", "ok", "idle").index(cls)}"><span class="pill {cls if cls != "idle" else ""}">{words}</span>' + (f"<small>{sub}</small>" if sub else "") + "</td>")
+
+    @staticmethod
+    def site_tags(st):
+        """What makes a site different from an ordinary one."""
+        tags = []
+        if st.get("public"):
+            tags.append(("warn", T("публічний")))
+        if st.get("sso"):
+            tags.append(("sso", "SSO"))
+        if st.get("external"):
+            tags.append(("", T("зовнішній")))
+        if st.get("paths"):
+            tags.append(("", T("лише шляхи")))
+        if st.get("home") is False:
+            tags.append(("", T("не на головній")))
+        return "".join(f'<span class="pill {c}">{t}</span>' for c, t in tags)
+
+    @staticmethod
+    def names_line(names, room=2):
+        return ", ".join(names[:room]) + (" " + T("і ще {0}", len(names) - room) if len(names) > room else "")
+
+    def site_table(self, sites, h):
+        """Sites of one place: what it is, whether it answers, who may open it, the last day."""
+        rows = []
+        for x in sites:
+            href, who = f'/s/{x["name"]}', x["access"]
+            grants = x.get("sso_grants") or {}
+            if x.get("public"):
+                may, sub = T("усі з інтернету"), T("через Cloudflare")
+            else:
+                may, sub = T("ключів і локацій: {0}", len(who)) if who else T("ніхто"), e(self.names_line(who))
+            if x.get("sso"):
+                sub += ("<br>" if sub else "") + (T("після входу SSO: усі") if "*" in grants else T("після входу SSO: {0}", len(grants)))
+            rows.append(
+                f'<tr data-href="{href}"><td><a href="{href}"><b>{e(x["name"])}</b></a>' + (f'<small>{e(x["note"])}</small>' if x.get("note") else "")
+                + f'<small class="mono wide">{e(x["backend"].split("://", 1)[-1])}</small>' + (f'<div class="tgs">{tags}</div>' if (tags := self.site_tags(x)) else "") + "</td>"
+                + self.answer_cell(x.get("health")) + f'<td data-s="{99999 if x.get("public") else len(who)}">{may}' + (f"<small>{sub}</small>" if sub else "")
+                + f'</td><td>{self.mini_strip(h, "up:" + x["name"])}</td></tr>')
+        heads = "".join(f"<th>{x}</th>" for x in (T("Сайт"), T("Стан"), T("Хто має доступ"), T("24 год")))
+        return (f'<div class="panel flush"><div class="table-container"><table class="table locs ss" data-sort><thead><tr>{heads}</tr></thead>'
+                f'<tbody>{"".join(rows)}</tbody></table></div></div>')
+
+    def site_groups(self, sites, st):
+        """Sites under the place they run in: every location, every device with a key, this VPS, the internet."""
+        places, by = [], {}
+        for x in sites:
+            by.setdefault((x.get("on_kind"), x.get("on") if x.get("on_kind") in ("location", "client") else ""), []).append(x)
+        for l in st.get("locations") or []:
+            cls, words, _ = self.loc_lead(l)
+            places.append((("location", l["name"]), f'<a href="/l/{l["name"]}">{e(l["title"])}</a>', T("локація, {0}", words), cls, ", ".join(l["networks"])))
+        for d in (st.get("topology") or {}).get("devices") or []:
+            places.append((("client", d["name"]), f'<a href="/c/{d["name"]}">{e(d["name"])}</a>', T("пристрій із ключем, {0}", T("онлайн") if d["online"] else T("офлайн")),
+                           "ok" if d["online"] else "idle", ""))
+        places += [(("vps", ""), T("Цей VPS"), T("сайти на самому сервері"), "ok", "127.0.0.1"), (("other", ""), T("Поза мережею"), T("сервіси в інтернеті"), "idle", "")]
+        h, out = self.hist(*[f'up:{x["name"]}' for x in sites]), ""
+        known = {p[0] for p in places}
+        for k in by:
+            if k not in known:                                   # a key or a location that the status does not list
+                places.append((k, e(k[1]), "", "idle", ""))
+        for k, title, about, cls, nets in places:
+            if by.get(k):
+                out += (f'<div class="kg"><div class="kg-h at-{cls}"><h2>{title}</h2><span class="muted">{len(by[k])}</span><p>{e(about)}</p><span class="mono muted">{e(nets)}</span></div>'
+                        + self.site_table(by[k], h) + "</div>")
+        return f'<div class="kgs">{out}</div>'
+
+    def site_form(self, s, f):
+        """A new site: where it runs, its address there (the hub tries it while it is typed), its name. The rest is folded."""
+        g = lambda k: e(str(f.get(k, "")))
+        try:
+            locs, keys = wgj("location", "list"), wgj("list")
+            busy = {x.get("on") for x in wgj("site", "list") if x.get("on_kind") == "client"}
+        except RuntimeError:
+            locs, keys, busy = [], [], set()
+        place, cards = str(f.get("place", "")), []
+        for l in locs:
+            net = l["networks"][0] if l["networks"] else ""
+            cards.append((f'l/{l["name"]}', e(l["title"]), e(net) or T("мережу не задано"), f'http://{net.split("/")[0].rsplit(".", 1)[0]}.' if net else "http://"))
+        for c in keys:
+            if c["status"] == "active" and (c.get("role") == "server" or c["name"] in busy):
+                cards.append((f'c/{c["name"]}', e(c["name"]), T("пристрій {0}", c["ip"]), f'http://{c["ip"]}:'))
+        cards += [("vps", T("Цей VPS"), "127.0.0.1", "http://127.0.0.1:"), ("ext", T("Сервіс в інтернеті"), T("лише через VPN, адреса https"), "https://")]
+        kinds = "".join(f'<label class="kind"><input type="radio" name="place" value="{v}" data-pre="{e(pre)}"{" checked" if v == place else ""}><span><b>{t}</b><small>{sub}</small></span></label>'
+                        for v, t, sub, pre in cards)
+        box = lambda k, words, cls="": f'<label class="check{cls}"><input type="checkbox" name="{k}" value="1"{" checked" if f.get(k) else ""}>{words}</label>'
+        says = json.dumps({"wait": T("перевіряю"), "ok": T("відповідає за {0} мс", "{0}"), "no": T("не відповідає")}, ensure_ascii=False)
+        rare = any(f.get(k) for k in ("insecure", "upstream_host", "sso", "tech", "paths"))
+        return (f'<form method="post" action="/sites" class="newsite" data-try="{e(says)}">{self.csrf(s)}'
+                f'<fieldset><legend class="f">{T("Де працює")}</legend><div class="kinds r3 r2">{kinds}</div><p class="hint">{T("Інший пристрій із ключем: одразу впишіть його адресу {0}X.", NET)}</p></fieldset>'
+                f'<div class="g2"><div><label class="f" for="sb">{T("Адреса сервісу")}</label><input type="text" id="sb" name="backend" required placeholder="http://192.168.1.20:80" autocapitalize="none" autocomplete="off" '
+                f'spellcheck="false" value="{g("backend")}"><p class="hint" data-said aria-live="polite">{T("Хаб перевірить, чи вона відповідає.")}</p></div>'
+                f'<div><label class="f" for="sn">{W_NAME}</label><input type="text" id="sn" name="name" required data-name maxlength="31" autocapitalize="none" autocomplete="off" '
+                f'spellcheck="false" pattern="{NAME_PATTERN}" title="{NAME_HINT}" value="{g("name")}"><p class="hint">{W_SITE_AS}</p></div></div>'
+                f'<div><label class="f" for="snt">{T("Опис")}</label><input type="text" id="snt" name="note" maxlength="80" value="{g("note")}"></div>'
+                f'<details class="more"{" open" if rare else ""}><summary>{T("Додаткові параметри")}</summary>'
+                + box("sso", T("Пускати лише після входу через SSO"), " inn") + box("insecure", T("Сервіс на HTTPS із самопідписаним сертифікатом"), " inn")
+                + box("upstream_host", T("Передавати сервісу його власну адресу (якщо видає «Invalid host»)"), " inn") + box("tech", T("Технічний сайт (API, прийом даних): не показувати на головній"))
+                + f'<label class="f" for="spa">{T("Пропускати на сервіс лише шляхи (через кому; порожньо — усі)")}</label><input type="text" id="spa" name="paths" maxlength="400" placeholder="/api/*, /hook/*" value="{g("paths")}"></details>'
+                f'<p class="hint">{T("Спершу сайт відкривають лише ключі з доступом до всіх сайтів. Іншим доступ дається в «Доступах».")}</p>'
+                f'<div class="row"><button class="btn" data-tone="add">{T("Додати сайт")}</button></div></form>')
+
+    def site_try(self, qs):
+        """Does the address of a site to be added answer? For the form of a new site (app.js)."""
+        b = str((qs.get("b") or [""])[0]).strip()[:300]
+        if not b or b.startswith("-") or not b.isprintable():
+            return {"err": T("Адреса у форматі http://IP:порт")}
+        try:
+            h = wgj("site", "check", b, *(["--external"] if qs.get("ext") else []))
+        except (RuntimeError, ValueError) as ex:
+            return {"err": str(ex)[:300]}
+        return {"ok": bool(h["ok"]), "ms": h["ms"]}
+
     def page_sites(self, s, method, f):
         if method == "POST":
             sname, backend = norm_name(f.get("name", "")), str(f.get("backend", "")).strip()
+            ext, err = bool(f.get("external")) or f.get("place") == "ext", ""
             if not NAME_RE.match(sname) or backend.startswith("-") or not backend:
-                self.flash(s, "bad", T("Ім'я сайту: малі латинські літери, цифри і дефіс; адреса у форматі http://IP:порт"))
-                raise Redirect("/sites")
-            args = ["site", "add", sname, backend]
-            if f.get("external"):
-                args.append("--external")
-            elif f.get("insecure"):
-                args.append("--insecure")
-            if f.get("upstream_host") and not f.get("external"):
-                args.append("--upstream-host")
-            if f.get("note"):
-                args.append(opt("note", f["note"]))
-            if self.act(s, args, T("Сайт {0} додано. Тепер дайте до нього доступ ключам.", sname)):
-                extra = ([opt("paths", str(f["paths"]).strip())] if str(f.get("paths", "")).strip() else []) + \
-                    (["--sso", "on"] if f.get("sso") and not f.get("external") else []) + \
-                    (["--home", "off"] if f.get("tech") else [])
-                if extra:
-                    self.act(s, ["site", "set", sname, *extra], T("Сайт {0} додано. Тепер дайте до нього доступ ключам.", sname))
-                raise Redirect(f"/s/{args[2]}")
-            raise Redirect("/sites")
-        prefetch(("site", "list"), ("status",))
+                err = T("Ім'я сайту: малі латинські літери, цифри і дефіс; адреса у форматі http://IP:порт")
+            else:
+                args = ["site", "add", sname, backend]
+                if ext:
+                    args.append("--external")
+                elif f.get("insecure"):
+                    args.append("--insecure")
+                if f.get("upstream_host") and not ext:
+                    args.append("--upstream-host")
+                if f.get("note"):
+                    args.append(opt("note", f["note"]))
+                rc, _, err = wg(*args)
+                if rc == 0:
+                    said = T("Сайт {0} додано. Тепер дайте до нього доступ ключам.", sname)
+                    extra = ([opt("paths", str(f["paths"]).strip())] if str(f.get("paths", "")).strip() else []) + \
+                        (["--sso", "on"] if f.get("sso") and not ext else []) + \
+                        (["--home", "off"] if f.get("tech") else [])
+                    if extra:
+                        self.act(s, ["site", "set", sname, *extra], said)
+                    else:
+                        self.flash(s, "ok", said)
+                    raise Redirect(f"/s/{sname}")
+            hero = self.hero(T("Новий сайт"), T("Сайт може бути в мережі будь-якої локації, на пристрої з ключем або на самому VPS."), crumb=f'<a href="/sites">{T("Сайти")}</a>')
+            return self.layout(s, T("Новий сайт"), hero, self.refused(s, err, self.site_form(s, f)), "sites", self.sys_state()[0])
+        prefetch(("site", "list"), ("status",), ("location", "list"), ("list",))
         sites = wgj("site", "list")
         groups = {"": sites, "public": [x for x in sites if x.get("public")],
                   "vpn": [x for x in sites if not x.get("public")], "sso": [x for x in sites if x.get("sso")],
@@ -4523,16 +4677,16 @@ class H(http.server.BaseHTTPRequestHandler):
                   "down": [x for x in sites if (x.get("health") or {}) and not x["health"].get("ok")]}
         flt, down = self.flt(groups), len(groups["down"])
         fl = self.flt_links("/sites", flt, [(k, t, len(groups[k])) for k, t in (
-            ("", T("Усі")), ("public", T("Публічні")), ("vpn", T("Через VPN")), ("sso", "SSO"), ("ext", T("Зовнішні")), ("down", T("Не відповідають")))])
+            ("", T("Усі")), ("down", T("Не відповідають")), ("vpn", T("Через VPN")), ("public", T("Публічні")), ("sso", "SSO"), ("ext", T("Зовнішні")))])
         facts = self.speed_facts(sites) + [(len(groups["public"]), T("відкриті з інтернету"))] if sites else None
         hero = self.hero(T("Сайти"), T("Сайт може бути в мережі будь-якої локації, на пристрої з ключем або на самому VPS."),
                          f'<a class="btn" data-tone="add" href="#add">{icon("plus")}{T("Додати сайт")}</a>', facts,
                          chip=T("Не відповідають: {0}", down) if down else "", chip_href="/sites?f=down", chip_cls="s-bad")
-        cards = "".join(self.site_card(x) for x in groups[flt])
         if sites:
-            cards = self.bar(fl, self.find(T("Знайти сайт"), len(sites))) + f'<div class="keys sites-grid">{cards or T("<p class=muted>Нічого не знайдено.</p>")}</div>'
-        body = T("<section>{0}</section>\n{1}\n<section data-m=\"add\" id=\"add\"><h2>Додати сайт</h2><div class=\"panel\"><form method=\"post\">{2}\n<div class=\"g2\"><div><label class=\"f\" for=\"sn\">Ім'я (стане ім'я.{3})</label><input type=\"text\" id=\"sn\" name=\"name\" required data-name maxlength=\"31\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" pattern=\"{4}\" title=\"{5}\"><p class=\"hint\">{6}</p></div>\n<div><label class=\"f\" for=\"sb\">Адреса сервісу</label><input type=\"text\" id=\"sb\" name=\"backend\" required placeholder=\"http://192.168.1.20:80\"></div></div>\n<label class=\"f\" for=\"snt\">Примітка</label><input type=\"text\" id=\"snt\" name=\"note\" maxlength=\"80\">\n<label class=\"f\" for=\"spa\">Пропускати на сервіс лише шляхи (через кому; порожньо — усі)</label><input type=\"text\" id=\"spa\" name=\"paths\" maxlength=\"400\" placeholder=\"/api/*, /hook/*\">\n<label class=\"check\"><input type=\"checkbox\" name=\"insecure\" value=\"1\">Сервіс на HTTPS із самопідписаним сертифікатом</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"upstream_host\" value=\"1\">Передавати сервісу його власну адресу (якщо видає «Invalid host»)</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"sso\" value=\"1\">Пускати лише після входу через SSO</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"tech\" value=\"1\">Технічний сайт (API, прийом даних): не показувати на головній</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"external\" value=\"1\">Зовнішній сервіс в інтернеті (https://ім'я): лише через VPN, сертифікат перевіряється</label>\n<p class=\"small muted\">У мережі локації: адреса з її мережі, роутер має пропускати з'єднання від хаба. На пристрої з ключем: http://{7}X:порт, пристрій має бути онлайн і пускати з {8}.</p>\n<div class=\"row\"><button class=\"btn\" data-tone=\"add\">Додати сайт</button></div></form></div></section>", cards or T("<p class=\"muted\">Додайте перший сайт.</p>"), "", self.csrf(s), DOMAIN, NAME_PATTERN, NAME_HINT, NAME_HINT, NET, HUB_IP)
-        return self.layout(s, T("Сайти"), hero, body, "sites", self.sys_state()[0])
+            lst = self.bar(fl, self.find(T("Знайти сайт, адресу"), len(sites))) + (self.site_groups(groups[flt], wgj("status")) if groups[flt] else T("<p class=muted>Нічого не знайдено.</p>"))
+        else:
+            lst = T("<p class=\"muted\">Додайте перший сайт.</p>")
+        return self.layout(s, T("Сайти"), hero, f"<section>{lst}</section>" + self.modal("add", T("Новий сайт"), self.site_form(s, {})), "sites", self.sys_state()[0])
 
     @staticmethod
     def site_visits(name):
@@ -4547,21 +4701,6 @@ class H(http.server.BaseHTTPRequestHandler):
             return wgj("tcp", "list")
         except (RuntimeError, ValueError):
             return {"ready": False, "services": []}
-
-    def svc_card(self, sv):
-        h = sv.get("health") or {}
-        cls = "ok" if h.get("ok") else ("bad" if h else "idle")
-        hs = T("{0} мс", h.get('ms')) if h.get("ok") else (T("ціль не відповідає") if h else T("ще не перевірено"))
-        ico = (f'<svg class="pl-ico" viewBox="0 0 44 44" aria-hidden="true"><rect class="pl {cls}" x="6" y="6" width="32" height="32" rx="9"/>'
-               f'<rect class="dt {cls}" x="17" y="17" width="10" height="10" rx="3"/></svg>')
-        return (T("<a class=\"k site {0}\" href=\"/t/{1}\"><div class=\"top\">{2}<div class=\"lf\"><span>{3}</span><span>порт {4} → {5}:{6}</span></div></div><div class=\"nm\">{7}</div><div class=\"pills\"><span class=\"pill {8}\">{9}</span><span class=\"pill\">{10} з доступом</span></div></a>", cls, sv["name"], ico, e(SVC_KINDS.get(sv["kind"], SVC_KINDS["tcp"])[0]), sv["port"], e(sv["target"]), sv["target_port"], e(sv["name"]), cls if cls != "idle" else "", e(hs), len(sv["allow"])))
-
-    def tcp_section(self, s, tcp, shown, bar):
-        cards = "".join(self.svc_card(x) for x in shown)
-        ready = "" if tcp["ready"] else (
-            T("<div class=\"note warn\">Щоб сервіси запрацювали, один раз виконайте на VPS через SSH: <span class=\"mono\">sudo wgctl tcp setup</span>. Команда покаже зміни в брандмауері й попросить підтвердження.</div>"))
-        opts = "".join(f'<option value="{k}">{e(v[0])}{T(" (порт {0})", v[1]) if v[1] else ""}</option>' for k, v in SVC_KINDS.items())
-        return T("<section id=\"tcp\">{0}\n<div class=\"keys sites-grid\">{1}</div></section>\n<section data-m=\"add\" id=\"add-tcp\"><h2>Додати сервіс</h2><div class=\"panel\"><form method=\"post\" action=\"/t/new\">{2}\n<div class=\"g2\"><div><label class=\"f\" for=\"tn\">Ім'я (підключення: ім'я.{3}:порт)</label><input type=\"text\" id=\"tn\" name=\"name\" required data-name maxlength=\"31\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" pattern=\"{4}\" title=\"{5}\" placeholder=\"notebook-ssh\"></div>\n<div><label class=\"f\" for=\"tk\">Тип</label><select id=\"tk\" name=\"kind\">{6}</select></div>\n<div><label class=\"f\" for=\"ti\">Адреса цілі</label><input type=\"text\" id=\"ti\" name=\"target\" required placeholder=\"192.168.1.20\" inputmode=\"decimal\"></div>\n<div><label class=\"f\" for=\"tp\">Порт цілі (для іншого TCP)</label><input type=\"text\" id=\"tp\" name=\"tport\" inputmode=\"numeric\" placeholder=\"типово за типом\"></div></div>\n<label class=\"f\" for=\"tnt\">Примітка</label><input type=\"text\" id=\"tnt\" name=\"note\" maxlength=\"80\">\n<p class=\"hint\">Ціль: пристрій у мережі локації (напр. 192.168.1.X) або пристрій із ключем ({7}X). Сервіс отримає власний порт на хабі.\nРоутер локації має пропускати цей порт від хаба, на пристрої з ключем брандмауер має пускати {8}.</p>\n<div class=\"row\"><button class=\"btn\" data-tone=\"add\">Додати сервіс</button></div></form></div></section>", ready + bar, cards or (T("<p class=muted>Нічого не знайдено.</p>") if bar else T("<p class=\"muted\">Сервісів ще немає.</p>")), self.csrf(s), DOMAIN, NAME_PATTERN, NAME_HINT, opts, NET, HUB_IP)
 
     def page_svc(self, s, name, method, f):
         if name == "new" and method == "POST":
@@ -4599,32 +4738,49 @@ class H(http.server.BaseHTTPRequestHandler):
                 if self.act(s, ["tcp", "rm", name], T("Сервіс {0} видалено", name), ("tcp", name)):
                     raise Redirect("/services")
             raise Redirect(f"/t/{name}")
-        clients = wgj("list")
-        h = sv.get("health") or {}
-        state = "s-ok" if h.get("ok") else ("s-bad" if h else "s-idle")
-        lead = (T("{0} на {1}:{2}, розміщено: {3}. Доступ мають {4} ключів.", e(SVC_KINDS.get(sv['kind'], SVC_KINDS['tcp'])[0]), e(sv['target']), sv['target_port'], e(self.where(sv)), len(sv['allow'])))
-        facts = [(f"{sv['port']}", T("порт на хабі")), (f"{sv['target']}:{sv['target_port']}", T("ціль")),
-                 (len(sv["allow"]), T("мають доступ")), (T("{0} мс", h['ms']) if h.get("ok") else "-", T("відповідь цілі"))]
-        hero = self.hero(f"{sv['host']}:{sv['port']}", lead, "", facts, crumb=f'<a href="/services">{T("Сервіси")}</a>',
-                         chip=T("Відповідає") if h.get("ok") else (T("Ціль не відповідає") if h else T("Ще не перевірено")))
-        cs = self.csrf(s)
-        togs, cands = [], []
+        cls, words, _ = self.answer(sv.get("health"), True)
+        h, cs, port = sv.get("health") or {}, self.csrf(s), sv["port"]
+        clients = [c for c in wgj("list") if c["status"] != "revoked"]
+        kind, up = SVC_KINDS.get(sv["kind"], SVC_KINDS["tcp"])[0], self.uptime(name)
+        facts = [(T("{0} мс", h["ms"]) if h.get("ok") else "-", T("відповідь зараз")), (up, T("працював за 30 днів")),
+                 (sum(c["name"] in sv["allow"] or bool(sv.get("admins")) and c.get("role") == "admin" for c in clients), T("ключів мають доступ")), (port, T("порт на хабі"))]
+        hero = self.hero(sv["name"], T("{0}, розміщено: {1}. Працює лише через VPN.", e(kind), e(self.where(sv))) + (f' {e(sv["note"])}.' if sv.get("note") else ""), "", facts,
+                         crumb=f'<a href="/services">{T("Сервіси")}</a>', chip=words, chip_cls=f"s-{cls}")
+        how = svc_howto(sv)
+        cmd = how if sv["kind"] == "ssh" else f'{sv["host"]}:{port}'
+        copy = f'<button type="button" class="btn only-js" data-size="sm" data-variant="outline" data-copy="{e(cmd)}" data-done="{T("Скопійовано")}">{T("Копіювати")}</button>'
+        # who may connect: admins are shown where they always may, but not to be changed
+        rows, togs, cands = "", "", []
         for c in clients:
-            if c["status"] == "revoked":
-                continue
-            off = T(" (вимкнений)") if c["status"] != "active" else ""
-            if sv.get("admins") and c.get("role") == "admin":      # always allowed: shown, not editable
-                togs.append(f'<label class="tog"><input type="checkbox" checked disabled><span>{e(c["name"])}{off}{T(" (адмін)")}</span></label>')
-                continue
-            cands.append(c["name"])
-            togs.append(f'<label class="tog"><input type="checkbox" name="who" value="{c["name"]}"'
-                        f'{" checked" if c["name"] in sv["allow"] else ""}><span>{e(c["name"])}{off}</span></label>')
-        if sv.get("admins"):
-            togs.insert(0, T("<p class=\"hint\">Усі ключі з роллю адмін мають доступ автоматично{0}.</p>",
-                             T(" (SSH для адмінів ключа {0})", e(sv["auto"])) if sv.get("auto") else ""))
+            n, off = c["name"], T(" (вимкнений)") if c["status"] != "active" else ""
+            fixed = bool(sv.get("admins")) and c.get("role") == "admin"
+            if n in sv["allow"] or fixed:
+                rows += (f'<div class="ln"><a class="when" href="/c/{n}">{e(n)}</a><span class="muted">{e(ROLE_NAME.get(c.get("role"), ""))}{off}</span>'
+                         + (f'<span class="pill">{T("завжди")}</span>' if fixed else "") + "</div>")
+            if not fixed:
+                cands.append(n)
+                togs += f'<label class="tog"><input type="checkbox" name="who" value="{n}"{" checked" if n in sv["allow"] else ""}><span>{e(n)}{off}</span></label>'
+        auto = (T("Усі ключі з роллю адмін мають доступ автоматично{0}.", T(" (SSH для адмінів ключа {0})", e(sv["auto"])) if sv.get("auto") else "") if sv.get("admins") else "")
         ready = "" if tcp["ready"] else (T("<div class=\"note warn\">Сервіс ще не працює: виконайте один раз на VPS <span class=\"mono\">sudo wgctl tcp setup</span>.</div>"))
-        body = T("{0}<section><h2>Як підключитися</h2><div class=\"panel\"><p class=\"mono\">{1}</p>\n<p class=\"hint\">Працює лише з пристроїв, яким нижче дано доступ, і лише через VPN. Ціль бачить підключення від {2}.</p></div></section>\n<section data-m=\"edit\"><h2>Доступ</h2><div class=\"panel\"><form method=\"post\">{3}<input type=\"hidden\" name=\"act\" value=\"access\">\n<input type=\"hidden\" name=\"cand\" value=\"{4}\"><div class=\"togs\">{5}</div>\n<div class=\"row\"><button class=\"btn\">Зберегти доступ</button></div></form></div></section>\n{6}\n<section data-m=\"edit\"><h2>Налаштування</h2><div class=\"panel\"><form method=\"post\">{7}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"ti\">Адреса цілі</label><input type=\"text\" id=\"ti\" name=\"target\" value=\"{8}\" required></div>\n<div><label class=\"f\" for=\"tp\">Порт цілі</label><input type=\"text\" id=\"tp\" name=\"tport\" value=\"{9}\" inputmode=\"numeric\" required></div></div>\n<label class=\"f\" for=\"tnt\">Примітка</label><input type=\"text\" id=\"tnt\" name=\"note\" maxlength=\"80\" value=\"{10}\">\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form>\n<div class=\"row\">{11}</div></div></section>", ready, e(svc_howto(sv)), HUB_IP, cs, ','.join(cands), ''.join(togs) or T("<p class=\"muted\">Ключів ще немає.</p>"), self.availability(f"/t/{name}", name), cs, e(sv['target']), sv['target_port'], e(sv.get('note') or ''), self.bform(s, "delete", T("Видалити сервіс"), "btn danger"))
-        return self.layout(s, sv["name"], hero, body, "services", state)
+        body = ready + self.group(
+            T("Робота"), T("Як підключитися і чи відповідає ціль."),
+            self.card(T("Як підключитися"), T("З пристрою, який має доступ, при ввімкненому VPN."), f'<div class="cmd"><span class="mono">{e(how)}</span>{copy}</div>'),
+            self.availability(f"/t/{name}", name)) + self.group(
+            T("Доступ"), T("Які ключі можуть підключатися."),
+            self.card(T("Хто має доступ"), auto, f'<div class="lines">{rows}</div>' if rows else f'<p class="muted">{T("Поки ніхто.")}</p>', self.go("#who", T("Змінити")) if cands else ""),
+            self.modal("who", T("Хто має доступ"), f'<form method="post">{cs}<input type="hidden" name="act" value="access"><input type="hidden" name="cand" value="{",".join(cands)}">'
+                       + (f'<p class="hint">{auto}</p>' if auto else "") + f'<div class="togs">{togs}</div><div class="row"><button class="btn">{T("Зберегти доступ")}</button></div></form>') if cands else "") + self.group(
+            T("Сервіс"), T("Куди хаб передає з'єднання."),
+            self.card(T("Адреса й опис"), "", self.pairs(((T("Ціль"), f'{sv["target"]}:{sv["target_port"]}', 1), (T("Розміщено"), self.where(sv), 0), (T("Тип"), kind, 0),
+                                                         (T("Опис"), sv.get("note") or T("немає"), 0), (T("Ціль бачить підключення від"), HUB_IP, 1))), self.go("#edit", T("Змінити"))),
+            self.modal("edit", T("Адреса й опис"), f'<form method="post">{cs}<input type="hidden" name="act" value="save"><div class="g2">'
+                       f'<div><label class="f" for="ti">{T("Адреса цілі")}</label><input type="text" id="ti" name="target" value="{e(sv["target"])}" required></div>'
+                       f'<div><label class="f" for="tp">{T("Порт цілі")}</label><input type="text" id="tp" name="tport" value="{sv["target_port"]}" inputmode="numeric" required></div></div>'
+                       f'<label class="f" for="tnt">{T("Опис")}</label><input type="text" id="tnt" name="note" maxlength="80" value="{e(sv.get("note") or "")}">'
+                       f'<div class="row"><button class="btn">{T("Зберегти")}</button></div></form>'),
+            self.card(T("Видалити сервіс"), T("Порт {0} закриється. Одразу після видалення сервіс можна повернути разом із доступами.", port),
+                      f'<div class="mms">{self.bform(s, "delete", T("Видалити сервіс"), "btn")}</div>'))
+        return self.layout(s, sv["name"], hero, body, "services", {"ok": "s-ok", "bad": "s-bad"}.get(cls, "s-idle"))
 
     def page_site(self, s, name, method, f):
         if method == "GET":
@@ -4669,40 +4825,53 @@ class H(http.server.BaseHTTPRequestHandler):
                 else:
                     self.act(s, ["site", "set", name, "--public", "on" if a == "public_on" else "off"], "")
             raise Redirect(f"/s/{name}")
-        prefetch(("list",), ("status",))
-        clients = wgj("list")
-        status = wgj("status")
-        cs = self.csrf(s)
-        h = site.get("health") or {}
-        state = "s-ok" if h.get("ok") else ("s-bad" if h else "s-idle")
-        lead = (T("Відповідає за {0} мс", h.get('ms')) if h.get("ok") else T("Не відповідає") if h else T("Ще не перевірено")) + \
-            T(". Розміщено: {0}. ", e(self.where(site))) + \
-            (T("Публічний: відкривається з інтернету через Cloudflare.") if site.get("public") else
-             T("Доступ лише через VPN: {0} з правом.", len(site['access'])))
-        acts = T("<a class=\"btn\" href=\"https://{0}\" rel=\"noopener\">Відкрити сайт</a>", e(site["host"])) + \
-            f'<a class="btn" data-variant="outline" href="/access?q={e(urllib.parse.quote(name))}">{icon("lock-access")}{T("Доступи до сайту")}</a>'
-        facts = [(site["backend"].split("://", 1)[-1], T("адреса сервісу")),
-                 (T("усі") if site.get("public") else len(site["access"]), T("мають доступ")),
-                 (T("так") if site.get("public") else T("ні"), T("публічний")),
-                 (T("так") if site.get("sso") else T("ні"), "SSO")]
-        hero = self.hero(site["host"], lead, acts, facts, crumb=f'<a href="/sites">{T("Сайти")}</a>',
-                         chip=T("Відповідає") if h.get("ok") else (T("Не відповідає") if h else T("Ще не перевірено")))
-        if site.get("public"):
-            pub = (T("<div class=\"note warn\">Сайт бачить увесь інтернет через Cloudflare; права ключів на нього не діють. Захищає лише логін самого сайту.</div>"))
-            pact, plabel, pcls = "public_off", T("Зробити лише через VPN"), 'btn" data-tone="bad" data-variant="outline'
+        prefetch(("list",), ("status",), ("sso",), ("history", f"up:{name}", "--range", "30d"))
+        clients, status, cs = wgj("list"), wgj("status"), self.csrf(s)
+        cls, words, _ = self.answer(site.get("health"))
+        h, pub, visits = site.get("health") or {}, bool(site.get("public")), self.site_visits(name)
+        lead = (e(site["note"]) + ". " if site.get("note") else "") + T("Розміщено: {0}.", e(self.where(site))) + " " + (
+            T("Публічний: відкривається з інтернету через Cloudflare.") if pub else T("Відкривається лише через VPN, після входу SSO.") if site.get("sso") else T("Відкривається лише через VPN."))
+        acts = f'<a class="btn" href="https://{e(site["host"])}" rel="noopener">{T("Відкрити сайт")}</a>'
+        facts = [(T("{0} мс", h.get("ms")) if h.get("ok") else "-", T("відповідь зараз")), (self.uptime(name), T("працював за 30 днів")),
+                 (T("усі") if pub else len(site["access"]), T("ключів і локацій мають доступ")), (sum(r["n"] for r in visits), T("запитів за 30 днів"))]
+        hero = self.hero(site["host"], lead, acts, facts, crumb=f'<a href="/sites">{T("Сайти")}</a>', chip=words, chip_cls=f"s-{cls}")
+        if pub:
+            net = [self.card(T("Доступ з інтернету"), T("Відкрито: сайт бачить увесь інтернет через Cloudflare; права ключів на нього не діють. Захищає лише логін самого сайту."),
+                             f'<span class="pill warn">{T("публічний")}</span>', self.go("#public", T("Закрити"), "bad"))]
+            pact, plabel, tone, ptext = "public_off", T("Зробити лише через VPN"), "bad", T("Сайт відкриватиметься лише з пристроїв у VPN, яким дано доступ.")
         else:
-            pub = (T("<p class=\"muted small\">Публічний сайт відкривається з інтернету через Cloudflare. Потрібні власний логін і регулярні оновлення сервісу.</p>"))
-            pact, plabel, pcls = "public_on", T("Зробити публічним"), 'btn" data-tone="warn'
-        body = self.sso_block(s, site, sites) + T("{2}\n{3}\n<section><h2>Хто заходив <small>за 30 днів</small></h2>{4}</section>\n<section data-m=\"edit\"><h2>Публічний доступ</h2><div class=\"panel\">{5}<form method=\"post\" class=\"row\">{6}{7}\n<button class=\"{8}\" name=\"act\" value=\"{9}\">{10}</button></form></div></section>\n<section data-m=\"edit\"><h2>Налаштування</h2><div class=\"panel\"><form method=\"post\">{11}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"sb\">Адреса сервісу</label><input type=\"text\" id=\"sb\" name=\"backend\" value=\"{12}\" required></div>\n<div><label class=\"f\" for=\"sn\">Примітка</label><input type=\"text\" id=\"sn\" name=\"note\" maxlength=\"80\" value=\"{13}\"></div></div>\n<label class=\"check\"><input type=\"checkbox\" name=\"insecure\" value=\"1\"{14}>Сервіс на HTTPS із самопідписаним сертифікатом</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"upstream_host\" value=\"1\"{15}>Передавати сервісу його власну адресу</label>\n<label class=\"f\" for=\"slog\">Журнал звернень</label><select id=\"slog\" name=\"log\">{17}</select>\n<label class=\"f\" for=\"slsk\">Не записувати шляхи (через кому)</label><input type=\"text\" id=\"slsk\" name=\"log_skip\" maxlength=\"400\" placeholder=\"/s, /health\" value=\"{18}\">\n<label class=\"f\" for=\"spaths\">Пропускати на сервіс лише шляхи (через кому; порожньо — усі)</label><input type=\"text\" id=\"spaths\" name=\"paths\" maxlength=\"400\" placeholder=\"/api/*, /hook/*\" value=\"{20}\">\n{21}<p class=\"hint\">«Без шляху»: у журнал потрапляє лише перший сегмент адреси, напр. /hook/[hidden]. Секрети з адреси й параметрів запиту не записуються.</p>\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form>\n<div class=\"row\">{16}</div></div></section>", cs, "", self.who_card(site, clients, status["locations"]), self.availability(f"/s/{name}", name), self.visits_block(self.site_visits(name)), pub, cs, self.code_field('pc'), pcls, pact, plabel, cs, e(site['backend']), e(site.get('note') or ''), ' checked' if site.get('insecure') else '', ' checked' if site.get('upstream_host') else '', self.bform(s, "delete", T("Видалити сайт"), "btn danger"),
-                 "".join(f'<option value="{v}"{" selected" if site.get("log", "full") == v else ""}>{e(t)}</option>'
-                         for v, t in (("full", T("Повний")), ("hide-path", T("Без шляху (ховати секрети в адресі)")),
-                                      ("off", T("Не писати")))),
-                 e(", ".join(site.get("log_skip") or [])),
-                 "",
-                 e(", ".join(site.get("paths") or [])),
-                 T("<label class=\"check\"><input type=\"checkbox\" name=\"home\" value=\"1\"{0}>Показувати на головній сторінці (вимкніть для технічних сайтів: API, прийом даних)</label>\n", "" if site.get("home") is False else " checked") +
-                 (T("<p class=\"small muted\">Зовнішній сервіс: сертифікат перевіряється завжди, заголовки X-Forwarded-* не передаються, публічним сайт не стає.</p>") if site.get("external") else ""))
-        return self.layout(s, site["host"], hero, body, "sites", state)
+            net = [self.card(T("Доступ з інтернету"), T("Закрито: сайт бачать лише пристрої у VPN."), f'<span class="pill">{T("закрито")}</span>', self.go("#public", T("Відкрити")))]
+            pact, plabel, tone, ptext = "public_on", T("Зробити публічним"), "warn", T("Публічний сайт відкривається з інтернету через Cloudflare. Потрібні власний логін і регулярні оновлення сервісу.")
+        net.append(self.modal("public", plabel, f'<p>{ptext}</p><form method="post" class="row">{cs}{self.code_field("pc", True)}<button class="btn" data-tone="{tone}" name="act" value="{pact}">{plabel}</button></form>'))
+        log = {"full": T("Повний"), "hide-path": T("Без шляху (ховати секрети в адресі)"), "off": T("Не писати")}
+        logs = "".join(f'<option value="{v}"{" selected" if site.get("log", "full") == v else ""}>{e(t)}</option>' for v, t in log.items())
+        box = lambda k, on, text: f'<label class="check"><input type="checkbox" name="{k}" value="1"{" checked" if on else ""}>{text}</label>'
+        ext = bool(site.get("external"))
+        edit = (f'<form method="post">{cs}<input type="hidden" name="act" value="save"><div class="g2"><div><label class="f" for="sb">{T("Адреса сервісу")}</label>'
+                f'<input type="text" id="sb" name="backend" value="{e(site["backend"])}" required></div><div><label class="f" for="sn">{T("Опис")}</label><input type="text" id="sn" name="note" maxlength="80" value="{e(site.get("note") or "")}"></div></div>'
+                + box("home", site.get("home") is not False, T("Показувати на головній сторінці (вимкніть для технічних сайтів: API, прийом даних)"))
+                + box("insecure", site.get("insecure"), T("Сервіс на HTTPS із самопідписаним сертифікатом")) + box("upstream_host", site.get("upstream_host"), T("Передавати сервісу його власну адресу"))
+                + f'<label class="f" for="spaths">{T("Пропускати на сервіс лише шляхи (через кому; порожньо — усі)")}</label><input type="text" id="spaths" name="paths" maxlength="400" placeholder="/api/*, /hook/*" value="{e(", ".join(site.get("paths") or []))}">'
+                f'<label class="f" for="slog">{T("Журнал звернень")}</label><select id="slog" name="log">{logs}</select>'
+                f'<p class="hint">{T("«Без шляху»: у журнал потрапляє лише перший сегмент адреси, напр. /hook/[hidden]. Секрети з адреси й параметрів запиту не записуються.")}</p>'
+                f'<label class="f" for="slsk">{T("Не записувати шляхи (через кому)")}</label><input type="text" id="slsk" name="log_skip" maxlength="400" placeholder="/s, /health" value="{e(", ".join(site.get("log_skip") or []))}">'
+                + (f'<p class="hint">{T("Зовнішній сервіс: сертифікат перевіряється завжди, заголовки X-Forwarded-* не передаються, публічним сайт не стає.")}</p>' if ext else "")
+                + f'<div class="row"><button class="btn">{T("Зберегти")}</button></div></form>')
+        yes = lambda v: T("так") if v else ""
+        body = self.group(
+            T("Робота"), T("Чи працює сайт і хто ним користується."), self.availability(f"/s/{name}", name),
+            self.card(T("Хто заходив"), T("За 30 днів."), self.visits_block(visits), f'<a class="btn" data-variant="outline" data-size="sm" href="/log?obj=s/{name}">{T("Журнал сайту")}</a>')) + self.group(
+            T("Доступ"), T("Хто і як може відкрити сайт."), self.who_card(site, clients, status["locations"]), self.sso_block(s, site, sites), *(net if not ext else [])) + self.group(
+            T("Сайт"), T("Куди хаб передає запити."),
+            self.card(T("Адреса й параметри"), "", self.pairs((
+                (T("Адреса сервісу"), site["backend"], 1), (T("Розміщено"), self.where(site), 0), (T("Опис"), site.get("note") or T("немає"), 0),
+                (T("На головній"), T("не показується") if site.get("home") is False else T("показується"), 0), (T("Дозволені шляхи"), ", ".join(site.get("paths") or []) or T("усі"), 0),
+                (T("Журнал звернень"), log.get(site.get("log", "full")), 0), (T("Не записуються"), ", ".join(site.get("log_skip") or []), 0),
+                (T("Самопідписаний сертифікат"), yes(site.get("insecure")), 0), (T("Власна адреса сервісу"), yes(site.get("upstream_host") and not ext), 0))), self.go("#edit", T("Змінити"))),
+            self.modal("edit", T("Адреса й параметри"), edit),
+            self.card(T("Видалити сайт"), T("Адреса {0} перестане відкриватися. Одразу після видалення сайт можна повернути разом із доступами.", e(site["host"])),
+                      f'<div class="mms">{self.bform(s, "delete", T("Видалити сайт"), "btn")}</div>'))
+        return self.layout(s, site["host"], hero, body, "sites", {"ok": "s-ok", "bad": "s-bad"}.get(cls, "s-idle"))
 
     def sso_form(self, cs, site):
         """SSO settings of a site: the standard roles it accepts, its own groups and what everyone who signed in gets."""
@@ -4711,9 +4880,9 @@ class H(http.server.BaseHTTPRequestHandler):
                         for r in SSO_ROLE_NAMES)
         star, _ = self.grant_view((site.get("sso_grants") or {}).get("*"))
         dflt = "".join(f'<option value="{v}"{" selected" if v == star else ""}>{e(t)}</option>'
-                       for v, t in [("", T("нічого: лише ті, кому призначено")), ("profile", T("роль з профілю"))] +
+                       for v, t in [("", T("нічого: лише ті, кому призначено")), ("profile", T("як у профілі"))] +
                        [(r, r) for r in SSO_ROLE_NAMES])
-        return T("<form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"sso_cfg\">\n<label class=\"f\">Стандартні ролі, які приймає сайт</label><div class=\"checks\">{1}</div>\n<label class=\"f\" for=\"sg\">Власні групи сайту (через кому)</label><input type=\"text\" id=\"sg\" name=\"groups\" maxlength=\"400\" value=\"{2}\" placeholder=\"editors, uploaders\">\n<p class=\"hint\">Сервіс отримає в Remote-Groups роль і групи саме для цього сайту, наприклад user,editors.</p>\n<label class=\"f\" for=\"sd\">Усім, хто увійшов, без власного призначення</label><select id=\"sd\" name=\"default\">{3}</select>\n<p class=\"hint\">Окремим користувачам і групам ролі призначаються в «Доступах». Відкрити сайт усім або дати роль адміна можна лише з кодом.</p>\n{4}<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form>",
+        return T("<form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"sso_cfg\">\n<label class=\"f\">Групи, які знає сайт</label><div class=\"checks\">{1}</div>\n<label class=\"f\" for=\"sg\">Ще групи сайту (через кому)</label><input type=\"text\" id=\"sg\" name=\"groups\" maxlength=\"400\" value=\"{2}\" placeholder=\"editors, uploaders\">\n<p class=\"hint\">Сервіс отримує групи користувача на цьому сайті одним заголовком Remote-Groups, наприклад user,editors.</p>\n<label class=\"f\" for=\"sd\">Усім, хто увійшов, без власного призначення</label><select id=\"sd\" name=\"default\">{3}</select>\n<p class=\"hint\">Кожному користувачу групи призначаються в «Доступах». Відкрити сайт усім або дати групу admin можна лише з кодом.</p>\n{4}<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form>",
                  cs, roles, e(", ".join(site.get("sso_groups") or [])), dflt, self.code_field("sgc"))
 
     def sso_cfg(self, s, site, f):
@@ -4765,19 +4934,67 @@ class H(http.server.BaseHTTPRequestHandler):
                     who, ic = T("група {0}", e(w[6:])), icon("users")
                 else:
                     who, ic = f'<a href="/users/{e(w)}">{e(w)}</a>', icon("user")
-                role = g.get("role") or T("як у профілі")
-                rows.append((ic, who, "SSO", e(role + (" · " + ", ".join(g["groups"]) if g.get("groups") else ""))))
+                rows.append((ic, who, "SSO", e(", ".join([g["role"], *(g.get("groups") or [])]) if g.get("role") else T("як у профілі"))))
         pill = {"SSO": " sso", "VPN": " vpn"}
         body = (f'<div class="table-container"><table class="table" data-sort><thead><tr><th>{T("Хто")}</th><th>{T("Як")}</th>'
-                f'<th>{T("Роль і групи")}</th></tr></thead><tbody>'
+                f'<th>{T("Подробиці")}</th></tr></thead><tbody>'
                 + "".join(f'<tr><td class="who-c">{i}{w}</td><td><span class="pill{pill.get(h, " warn")}">{e(h)}</span></td>'
-                          f'<td class="muted">{r}</td></tr>' for i, w, h, r in rows) + "</tbody></table></div>") if rows else \
+                          f'<td>{r}</td></tr>' for i, w, h, r in rows) + "</tbody></table></div>") if rows else \
             f'<p class="muted">{T("Поки ніхто.")}</p>'
-        return self.card(T("Хто має доступ"), T("Підсумок; змінюється в «Доступах»"), body,
-                         f'<a class="btn" data-variant="outline" data-size="sm" href="/access?q={e(urllib.parse.quote(site["name"]))}">'
-                         f'{icon("lock-access")}{T("Змінити")}</a>')
+        return self.card(T("Хто має доступ"), T("Змінюється на сторінці «Доступи»."), body, self.go("/access?q=" + e(urllib.parse.quote(site["name"])), T("Змінити")))
 
     # -- SSO users
+    def user_state(self, u):
+        """(class, words, the line under them): may the user sign in, and when they did last."""
+        last = u.get("last")
+        seen = ago(last["ts"]) if last else T("ще не було входу")
+        return ("idle", T("Вимкнено"), seen) if u["disabled"] else ("ok", T("Активний"), seen)
+
+    @staticmethod
+    def default_groups(u):
+        """What a site "as in the profile" receives: the standard group first, then the user's own ones."""
+        return [u["role"]] + [g for g in u["groups"] if g != u["role"]]
+
+    def user_table(self, users):
+        rows, none = [], f'<span class="muted">{T("немає")}</span>'
+        for u in users:
+            href, (cls, words, seen) = f'/users/{u["name"]}', self.user_state(u)
+            last = (u.get("last") or {}).get("ts", 0)
+
+            def chips(names, base):
+                out = "".join(f'<a class="mm all" href="{base}{e(n)}">{e(n)}</a>' for n in names[:4])
+                return f'<div class="mms">{out}' + (f'<a class="mm all" href="{href}">{T("ще {0}", len(names) - 4)}</a>' if len(names) > 4 else "") + "</div>" if names else none
+            rows.append(
+                f'<tr data-href="{href}"><td><a href="{href}"><b>{e(u["display"])}</b></a><small class="mono">{e(u["name"])}</small></td>'
+                f'<td data-s="{-1 if u["disabled"] else last}"><span class="pill {cls if cls != "idle" else ""}">{words}</span><small>{seen}</small></td>'
+                f'<td data-s="{int(u["mfa"])}">' + (f'<span class="pill ok">{T("потрібен")}</span><small>{T("код або ключ входу")}</small>' if u["mfa"] else f'<span class="pill">{T("немає")}</span><small>{T("лише пароль")}</small>') + "</td>"
+                f'<td data-s="{len(u["sites"])}">{chips(u["sites"], "/s/")}</td><td data-s="{len(u["keys"])}">{chips(u["keys"], "/c/")}</td></tr>')
+        heads = "".join(f"<th>{x}</th>" for x in (T("Користувач"), T("Вхід"), T("Другий фактор"), T("Сайти"), T("Ключі WG")))
+        return (f'<div class="panel flush"><div class="table-container"><table class="table locs us" data-sort><thead><tr>{heads}</tr></thead>'
+                f'<tbody>{"".join(rows)}</tbody></table></div></div>')
+
+    @staticmethod
+    def group_fields(role, groups, hint=""):
+        """The groups of a user as one thing: a standard one, which every service knows, and any others."""
+        std = "".join(f'<label class="tog"><input type="radio" name="role" value="{r}"{" checked" if r == role else ""}><span>{r}</span></label>' for r in SSO_ROLE_NAMES)
+        return (f'<fieldset><legend class="f">{T("Групи за замовчуванням")}</legend><div class="togs">{std}</div>'
+                f'<label class="f" for="ug">{W_MORE_GROUPS}</label><input type="text" id="ug" name="groups" maxlength="200" autocapitalize="none" value="{e(", ".join(groups))}"{hint}>'
+                f'<p class="hint">{T("Їх отримують сайти, де в «Доступах» вибрано «як у профілі». На кожному сайті групи можна задати окремо.")}</p></fieldset>')
+
+    def user_form(self, s, f, known=()):
+        g = lambda k: e(str(f.get(k, "")))
+        hint = f' placeholder="{e(", ".join(x for x in known if x not in SSO_ROLE_NAMES) or "family")}"'
+        role = f.get("role") if f.get("role") in SSO_ROLE_NAMES else "user"
+        return (f'<form method="post" action="/users">{self.csrf(s)}<input type="hidden" name="act" value="add"><div class="g2">'
+                f'<div><label class="f" for="ud">{W_SHOWN}</label><input type="text" id="ud" name="display" maxlength="80" value="{g("display")}"></div>'
+                f'<div><label class="f" for="un">{T("Логін")}</label><input type="text" id="un" name="name" required maxlength="32" pattern="[a-z0-9][a-z0-9_\\-]*" autocapitalize="none" autocomplete="off" spellcheck="false" value="{g("name")}"></div></div>'
+                f'<label class="f" for="ue">{W_EMAIL}</label><input type="email" id="ue" name="email" maxlength="120" value="{g("email")}">'
+                + self.group_fields(role, [x for x in re.split(r"[\s,]+", str(f.get("groups", ""))) if x], hint)
+                + f'<label class="f" for="up">{T("Пароль (порожньо — згенерувати)")}</label><input type="password" id="up" name="password" minlength="10" maxlength="256" autocomplete="new-password">'
+                f'<label class="check"><input type="checkbox" name="mfa" value="1"{" checked" if f.get("mfa") else ""}>{T("Вимагати другий фактор: код із застосунку або ключ входу")}</label>'
+                f'<p class="hint">{T("Згенерований пароль покажеться один раз. Сайти відкриваються користувачу в «Доступах».")}</p>'
+                f'<div class="row"><button class="btn" data-tone="add">{T("Додати користувача")}</button></div></form>')
+
     def page_users(self, s, method, f):
         if method == "POST":
             a = f.get("act")
@@ -4785,51 +5002,43 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.act(s, ["sso", "user", "import"], T("Користувачів перенесено, далі ними керує панель"))
             elif a == "add":
                 name = str(f.get("name", "")).strip().lower()
-                if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", name):
-                    self.flash(s, "bad", T("Логін: малі латинські літери, цифри, _ і -"))
-                    raise Redirect("/users")
-                role = f.get("role") if f.get("role") in ("admin", "user", "viewer") else "user"
-                args = ["sso", "user", "add", name, opt("display", f.get("display", "") or name),
-                        opt("email", f.get("email", "")), opt("role", role), opt("groups", f.get("groups", ""))]
-                pw = str(f.get("password", ""))
-                if pw:
-                    rc, out, err = wg_in(args + ["--password-stdin"], pw + "\n")
+                if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", name):
+                    role = f.get("role") if f.get("role") in SSO_ROLE_NAMES else "user"
+                    args = ["sso", "user", "add", name, opt("display", f.get("display", "") or name),
+                            opt("email", f.get("email", "")), opt("role", role), opt("groups", f.get("groups", ""))]
+                    pw = str(f.get("password", ""))
+                    rc, out, err = wg_in(args + ["--password-stdin"], pw + "\n") if pw else wg(*args)
+                    if rc == 0:
+                        self.flash(s, "ok keep", out.strip().replace("\n", " ") or T("Готово"))
+                        if f.get("mfa"):
+                            self.act(s, ["sso", "user", "set", name, opt("2fa", "on")], T("Другий фактор для {0} увімкнено. Він додасть його при наступному вході.", name))
+                        raise Redirect(f"/users/{name}")
                 else:
-                    rc, out, err = wg(*args)
-                if rc == 0:
-                    self.flash(s, "ok keep", out.strip().replace("\n", " ") or T("Готово"))
-                    raise Redirect(f"/users/{name}")
-                self.flash(s, "bad", err or T("Помилка"))
+                    err = T("Логін: малі латинські літери, цифри, _ і -")
+                hero = self.hero(T("Новий користувач"), T("Обліковий запис для входу на сайти з SSO."), crumb=f'<a href="/users">{T("Користувачі SSO")}</a>')
+                return self.layout(s, T("Новий користувач"), hero, self.refused(s, err, self.user_form(s, f)), "users")
             raise Redirect("/users")
         prefetch(("sso",), ("sso", "user", "list"))
-        sso = wgj("sso")
-        users = wgj("sso", "user", "list")
-        cs = self.csrf(s)
+        sso, users = wgj("sso"), wgj("sso", "user", "list")
         own = sso.get("managed") or not sso.get("users_file")
         lead = T("Ці люди входять на сайти з SSO і на головну {0}.", e(sso["portal_host"])) if own else T("Користувачі SSO поки ведуться у файлі на сервері вручну.")
-        groups = {"": users, **{r: [u for u in users if u["role"] == r] for r in SSO_ROLE_SHORT},
+        week = time.time() - 7 * 86400
+        groups = {"": users, "week": [u for u in users if (u.get("last") or {}).get("ts", 0) > week], "never": [u for u in users if not u.get("last")],
                   "mfa": [u for u in users if u["mfa"]], "off": [u for u in users if u["disabled"]]}
         flt = self.flt(groups)
-        facts = [(T("{0} з {1}", len(users) - len(groups["off"]), len(users)), T("можуть входити")), (len(groups["admin"]), T("адмінів")),
+        facts = [(T("{0} з {1}", len(users) - len(groups["off"]), len(users)), T("можуть входити")), (len(groups["week"]), T("входили за 7 днів")),
                  (len(groups["mfa"]), T("з другим фактором")), (len({k for u in users for k in u["keys"]}), T("ключів призначено"))] if own and users else None
         hero = self.hero(T("Користувачі SSO"), lead, (f'<a class="btn" data-tone="add" href="#add">{icon("plus")}{T("Додати користувача")}</a>' if own else "") +
                          T("<a class=\"btn\" data-variant=\"outline\" href=\"/settings#sso\">Застосунки (OIDC)</a>"), facts)
-        parts = []
         if not own:
-            parts.append(T("<section><div class=\"panel\"><p>Щоб створювати користувачів і змінювати паролі тут, перенесіть наявних користувачів Authelia під керування панелі. Їхні паролі й другий фактор збережуться.</p><form method=\"post\" class=\"row\">{0}<button class=\"btn\" data-tone=\"info\" name=\"act\" value=\"import\">Перенести користувачів</button></form></div></section>", cs))
+            return self.layout(s, T("Користувачі SSO"), hero, T("<section><div class=\"panel\"><p>Щоб створювати користувачів і змінювати паролі тут, перенесіть наявних користувачів Authelia під керування панелі. Їхні паролі й другий фактор збережуться.</p><form method=\"post\" class=\"row\">{0}<button class=\"btn\" data-tone=\"info\" name=\"act\" value=\"import\">Перенести користувачів</button></form></div></section>", self.csrf(s)), "users")
+        if users:
+            names = (("", T("Усі")), ("week", T("Входили за 7 днів")), ("never", T("Ще не входили")), ("mfa", T("З 2FA")), ("off", T("Вимкнені")))
+            lst = self.bar(self.flt_links("/users", flt, [(k, w, len(groups[k])) for k, w in names]), self.find(T("Знайти користувача, сайт, ключ"), len(users))) + \
+                (self.user_table(groups[flt]) if groups[flt] else T("<p class=muted>Нічого не знайдено.</p>"))
         else:
-            cards = "".join(
-                f'<a class="k" href="/users/{e(u["name"])}"><div class="nm">{e(u["display"])}</div>'
-                f'<div class="lf"><span>{e(u["name"])}</span><span>{e(", ".join(u["groups"]))}</span></div>'
-                f'<div class="pills"><span class="pill{" warn" if u["role"] == "admin" else ""}">{e(SSO_ROLE_SHORT[u["role"]])}</span>' + ('<span class="pill">2FA</span>' if u["mfa"] else "") +
-                (T("<span class=\"pill bad\">вимкнено</span>") if u["disabled"] else "") +
-                T("<span class=\"pill\">сайтів: {0}</span><span class=\"pill\">ключів: {1}</span>", len(u["sites"]), len(u["keys"])) +
-                '</div></a>' for u in groups[flt])
-            names = (("", T("Усі")), ("admin", T("Адміни")), ("user", T("Користувачі")), ("viewer", T("Лише перегляд")), ("mfa", T("З 2FA")), ("off", T("Вимкнені")))
-            bar = self.bar(self.flt_links("/users", flt, [(k, w, len(groups[k])) for k, w in names]), self.find(T("Знайти користувача"), len(users))) if users else ""
-            parts.append(f'<section>{bar}<div class="keys">{cards or (T("<p class=muted>Нічого не знайдено.</p>") if bar else T("<p class=muted>Користувачів ще немає.</p>"))}</div></section>')
-            parts.append(T("<section data-m=\"add\" id=\"add\"><h2>Додати користувача</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"add\">\n<div class=\"g2\"><div><label class=\"f\" for=\"un\">Логін</label><input type=\"text\" id=\"un\" name=\"name\" required maxlength=\"32\" pattern=\"[a-z0-9][a-z0-9_\\-]*\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\"></div>\n<div><label class=\"f\" for=\"ud\">Ім'я для показу</label><input type=\"text\" id=\"ud\" name=\"display\" maxlength=\"80\"></div>\n<div><label class=\"f\" for=\"ue\">Email (необов'язково)</label><input type=\"email\" id=\"ue\" name=\"email\" maxlength=\"120\"></div>\n<div><label class=\"f\" for=\"ur\">Роль</label><select id=\"ur\" name=\"role\">{2}</select></div>\n<div><label class=\"f\" for=\"ug\">Додаткові групи (через кому, необов'язково)</label><input type=\"text\" id=\"ug\" name=\"groups\" maxlength=\"200\" placeholder=\"{1}\"></div></div>\n<label class=\"f\" for=\"up\">Пароль (порожньо — згенерувати)</label><input type=\"password\" id=\"up\" name=\"password\" minlength=\"10\" maxlength=\"256\" autocomplete=\"new-password\">\n<p class=\"small muted\">Згенерований пароль покажеться один раз. Адмін при першому вході додасть другий фактор (TOTP чи ключ доступу); користувач і перегляд входять лише паролем.</p>\n<div class=\"row\"><button class=\"btn\" data-tone=\"add\">Додати</button></div></form></div></section>", cs, e(", ".join(g for g in sso.get("groups") or [] if g not in ("admin", "user", "viewer")) or "diego"), role_options("user")))
-        return self.layout(s, T("Користувачі SSO"), hero, "\n".join(parts), "users")
+            lst = T("<p class=muted>Користувачів ще немає.</p>")
+        return self.layout(s, T("Користувачі SSO"), hero, f"<section>{lst}</section>" + self.modal("add", T("Новий користувач"), self.user_form(s, {}, sso.get("groups") or [])), "users")
 
     def page_user(self, s, name, method, f):
         users = {u["name"]: u for u in wgj("sso", "user", "list")}
@@ -4844,8 +5053,8 @@ class H(http.server.BaseHTTPRequestHandler):
                              opt("email", f.get("email", "")), opt("role", role),
                              opt("groups", f.get("groups", "") or "none")],
                          self.changed(T("Користувача {0}", name), (T("ім'я"), u["display"], f.get("display") or name), (T("пошта"), u["email"], f.get("email")),
-                                      (T("роль"), u["role"], role), (T("групи"), sorted(x for x in u["groups"] if x not in SSO_ROLE_NAMES),
-                                                                    sorted(x for x in re.split(r"[\s,]+", f.get("groups", "")) if x and x not in SSO_ROLE_NAMES))))
+                                      (T("групи"), [u["role"], *sorted(x for x in u["groups"] if x not in SSO_ROLE_NAMES)],
+                                       [role, *sorted(x for x in re.split(r"[\s,]+", f.get("groups", "")) if x and x not in SSO_ROLE_NAMES)])))
             elif a == "password":
                 pw = str(f.get("password", ""))
                 rc, out, err = (wg_in(["sso", "user", "set", name, "--password-stdin"], pw + "\n") if pw else
@@ -4881,47 +5090,74 @@ class H(http.server.BaseHTTPRequestHandler):
                     self.flash(s, "ok", T("Ключі користувача {0} змінено.", name) + (" " + T("Прив'язано: {0}.", ", ".join(gave)) if gave else "") +
                                (" " + T("Відв'язано: {0}.", ", ".join(took)) if took else ""))
             raise Redirect(f"/users/{name}")
-        prefetch(("list",), ("site", "list"), ("sso",))
-        clients = [c for c in wgj("list") if c["status"] != "revoked"]
-        sites = wgj("site", "list")
-        cs = self.csrf(s)
+        largs = self.log_args({"obj": f"users/{name}", "src": "sso"}, 1, 6)
+        prefetch(("list",), ("site", "list"), ("sso",), largs)
+        clients, sites, cs = [c for c in wgj("list") if c["status"] != "revoked"], wgj("site", "list"), self.csrf(s)
+        try:
+            signs = wgj(*largs)["items"]
+        except (RuntimeError, ValueError, KeyError):
+            signs = []
         first = "" if wgj("sso")["choice_2fa"] else T("<p class=\"note\">Зараз другий фактор питається в усіх адмінів. Перша зміна тут переведе Authelia на вибір по користувачах: адміни лишаться з другим фактором, Authelia перезапуститься, і всі увійдуть заново.</p>")
-        if u["mfa"]:
-            mfa = T("<p>Потрібен: після пароля користувач вводить код із застосунку або торкається ключа доступу.</p>") + first + \
-                f'<form method="post" class="row">{cs}{self.code_field("mc")}<button class="btn" data-tone="bad" data-variant="outline" name="act" value="mfa_off">{T("Не вимагати 2FA")}</button></form>'
-        else:
-            mfa = T("<p>Не потрібен: досить пароля. Якщо ввімкнути, при наступному вході користувач додасть TOTP або ключ доступу. Одноразовий код для цього Authelia надсилає поштою або пише у свій файл сповіщень на сервері.</p>") + first + \
-                f'<form method="post" class="row">{cs}<button class="btn" data-tone="add" name="act" value="mfa_on">{T("Вимагати 2FA")}</button></form>'
-        mfa = f'<section data-m="edit"><h2>{T("Другий фактор (2FA)")}</h2><div class="panel">{mfa}</div></section>'
-        lead = T("Логін {0}. Роль: {1}.", e(u["name"]), SSO_ROLE_SHORT[u["role"]]) + (" " + T("Групи: {0}.", e(", ".join(u["groups"]))) if u["groups"] else "") + (T(" Вимкнений: увійти не може.") if u["disabled"] else "")
-        facts = [(len(u["sites"]), T("сайтів на головній")), (len(u["keys"]), T("ключів")), (T("ні") if u["disabled"] else T("так"), T("може входити")),
-                 (T("потрібен") if u["mfa"] else T("не потрібен"), T("другий фактор"))]
-        hero = self.hero(u["display"], lead, "", facts, chip=T("Вимкнений") if u["disabled"] else T("Активний"), chip_cls="s-idle" if u["disabled"] else "s-ok",
-                         crumb=f'<a href="/users">{T("Користувачі SSO")}</a>')
-        ktogs = "".join(f'<label class="tog"><input type="checkbox" name="key" value="{e(c["name"])}"{" checked" if c["name"] in u["keys"] else ""}>'
-                        f'<span>{e(c["name"])}' + (T(" · зараз {0}", e(", ".join(o for o in c.get("owners", []) if o != name))) if [o for o in c.get("owners", []) if o != name] else "") +
-                        '</span></label>' for c in clients)
+        last, mine = u.get("last"), self.default_groups(u)
         rows = []
         for x in [x for x in sites if x.get("sso")]:
             g, how = grant_for(x, u)
             if g is None:
                 continue
-            role = g.get("role") or T("як у профілі ({0})", u["role"])
-            via = "" if how == name else (T("усі, хто увійшов") if how == "*" else how)
-            rows.append(f'<tr><td><a href="/s/{e(x["name"])}">{e(x["name"])}</a></td><td>{e(role)}'
-                        f'{e(" · " + ", ".join(g.get("groups") or [])) if g.get("groups") else ""}</td><td class="muted">{e(via) or T("власне")}</td></tr>')
-        href = "/access?" + urllib.parse.urlencode({"tab": "users", "q": name})
-        sso_card = self.card(T("Сайти з SSO"), T("Куди цей користувач може зайти і з якою роллю; змінюється в «Доступах»"),
-                             (f'<div class="table-container"><table class="table" data-sort><thead><tr><th>{T("Сайт")}</th><th>{T("Роль і групи")}</th>'
-                              f'<th>{T("Призначення")}</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>') if rows else
-                             f'<p class="muted">{T("Немає жодного сайту з SSO, куди він може зайти.")}</p>',
-                             f'<a class="btn" data-variant="outline" data-size="sm" href="{e(href)}">{icon("lock-access")}{T("Доступи цього користувача")}</a>')
-        dis = (f'<button class="btn" data-tone="add" data-variant="outline" name="act" value="enable">{T("Увімкнути")}</button>' if u["disabled"] else
-               f'<button class="btn" data-tone="bad" data-variant="outline" name="act" value="disable">{T("Вимкнути вхід")}</button>')
-        body = T("<section data-m=\"edit\"><h2>Профіль</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"ud\">Ім'я для показу</label><input type=\"text\" id=\"ud\" name=\"display\" maxlength=\"80\" value=\"{1}\"></div>\n<div><label class=\"f\" for=\"ue\">Email</label><input type=\"email\" id=\"ue\" name=\"email\" maxlength=\"120\" value=\"{2}\"></div>\n<div><label class=\"f\" for=\"ur\">Роль</label><select id=\"ur\" name=\"role\">{11}</select></div>\n<div><label class=\"f\" for=\"ug\">Додаткові групи (через кому)</label><input type=\"text\" id=\"ug\" name=\"groups\" maxlength=\"200\" value=\"{3}\"></div></div>\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form></div></section>\n<section data-m=\"edit\"><h2>Пароль</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"password\"><label class=\"f\" for=\"up\">Новий пароль (порожньо — згенерувати)</label><input type=\"password\" id=\"up\" name=\"password\" minlength=\"10\" maxlength=\"256\" autocomplete=\"new-password\">\n<div class=\"row\"><button class=\"btn\" data-tone=\"warn\">Змінити пароль</button></div></form></div></section>\n{5}\n{4}\n<section data-m=\"edit\"><h2>Ключі WireGuard <small>належать цьому користувачу</small></h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"keys\"><input type=\"hidden\" name=\"cand\" value=\"{6}\"><div class=\"togs\">{7}</div>\n<p class=\"small muted\">VPN-сайти цих ключів з'являються на головній сторінці користувача.</p><div class=\"row\"><button class=\"btn\">Зберегти</button></div></form></div></section>\n<section data-m=\"edit\"><h2>Безпека</h2><div class=\"panel\"><form method=\"post\" class=\"row\">{0}{8}</form><p class=\"small muted\">Скинути другий фактор: TOTP і ключі доступу буде видалено, при наступному вході користувач додасть їх знову. Потрібен код із застосунку.</p><form method=\"post\" class=\"row\">{0}{9}<button class=\"btn\" data-tone=\"warn\" data-variant=\"outline\" name=\"act\" value=\"reset2fa\">Скинути другий фактор</button><button class=\"btn\" data-tone=\"bad\" data-variant=\"destructive\" name=\"act\" value=\"delete\" data-confirm=\"{10}\">Видалити користувача</button></form></div></section>",
-                 cs, e(u["display"]), e(u["email"]), e(", ".join(u["groups"])), sso_card, mfa, ",".join(c["name"] for c in clients),
-                 ktogs or T("<p class=\"muted\">Ключів ще немає.</p>"), dis, self.code_field("uc"),
-                 e(T("Видалити користувача {0}?", name)), role_options(u["role"]))
+            got = [g["role"], *(g.get("groups") or [])] if g.get("role") else mine
+            via = T("власне") if how == name else T("усі, хто увійшов") if how == "*" else how
+            rows.append(f'<tr><td><a href="/s/{e(x["name"])}">{e(x["name"])}</a></td><td><div class="tgs">{"".join(f"<span class=pill>{e(v)}</span>" for v in got)}</div></td><td>{e(via)}</td></tr>')
+        facts = [(ago(last["ts"]) if last else T("ніколи"), T("останній вхід"), last["ip"] if last else ""), (T("потрібен") if u["mfa"] else T("не потрібен"), T("другий фактор")),
+                 (len(rows), T("сайтів з SSO відкрито")), (len(u["keys"]), T("ключів WG"))]
+        off = u["disabled"]
+        acts = self.bform(s, "enable" if off else "disable", T("Увімкнути вхід") if off else T("Вимкнути вхід"), "btn")
+        hero = self.hero(u["display"], T("Логін {0}.", e(name)) + (T(" Вимкнений: увійти не може.") if off else ""), acts, facts, chip=T("Вимкнений") if off else T("Активний"),
+                         chip_cls="s-idle" if off else "s-ok", crumb=f'<a href="/users">{T("Користувачі SSO")}</a>')
+        lines = "".join(f'<div class="ln"><span class="when muted">{e(x["ts"])}</span><span>{e(x["text"].removeprefix(f"SSO: {name} "))}</span><span class="mono muted">{e(x["ip"])}</span></div>' for x in signs)
+        form = lambda act, inner: f'<form method="post">{cs}<input type="hidden" name="act" value="{act}">{inner}</form>'
+        code = lambda cid, act, words, tone, text: self.modal(cid, words, f'<p>{text}</p><form method="post" class="row">{cs}{self.code_field(cid + "-c", True)}<button class="btn" data-tone="{tone}" name="act" value="{act}">{words}</button></form>')
+        if u["mfa"]:
+            mfa = [self.card(T("Другий фактор (2FA)"), T("Потрібен: після пароля користувач вводить код із застосунку або торкається ключа доступу."), first +
+                             f'<div class="mms">{self.go("#reset2fa", T("Скинути, якщо загублено"))}{self.go("#mfa", T("Не вимагати 2FA"), "bad")}</div>'),
+                   code("mfa", "mfa_off", T("Не вимагати 2FA"), "bad", T("Для входу досить буде самого пароля."))]
+        else:
+            mfa = [self.card(T("Другий фактор (2FA)"), T("Не потрібен: досить пароля. Якщо ввімкнути, при наступному вході користувач додасть код із застосунку або ключ доступу. Одноразовий код для цього Authelia надсилає поштою або пише у свій файл сповіщень на сервері."),
+                             first + f'<div class="mms">{self.bform(s, "mfa_on", T("Вимагати 2FA"), "btn")}{self.go("#reset2fa", T("Скинути, якщо загублено"))}</div>')]
+        mfa.append(code("reset2fa", "reset2fa", T("Скинути другий фактор"), "warn", T("Коди й ключі доступу буде видалено, при наступному вході користувач додасть їх знову.")))
+        by = {c["name"]: c for c in clients}
+        klines = "".join(f'<div class="ln"><a class="when" href="/c/{e(k)}">{e(k)}</a><span class="muted">{e(by[k].get("note") or "")}</span>'
+                         f'<span class="muted small">{T("онлайн") if by[k]["online"] else ago(by[k]["last_seen"])}</span></div>' for k in u["keys"] if k in by)
+        other = lambda c: [o for o in c.get("owners", []) if o != name]
+        ktogs = "".join(f'<label class="tog"><input type="checkbox" name="key" value="{e(c["name"])}"{" checked" if c["name"] in u["keys"] else ""}>'
+                        f'<span>{e(c["name"])}' + (T(" · зараз {0}", e(", ".join(other(c)))) if other(c) else "") + "</span></label>" for c in clients)
+        href, extra = e("/access?" + urllib.parse.urlencode({"tab": "users", "q": name})), [g for g in u["groups"] if g not in SSO_ROLE_NAMES]
+        remove = T("Видалити користувача")
+        body = self.group(
+            T("Вхід"), T("Як людина входить і чи були невдалі спроби."),
+            self.card(T("Останні входи"), "", f'<div class="lines hist ins">{lines}</div>' if lines else f'<p class="muted">{T("У журналі входів ще немає.")}</p>',
+                      f'<a class="btn" data-variant="outline" data-size="sm" href="/log?obj=users/{name}">{T("Журнал користувача")}</a>'),
+            self.card(T("Пароль"), T("Задайте свій або згенеруйте новий: він покажеться один раз."), "", self.go("#password", T("Змінити пароль"))),
+            self.modal("password", T("Змінити пароль"), form("password", f'<label class="f" for="up">{T("Новий пароль (порожньо — згенерувати)")}</label><input type="password" id="up" name="password" minlength="10" maxlength="256" autocomplete="new-password">'
+                                                             f'<div class="row"><button class="btn" data-tone="warn">{T("Змінити пароль")}</button></div>')),
+            *mfa) + self.group(
+            T("Доступи"), T("Що ця людина може відкрити і які пристрої її."),
+            self.card(T("Сайти з SSO"), T("Групи, які отримує кожен сайт, коли цей користувач увійшов."),
+                      (f'<div class="table-container"><table class="table" data-sort><thead><tr><th>{T("Сайт")}</th><th>{T("Групи")}</th>'
+                       f'<th>{T("Призначення")}</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>') if rows else
+                      f'<p class="muted">{T("Немає жодного сайту з SSO, куди він може зайти.")}</p>', self.go(href, T("Змінити"))),
+            self.card(T("Ключі WG"), T("Пристрої цієї людини: їхні сайти видно на її головній сторінці."), f'<div class="lines">{klines}</div>' if klines else f'<p class="muted">{T("Жодного.")}</p>',
+                      self.go("#keys", T("Змінити")) if ktogs else ""),
+            self.modal("keys", T("Ключі WG"), f'<form method="post">{cs}<input type="hidden" name="act" value="keys"><input type="hidden" name="cand" value="{",".join(c["name"] for c in clients)}">'
+                       f'<div class="togs">{ktogs}</div><div class="row"><button class="btn">{T("Зберегти")}</button></div></form>') if ktogs else "") + self.group(
+            T("Профіль"), T("Ім'я, пошта й групи за замовчуванням."),
+            self.card(T("Дані користувача"), "", self.pairs((
+                (T("Ім'я для показу"), u["display"], 0), (T("Логін"), name, 1), ("Email", u["email"] or T("немає"), 0), (T("Групи за замовчуванням"), ", ".join(mine), 0),
+                (T("Створено"), fmt_ts(u["created"]) if u.get("created") else "", 0))), self.go("#edit", T("Змінити"))),
+            self.modal("edit", T("Дані користувача"), form("save", f'<div class="g2"><div><label class="f" for="ud">{W_SHOWN}</label><input type="text" id="ud" name="display" maxlength="80" value="{e(u["display"])}"></div>'
+                                                           f'<div><label class="f" for="ue">Email</label><input type="email" id="ue" name="email" maxlength="120" value="{e(u["email"])}"></div></div>'
+                                                           + self.group_fields(u["role"], extra) + f'<div class="row"><button class="btn">{T("Зберегти")}</button></div>')),
+            self.card(remove, T("Доступи до сайтів зникнуть, ключі WG лишаться. Щоб закрити вхід тимчасово, вимкніть його."), f'<div class="mms">{self.go("#remove", remove, "bad")}</div>'),
+            code("remove", "delete", remove, "bad", T("Обліковий запис {0} і його доступи до сайтів буде видалено назавжди.", e(name))))
         return self.layout(s, u["display"], hero, body, "users")
 
     # -- OIDC: applications outside the VPN that sign in through Authelia
@@ -5111,29 +5347,31 @@ class H(http.server.BaseHTTPRequestHandler):
         return self.layout(s, c["name"], hero, body, "settings")
 
     def sso_block(self, s, site, sites):
-        """Single sign-on for the site: on/off, and what is needed for it to work."""
+        """Single sign-on of a site: on or off, what is needed for it to work, its roles and groups in a window."""
         try:
             sso = wgj("sso")
         except (RuntimeError, ValueError):
             sso = {"backend": "127.0.0.1:9091", "sites": []}
         portal = next((x for x in sites if x["backend"].split("://", 1)[-1] == sso["backend"]), None)
-        cs = self.csrf(s)
+        cs, title = self.csrf(s), T("Єдиний вхід (SSO)")
         if site.get("external"):
-            return T("<section><h2>Єдиний вхід (SSO)</h2><div class=\"panel\"><p class=\"muted small\">Зовнішній сервіс: SSO для нього не вмикається.</p></div></section>")
+            return self.card(title, "", f'<p class="muted">{T("Зовнішній сервіс: SSO для нього не вмикається.")}</p>')
         if portal and portal["name"] == site["name"]:
             on = ", ".join(e(x) for x in sso["sites"]) or "-"
-            return T("<section><h2>Єдиний вхід (SSO)</h2><div class=\"panel\"><p>Це сторінка входу SSO (портал {0}). Сайти з SSO: {1}.</p><p class=\"small muted\">Кожен ключ, який заходить на сайти з SSO, має мати доступ і до цього сайту.</p></div></section>", e(sso["backend"]), on)
+            return self.card(title, T("Це сторінка входу SSO (портал {0}). Сайти з SSO: {1}.", e(sso["backend"]), on),
+                             f'<p class="muted small">{T("Кожен ключ, який заходить на сайти з SSO, має мати доступ і до цього сайту.")}</p>')
         warn = "" if portal else T("<div class=\"note warn\">Сайту зі сторінкою входу ще немає. Додайте сайт з адресою http://{0} (наприклад, auth), інакше відвідувач не зможе увійти.</div>", e(sso["backend"]))
-        if site.get("sso"):
-            text = T("<p>Увімкнено: перед сервісом кожен відвідувач входить через портал SSO ({0}). Сервіс отримує ім'я користувача в заголовку Remote-User.</p>", e(portal["host"] if portal else sso["backend"]))
-            form = self.sso_form(cs, site) + (
-                f'<form method="post" class="row">{cs}{self.code_field("sc")}'
-                f'<button class="btn" data-tone="bad" data-variant="outline" name="act" value="sso_off">{T("Вимкнути SSO")}</button></form>')
-        else:
-            text = T("<p class=\"muted small\">Вимкнено. З SSO сайт відкривається лише після входу паролем і другим фактором; якщо до сайту звертаються програми, а не браузер, вони отримають переадресацію на вхід.</p>")
-            form = (f'<form method="post" class="row">{cs}'
-                    f'<button class="btn" data-tone="add" name="act" value="sso_on">{T("Увімкнути SSO")}</button></form>')
-        return T("<section data-m=\"edit\"><h2>Єдиний вхід (SSO)</h2><div class=\"panel\">{0}{1}{2}</div></section>", warn, text, form)
+        if not site.get("sso"):
+            return self.card(title, T("Вимкнено. З SSO сайт відкривається лише після входу; програми, які звертаються до сайту без браузера, отримають переадресацію на вхід."),
+                             warn or f'<span class="pill">{T("вимкнено")}</span>',
+                             f'<form method="post">{cs}<button class="btn" data-tone="add" data-size="sm" name="act" value="sso_on">{T("Увімкнути SSO")}</button></form>')
+        got = self.pairs(((T("Сторінка входу"), portal["host"] if portal else sso["backend"], 1), (T("Групи"), ", ".join([*(site.get("sso_roles") or SSO_ROLE_NAMES), *(site.get("sso_groups") or [])]), 0)))
+        off = T("Вимкнути SSO")
+        return (self.card(title, T("Увімкнено: перед сервісом кожен відвідувач входить через портал SSO. Сервіс отримує ім'я користувача в заголовку Remote-User."), warn + got
+                          + f'<div class="mms">{self.go("#sso", T("Змінити групи"))}{self.go("#sso-off", off, "bad")}</div>')
+                + self.modal("sso", T("Групи сайту"), self.sso_form(cs, site))
+                + self.modal("sso-off", off, f'<p>{T("Сайт відкриватимуть усі, хто має до нього доступ у VPN, без входу.")}</p><form method="post" class="row">{cs}{self.code_field("sc", True)}'
+                                             f'<button class="btn" data-tone="bad" name="act" value="sso_off">{off}</button></form>'))
 
     # -- notifications
     def notify_block(self, s):
@@ -5181,16 +5419,21 @@ class H(http.server.BaseHTTPRequestHandler):
                      f'<span class="muted">{T("вільно {0} з {1}", free, room)}</span></div>')
             fields += (f'<div><label class="f" for="rg-{p}"><i class="sw r-{p}"></i>{name}</label><input type="text" id="rg-{p}" name="{p}" required autocomplete="off" '
                        f'inputmode="text" pattern="[0-9 ,\\-]+" value="{e(spans_str(book["roles"][p]))}"><p class="hint" aria-live="polite">{T("вільно {0} з {1}", free, room)}</p></div>')
-        words = {"free": T("вільно {0} з {1}", "{0}", "{1}"), "form": T("Приклад: 10-19, 60-69"), "out": T("Номер {0} не можна видавати", "{0}"),
+        words = {"free": T("вільно {0} з {1}", "{0}", "{1}"), "form": T("Приклад: 10-19, 60-69"), "out": T("Номер {0} поза межею хаба: дозволені {1}", "{0}", spans_str(book["allowed"])),
                  "twice": T("Номер {0} уже є в «{1}»", "{0}", "{1}")}
         data = e(json.dumps({"lo": lo, "hi": hi, "allowed": book["allowed"], "used": sorted({*map(int, book["used"]), *map(int, book["held"])}), "t": words,
                              "names": dict(self.POOLS)}, ensure_ascii=False))
         about = T("Остання частина адреси {0}N. Новий ключ чи локація отримує номер лише зі свого діапазону.", e(book["net"]))
         rules = T("Кілька діапазонів пишіть через кому: 10-19, 60-69. Дозволені номери {0}, діапазони не можуть перетинатися. Наявні ключі й локації лишаються зі своїми адресами.",
                   e(spans_str(book["allowed"])))
+        cmds = "sudo nft -c -f /etc/nftables.conf && sudo nft -f /etc/nftables.conf\nsudo wgctl render && sudo systemctl restart vpnadmin"
+        wider = "" if hi >= 250 else (
+            f'<details class="more"><summary>{T("Чому не більше {0}?", hi)}</summary><p class="small">'
+            + T("Хаб видає лише номери, які пропускає брандмауер. Межу піднімають один раз на VPS через SSH, до 254: число в рядку clients_to у /etc/wgctl/config.toml і останнє число в рядку define VPN_CLIENTS у /etc/nftables.conf мають бути однакові. Після зміни виконайте:")
+            + f'</p><pre class="mono">{e(cmds)}</pre></details>')
         return (f'<section><h2>{T("Діапазони адрес")}</h2><div class="panel"><p class="muted small">{about}</p>{strip}<div class="lines rgs">{rows}</div>'
                 f'<div class="row">{self.go("#ranges", T("Змінити"))}</div></div></section>'
-                + self.modal("ranges", T("Діапазони адрес"), f'<form method="post" class="rgf" data-ranges="{data}">{self.csrf(s)}<input type="hidden" name="act" value="ranges">'
+                + self.modal("ranges", T("Діапазони адрес"), wider + f'<form method="post" class="rgf" data-ranges="{data}">{self.csrf(s)}<input type="hidden" name="act" value="ranges">'
                              f'<p class="hint">{rules}</p>{strip}<div class="g2">{fields}</div><div class="row"><button class="btn">{T("Зберегти")}</button></div></form>'))
 
     def keys_block(self, s):

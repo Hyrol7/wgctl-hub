@@ -14,7 +14,7 @@ A key is one WireGuard config for one device. Names: lowercase Latin letters, di
 | `server` | `.20–.50` | a device that hosts sites; no auto-revoke |
 | `client` | `.51–.250` | a person or someone else's computer, guests; an explicit site list only |
 
-Ranges are changed in the panel (Settings → *Keys* → *Address ranges*) or with `sudo wgctl config --ranges "admin=10-19,60-69 client=70-250"`. A role, or locations, may have several ranges separated by commas; they can't overlap and stay within the numbers the firewall lets in (2–250 by default). They are written to the `[addresses]` section of `config.toml`; the older `[roles]` section counts while there is none. Existing keys and locations keep their addresses. A new key gets the first free address of its range; another number can be chosen in the panel form or with `--ip N`. `wgctl addresses` shows the numbers taken and free. A deleted key frees its number at once, a disabled one keeps it. A number that a site or a service still points to is not given to a new key until they are changed. The address of a key is changed on both sides: the number in the panel (or `wgctl move`) and the `Address` line on the device. While only one side is changed, WireGuard on the hub drops everything the device sends and the panel says "waits for its new address". The panel shows the role on the key card, in the Overview filters and as the ring colour on the map. Keys created before roles get one automatically: admin if they had panel access, server if a site or TCP service lives on them, client otherwise.
+Ranges are changed in the panel (Settings → *Keys* → *Address ranges*) or with `sudo wgctl config --ranges "admin=10-19,60-69 client=70-250"`. A role, or locations, may have several ranges separated by commas; they can't overlap and stay within the numbers the firewall lets in (2–250 by default). To raise the limit, up to 254, change `clients_to` in `/etc/wgctl/config.toml` and the last number of `define VPN_CLIENTS` in `/etc/nftables.conf` to the same value, then run `sudo nft -c -f /etc/nftables.conf && sudo nft -f /etc/nftables.conf`, `sudo wgctl render` and `sudo systemctl restart vpnadmin`. They are written to the `[addresses]` section of `config.toml`; the older `[roles]` section counts while there is none. Existing keys and locations keep their addresses. A new key gets the first free address of its range; another number can be chosen in the panel form or with `--ip N`. `wgctl addresses` shows the numbers taken and free. A deleted key frees its number at once, a disabled one keeps it. A number that a site or a service still points to is not given to a new key until they are changed. The address of a key is changed on both sides: the number in the panel (or `wgctl move`) and the `Address` line on the device. While only one side is changed, WireGuard on the hub drops everything the device sends and the panel says "waits for its new address". The panel shows the role on the key card, in the Overview filters and as the ring colour on the map. Keys created before roles get one automatically: admin if they had panel access, server if a site or TCP service lives on them, client otherwise.
 
 ```bash
 sudo wgctl add iphone-olena --sites nas,photos --phone +15551234567 --qr
@@ -52,6 +52,7 @@ sudo wgctl show iphone-olena
 sudo wgctl site add nas http://192.168.1.10:5000
 sudo wgctl site add pve https://192.168.1.11:8006 --insecure        # self-signed backend certificate
 sudo wgctl site add ha http://192.168.1.12:8123 --upstream-host     # backend expects its own Host header
+sudo wgctl site check http://192.168.1.10:5000                      # does it answer? nothing is saved
 sudo wgctl site list
 sudo wgctl site set nas --backend http://192.168.1.10:5001
 sudo wgctl site rm nas
@@ -59,6 +60,8 @@ sudo wgctl site restore nas            # bring it back within 10 min, with its a
 ```
 
 The site is `https://nas.<domain>`. A backend is always an IPv4 address (no host names, so DNS tricks cannot point a site somewhere else; the exception is an [external backend](#external-backend)): inside a location's networks, a device with a key, or the VPS itself (`http://127.0.0.1:3000`). Sites on the VPS itself need no location: on the overview map they sit on their own "This VPS" planet. On the VPS only ports from 1024 are allowed, except Caddy's admin API (2019), the panel (8090) and the TCP service ports (2201–2999).
+
+The Sites page has a table for every place: a location, a device, the VPS, the internet. In the form of a new site choose the place and type the address; the panel says at once whether it answers.
 
 A key without access to a site sees a friendly "no access" page; a site whose backend is down shows "Site temporarily unavailable".
 

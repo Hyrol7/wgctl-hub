@@ -297,7 +297,7 @@ def test_admin_ssh_service_page(panel):
     st, _, body, _ = c.req("GET", "/t/pi-ssh")
     assert st == 200
     assert "All keys with the admin role have access automatically" in body
-    assert '<input type="checkbox" checked disabled><span>phone (admin)' in body
+    assert re.search(r'href="/c/phone">phone</a>.*?<span class="pill">always</span>', body), "an admin is listed, but not to be changed"
     assert 'name="cand" value="pi,guest1"' in body or 'name="cand" value="guest1,pi"' in body
 
 
