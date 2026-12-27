@@ -44,7 +44,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.20.0"
+VERSION = "1.21.0"
 
 
 def _load_config():
@@ -149,23 +149,14 @@ ROLE_NAME = {"admin": T("адмін"), "server": T("сервер"), "client": T(
 ROLE_ORDER = {"admin": 0, "server": 1, "client": 2}
 
 
-def _role_ips():
-    """Address ranges of the key roles, as wgctl computes them from config.toml."""
-    lo, hi = int(cfg("network", "clients_from", 10)), int(cfg("network", "clients_to", 250))
-    dflt = {"admin": (lo, lo + 9), "server": (lo + 10, lo + 40), "client": (lo + 41, hi)}
-    out = {}
-    for r, (a, b) in dflt.items():
-        m = re.fullmatch(r"\s*(\d{1,3})\s*-\s*(\d{1,3})\s*", str(cfg("roles", r, f"{a}-{b}")))
-        out[r] = (int(m.group(1)), int(m.group(2))) if m else (a, b)
-    return out
+def spans_str(spans):
+    return ", ".join(str(lo) if lo == hi else f"{lo}-{hi}" for lo, hi in spans)
 
 
-ROLE_IPS = _role_ips()
-
-
-def role_span(r):
-    lo, hi = ROLE_IPS[r]
-    return f"{NET}{lo}–{hi}"
+def free_of(book, pool):
+    """(free, all) numbers of a range from `wgctl addresses`."""
+    numbers = [str(n) for lo, hi in book["roles"][pool] for n in range(lo, hi + 1)]
+    return sum(n not in book["used"] and n not in book["held"] for n in numbers), len(numbers)
 
 
 # ---- credentials ------------------------------------------------------------
@@ -1028,7 +1019,7 @@ def place(g):
 
 STATE_WORD = {"s-ok": T("Усе працює"), "s-warn": T("Потрібна увага"), "s-bad": T("Збій"), "s-idle": ""}
 STATUS = {"active": (T("активний"), "ok"), "disabled": (T("вимкнений"), "warn"), "revoked": (T("відкликаний"), "muted")}
-REASON = {"manual": T("вручну"), "expired": T("минув термін"), "suspicious": T("підозріла активність")}
+REASON = {"manual": T("вручну"), "expired": T("минув термін"), "suspicious": T("підозріла активність"), "double": T("один ключ на кількох пристроях")}
 CAT = {"security": T("безпека"), "access": T("доступ"), "warn": T("увага"), "health": T("стан"), "connect": T("зв'язок"), "info": T("інфо")}
 
 
@@ -2133,12 +2124,14 @@ class H(http.server.BaseHTTPRequestHandler):
             return "bad", T("під підозрою")
         if c["status"] == "disabled":
             r = c.get("disabled_reason")
-            return ("bad" if r == "suspicious" else "idle"), T("вимкнено") + (f": {REASON[r]}" if r in REASON else "")
+            return ("bad" if r in ("suspicious", "double") else "idle"), T("вимкнено") + (f": {REASON[r]}" if r in REASON else "")
         if c.get("guest"):
             left = c.get("guest_left") or 0
             if left <= 15 * 60:
                 return "warn", T("гість, лишилось {0}", hm(left))
             return ("ok" if c["online"] else "idle"), T("гість, ще {0}", hm(left))
+        if c.get("moved"):
+            return "warn", T("чекає нової адреси")
         if c.get("autorevoke_in_days") is not None and c["autorevoke_in_days"] <= 7:
             return "warn", T("відкликання через {0} дн", c['autorevoke_in_days'])
         if c.get("rotate_due"):
@@ -2166,6 +2159,17 @@ class H(http.server.BaseHTTPRequestHandler):
             return T("{0} з {1} дн", left, INACTIVE_DAYS), left / INACTIVE_DAYS, left if left <= 7 else None
         return (T("до {0}", c["expires"]) if c.get("expires") else T("без строку")), None, None
 
+    def key_group(self, role, keys, hosted, book):
+        """Keys of one role under their own heading; a role without keys is not shown."""
+        if not keys:
+            return ""
+        names = {"admin": T("Адміни"), "server": T("Сервери"), "client": T("Клієнти")}
+        about = {"admin": T("Ваші пристрої: панель і SSH до хаба."), "server": T("Пристрої, на яких працюють сайти й сервіси."),
+                 "client": T("Люди й чужі комп'ютери: лише дозволені сайти.")}
+        nums = T("Номери {0}", spans_str(book["roles"][role]))
+        return (f'<div class="kg"><div class="kg-h r-{role}"><h2>{names[role]}</h2><span class="muted">{len(keys)}</span><p>{about[role]}</p><span class="mono muted">{nums}</span></div>'
+                + self.key_table(keys, hosted) + "</div>")
+
     def key_table(self, keys, hosted):
         """All keys: name and role, state, address, sites, traffic, days to auto-revoke. On a phone only the first two."""
         rows, none = [], f'<span class="muted">{T("жодного")}</span>'
@@ -2188,7 +2192,7 @@ class H(http.server.BaseHTTPRequestHandler):
             own = len(hosted.get(n, []))
             rows.append(
                 f'<tr data-href="{link}"><td><a href="{link}"><b>{e(n)}</b></a>' + (f'<small>{e(c["note"])}</small>' if c.get("note") else "")
-                + f'<span class="who">{self.role_tag(c.get("role"))}<span class="mono only-n">.{num}</span></span>'
+                + f'<span class="mono only-n">.{num}</span>'
                 + (f'<small class="wide">{T("на ньому сайтів і сервісів: {0}", own)}</small>' if own else "") + "</td>"
                 f'<td data-s="{order.get(cls, 4)}"><span class="pill {cls if cls != "idle" else ""}">{e(short)}</span>'
                 + (f"<small>{e(seen)}</small>" if seen else "") + (f'<small class="why">{e(c["suspect"])}</small>' if c.get("suspect") else "") + "</td>"
@@ -2241,8 +2245,8 @@ class H(http.server.BaseHTTPRequestHandler):
             ts = x["ts"]
             when = ts[11:16] if ts[:10] == today else f"{ts[8:10]}.{ts[5:7]} {ts[11:16]}"
             cat = x.get("cat", "info")
-            rows.append(f'<div class="ev"><time>{when}</time><div title="{e(x["text"])}"><span class="tag {e(cat)}">{e(CAT.get(cat, cat))}</span>'
-                        f'{e(x["text"])}</div></div>')
+            rows.append(f'<div class="ev"><time>{when}</time><span class="tag {e(cat)}">{e(CAT.get(cat, cat))}</span>'
+                        f'<div title="{e(x["text"])}">{e(x["text"])}</div></div>')
         return '<div class="evs">' + "".join(rows) + "</div>"
 
     def toggles(self, sites, current, exc=None):
@@ -2857,6 +2861,13 @@ class H(http.server.BaseHTTPRequestHandler):
             why = keys.get(n, {}).get("suspect") or T("підозріла активність")
             add("warn", T("Підозріле підключення ключа {0}", n), why[:1].upper() + why[1:] + ".",
                 T("Якщо це був власник, натисніть «Це я, довіряти». Якщо ні, заблокуйте ключ."), f"/c/{n}", T("Перевірити ключ"))
+        for n, c in sorted(keys.items()):
+            if c.get("disabled_reason") == "double" and c["status"] == "disabled":
+                add("bad", T("Ключ {0} вимкнено: ним працювали кілька пристроїв", n), T("Один ключ не може працювати на кількох пристроях одночасно."),
+                    T("Видайте кожному пристрою власний ключ, а цей перевидайте."), f"/c/{n}", T("Відкрити ключ"))
+            elif c.get("moved") and c["status"] == "active":
+                add("warn", T("Ключ {0} чекає нової адреси", n), T("Адресу змінено в панелі, але ще не на пристрої, тому він без зв'язку із сайтами."),
+                    T("Впишіть нову адресу в WireGuard на пристрої або додайте конфіг заново."), f"/c/{n}", T("Відкрити ключ"))
         for n in st["expiring"]:
             c = keys.get(n, {})
             left = c.get("autorevoke_in_days")
@@ -3038,16 +3049,13 @@ class H(http.server.BaseHTTPRequestHandler):
             groups[r] = [c for c in live if c.get("role") == r]
         flt = flt if flt in groups else ""
         fl = self.flt_links("/keys", flt, [(k, t, len(groups[k])) for k, t in (
-            ("", T("Усі")), ("online", T("Онлайн")), ("attn", T("Увага")), ("off", T("Вимкнені")),
-            ("admin", T("Адміни")), ("server", T("Сервери")), ("client", T("Клієнти")))])
+            ("", T("Усі")), ("online", T("Онлайн")), ("attn", T("Увага")), ("off", T("Вимкнені")))])
         soon = min(((c["autorevoke_in_days"], c["name"]) for c in live if c.get("autorevoke_in_days") is not None and c["status"] == "active"), default=None)
         attn, book = len(groups["attn"]), wgj("addresses")
-        lo, hi = book["roles"]["client"]
-        free = sum(not (str(n) in book["used"] or str(n) in book["held"]) for n in range(lo, hi + 1))
         facts = [(T("{0} з {1}", len(groups["online"]), len(live)), T("онлайн")),
                  (human(sum((c.get("rx") or 0) + (c.get("tx") or 0) for c in live)), T("трафік усіх ключів")),
                  (T("{0} дн", max(0, soon[0])) if soon else T("немає"), T("до найближчого відкликання"), soon[1] if soon else "", f"/c/{soon[1]}" if soon else ""),
-                 (T("{0} з {1}", free, hi - lo + 1), T("вільних адрес для клієнтів"))] if live else None
+                 (T("{0} з {1}", *free_of(book, "client")), T("вільних адрес для клієнтів"), T("діапазони"), "/settings#keys")] if live else None
         hero = self.hero(T("Ключі WG"), T("Кожен пристрій має власний ключ WireGuard і власну адресу."),
                          f'<a class="btn" data-tone="add" href="#new">{icon("plus")}{T("Видати ключ")}</a>', facts,
                          chip=T("Потребує уваги: {0}", attn) if attn else "", chip_href="/keys?f=attn", chip_cls="s-warn")
@@ -3056,7 +3064,8 @@ class H(http.server.BaseHTTPRequestHandler):
         except (RuntimeError, ValueError):
             hosted = {}
         lst = self.bar(fl, self.find(T("Знайти ключ, номер, сайт"), len(live))) + \
-            (self.key_table(groups[flt], hosted) if groups[flt] else T("<p class=muted>Нічого не знайдено.</p>"))
+            (f'<div class="kgs">{"".join(self.key_group(r, [c for c in groups[flt] if c.get("role") == r], hosted, book) for r in ROLE_ORDER)}</div>'
+             if groups[flt] else T("<p class=muted>Нічого не знайдено.</p>"))
         return self.layout(s, T("Ключі WG"), hero, f"<section>{lst}</section>" + self.modal("new", T("Новий ключ"), self.key_form(s, {}, book)), "keys", self.sys_state()[0])
 
     # -- TCP services as a page of their own
@@ -3639,7 +3648,7 @@ class H(http.server.BaseHTTPRequestHandler):
         g = c.get("geo") or {}
         place_ = " ".join(x for x in (g.get("country", ""), g.get("city", "")) if x) or "-"
         if c.get("suspect") and live:
-            lead = T("Кандидат на блокування. Причина: {0}.", e(c['suspect']))
+            lead = T("Хаб помітив незвичне підключення. Нижче пояснення і що робити.")
         elif c["status"] == "disabled":
             lead = T("Доступ вимкнено ({0}). Пристрій бачить сторінку «Доступ вимкнено».", e(REASON.get(c.get('disabled_reason'), T("вручну"))))
         elif not live:
@@ -3668,7 +3677,8 @@ class H(http.server.BaseHTTPRequestHandler):
             facts[3] = (hm(c["guest_left"]), T("до кінця доступу"))
         hero = self.hero(name, lead, acts, facts, chip=text[:1].upper() + text[1:], crumb=f'<a href="/keys">{T("Ключі WG")}</a>')
         state = {"ok": "s-ok", "warn": "s-warn", "bad": "s-bad"}.get(cls, "s-idle")
-        parts = [self.key_device(s, c, place_, log)]
+        parts = [self.key_note(c)] if live else []
+        parts.append(self.key_device(s, c, place_, log))
         if live:
             parts += [self.key_rights(s, c), self.key_itself(s, c)]
         return self.layout(s, name, hero, "".join(parts), "keys", state)
@@ -3695,6 +3705,36 @@ class H(http.server.BaseHTTPRequestHandler):
             return new
         return name
 
+    def key_note(self, c):
+        """What the state of the key means and what to do, in steps; nothing for a key that is fine."""
+        addr = f'<b class="mono">{e(c["ip"])}/32</b>'
+        own_key = T("Для кожного іншого пристрою видайте власний ключ. Кілька ключів можна записати на одного власника.")
+        copy = T("Перевидайте конфіг цього ключа й поставте його на один пристрій: усі старі копії перестануть діяти.")
+        trust = T("Якщо це власник, натисніть «Це я, довіряти». Хаб запам'ятає саме цю мережу й більше не позначатиме переходи між нею та звичайною.")
+        block = T("Якщо власник про це не знає, заблокуйте ключ і перевидайте конфіг.")
+        if c["status"] == "disabled" and c.get("disabled_reason") == "double":
+            tone, title, text, steps = "bad", T("Ключ вимкнено: ним працювали кілька пристроїв одночасно."), T(
+                "Хаб пам'ятає лише одне місце, куди відповідати ключу. Коли пристроїв кілька, зв'язок стрибає між ними й обривається в усіх, навіть за одним роутером."), [
+                own_key, copy, T("Натисніть «Увімкнути». Якщо пристрій був один, а просто часто міняв мережу, вистачить цього кроку.")]
+        elif c.get("suspect"):
+            tone, title = "warn", T("Підозра: {0}.", e(c["suspect"]))
+            text, steps = {
+                "tor": (T("Пристрій заходить через мережу Tor, яка приховує, звідки він насправді."), [T("Запитайте власника, чи це він."), block]),
+                "hosting": (T("Адреса належить дата-центру або VPN-сервісу. Найчастіше на пристрої паралельно ввімкнено інший VPN."), [trust, block]),
+                "country": (T("Раніше ключ не підключався з цієї країни. Причиною може бути поїздка, інший VPN або резервний інтернет, наприклад супутниковий."), [trust, block]),
+                "travel": (T("За такий час неможливо переїхати між цими місцями. Причиною може бути інший VPN, резервний інтернет або копія ключа на іншому пристрої."), [trust, block]),
+                "flap": (T("Зовнішня адреса часто змінюється. Так буває, коли пристрій переходить між Wi-Fi та мобільним інтернетом або коли ключ скопійовано."), [trust, own_key]),
+                "double": (T("Зв'язок стрибає між кількома місцями й повертається назад: схоже, один ключ стоїть на кількох пристроях. Автоматично ключ не вимкнено."), [own_key, copy]),
+            }.get(c.get("suspect_kind"), (T("Хаб помітив незвичне підключення."), [trust, block]))
+        elif c.get("moved"):
+            tone, title = "warn", T("Пристрій ще не перейшов на нову адресу.")
+            text = T("У панелі ключ уже має адресу {0}, а на пристрої ще стоїть {1}. Доки вони різні, хаб відкидає все, що надсилає пристрій, хоча WireGuard на ньому може показувати з'єднання.", f'<b class="mono">{e(c["ip"])}</b>', f'<b class="mono">{e(c["moved"])}</b>')
+            steps = [T("На пристрої відкрийте WireGuard і перейдіть до редагування тунелю."), T("У рядку Address впишіть {0} і збережіть. Або видаліть тунель і додайте новий файл чи QR з цієї сторінки.", addr),
+                     T("Увімкніть тунель і відкрийте будь-який сайт хаба. Позначка зникне за хвилину-дві.")]
+        else:
+            return ""
+        return (f'<div class="note {tone} key-note"><div><b>{title}</b> {text}<ol>' + "".join(f"<li>{x}</li>" for x in steps) + "</ol></div></div>")
+
     def key_device(self, s, c, place_, log):
         """What the device does in the network and where it connects from."""
         name, g = c["name"], c.get("geo") or {}
@@ -3706,12 +3746,13 @@ class H(http.server.BaseHTTPRequestHandler):
         marks = (T(" (хостинг або VPN)") if g.get("hosting") else "") + (" (Tor)" if g.get("tor") else "")
         now_ = self.pairs(((T("Реальна IP"), (c.get("endpoint") or "-").rsplit(":", 1)[0].strip("[]"), 1),
                            (T("Місцезнаходження"), place_ + (f", {g['org']}" if g.get("org") else "") + marks, 0),
-                           (T("Довірені країни"), ", ".join(c.get("countries") or []) or "-", 0)))
+                           (T("Довірені країни"), ", ".join(c.get("countries") or []) or "-", 0),
+                           (T("Довірені мережі"), ", ".join(c.get("trusted_orgs") or []), 0)))
         hist = [x for x in reversed((c.get("endpoints") or [])[-15:])]
         rows = "".join(f'<div class="ln"><span class="when muted">{fmt_ts(x["ts"])}</span><span class="mono">{e(x["ip"])}</span>'
                        f'<span class="muted">{e(" ".join(v for v in (x.get("cc", ""), x.get("city", "")) if v) or T("невідомо"))}'
                        f'{(", " + e(x["org"])) if x.get("org") else ""}</span></div>' for x in hist)
-        past = f'<details class="more"><summary>{T("Історія адрес: {0}", len(hist))}</summary><div class="lines">{rows}</div></details>' if hist else ""
+        past = f'<details class="more"><summary>{T("Історія адрес: {0}", len(hist))}</summary><div class="lines hist">{rows}</div></details>' if hist else ""
         return self.group(
             T("Пристрій"), T("Що він робить у мережі та звідки підключається."),
             self.card(T("Активність"), "", self.chart(h, [(f"tx:{name}", T("до пристрою"), "c1"), (f"rx:{name}", T("від пристрою"), "c2")], "bars", human, js="bytes")
@@ -3878,7 +3919,7 @@ class H(http.server.BaseHTTPRequestHandler):
             rows.append(
                 f'<tr data-href="/l/{l["name"]}"><td data-down="{e(bad)}"><a href="/l/{l["name"]}"><b>{e(l["title"])}</b></a><small class="mono">{e(l["name"])}</small>'
                 + (f'<small>{e(l["note"])}</small>' if l.get("note") else "")
-                + (f'<a class="ren" href="/l/{l["name"]}#edit">{icon("pencil")}{T("Перейменувати")}</a>' if l["managed"] else "") + "</td>"
+                + "</td>"
                 f'<td data-s="{("bad", "warn", "idle", "off", "ok").index(cls) if cls in ("bad", "warn", "idle", "off", "ok") else 9}"><span class="pill {cls if cls != "idle" else ""}">{e(text)}</span><small>{e(when)}</small></td>'
                 f'<td><dl class="adr">{adr}</dl></td>'
                 f'<td data-s="{len(mine)}">{f"""<div class="mms">{links}</div>""" if links else none}</td>'
@@ -3918,8 +3959,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 s["made"][f"loc:{name}"] = time.time()
                 raise Redirect(f"/l/{name}")
             raise Redirect("/locations")
-        prefetch(("location", "list"), ("status",))
-        locs = wgj("location", "list")
+        prefetch(("location", "list"), ("status",), ("addresses",))
+        locs, book = wgj("location", "list"), wgj("addresses")
+        free, room = free_of(book, "location")
         cs = self.csrf(s)
         try:
             hosted = (wgj("status").get("topology") or {}).get("locations", {})
@@ -3935,10 +3977,14 @@ class H(http.server.BaseHTTPRequestHandler):
             lst = T("<div class=\"note\">Локацій ще немає. Локація — це роутер (вдома, в офісі, будь-де), через який хаб бачить мережу за ним і сайти в ній. Додайте першу нижче.</div>")
         facts = [(T("{0} з {1}", len(locs) - down, len(locs)), T("на зв'язку")), (sum(len(hosted.get(x["name"], [])) for x in locs), T("сайтів і сервісів")),
                  (sum(len(x.get("devices") or []) for x in locs), T("упізнаних пристроїв")),
-                 (human(sum((x.get("rx") or 0) + (x.get("tx") or 0) for x in locs)), T("трафік усіх локацій"))] if locs else None
+                 (T("{0} з {1}", free, room), T("вільних адрес для локацій"), T("діапазони"), "/settings#keys")] if locs else None
         hero = self.hero(T("Локації"), T("Роутери, через які хаб бачить ваші мережі та сайти в них."),
                          f'<a class="btn" data-tone="add" href="#add">{icon("plus")}{T("Додати локацію")}</a>', facts,
                          chip=T("Без зв'язку: {0}", down) if down else "", chip_href="/locations?f=down", chip_cls="s-bad")
+        if not free:
+            why = T("Усі {0} адрес для локацій зайнято (номери {1}). Розширте діапазон у налаштуваннях або видаліть зайву локацію.", room, spans_str(book["roles"]["location"]))
+            full = self.modal("add", T("Нова локація"), f'<div class="note warn">{why}</div><div class="row"><a class="btn" href="/settings#keys">{T("Діапазони адрес")}</a></div>')
+            return self.layout(s, T("Локації"), hero, f"<section>{lst}</section>{full}", "locations", "s-bad" if down else "s-ok" if locs else "s-idle")
         form = T("<section data-m=\"add\" id=\"add\"><h2>Нова локація</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"add\">\n<div class=\"g2\"><div><label class=\"f\" for=\"ln\">Ім'я латиницею, напр. home, office</label><input type=\"text\" id=\"ln\" name=\"name\" required data-name maxlength=\"31\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" pattern=\"{1}\"></div>\n<div><label class=\"f\" for=\"lt\">Назва в панелі</label><input type=\"text\" id=\"lt\" name=\"title\" maxlength=\"80\" placeholder=\"Дім\"></div></div>\n<label class=\"f\" for=\"lnet\">Мережі за роутером (через кому)</label><input type=\"text\" id=\"lnet\" name=\"networks\" placeholder=\"192.168.1.0/24\">\n<p class=\"hint\">Хаб отримає доступ до цих мереж через тунель. Що саме з них можна відкрити, обмежує брандмауер роутера.</p>\n<label class=\"check\"><input type=\"checkbox\" name=\"panel\" value=\"1\">Пускати мережу локації в цю панель</label>\n<div class=\"row\">{2}<button class=\"btn\" data-tone=\"add\">Додати локацію</button></div></form></div></section>",
                  cs, NAME_PATTERN, self.code_field("lc"))
         return self.layout(s, T("Локації"), hero, f"<section>{lst}</section>{form}", "locations",
@@ -4308,16 +4354,16 @@ class H(http.server.BaseHTTPRequestHandler):
     @staticmethod
     def ip_field(book, role, cur=0, value=None):
         """The last number of an address: free or not is seen while typing (app.js), the hub checks it again."""
-        lo, hi = book["roles"][role]
-        first = next((n for n in range(lo, hi + 1) if str(n) not in book["used"] and str(n) not in book["held"]), "")
-        texts = {"free": T("вільна"), "used": T("зайнята: {0}", "{0}"), "held": T("сюди ще ведуть: {0}", "{0}"), "range": T("для цієї ролі {0}-{1}", "{0}", "{1}"), "cur": T("теперішня"),
-                 "hint": T("Для цієї ролі номери {0}-{1}.", "{0}", "{1}")}
+        spans = book["roles"][role]
+        first = next((n for lo, hi in spans for n in range(lo, hi + 1) if str(n) not in book["used"] and str(n) not in book["held"]), "")
+        texts = {"free": T("вільна"), "used": T("зайнята: {0}", "{0}"), "held": T("сюди ще ведуть: {0}", "{0}"), "range": T("для цієї ролі {0}", "{0}"), "cur": T("теперішня"),
+                 "hint": T("Для цієї ролі номери {0}.", "{0}")}
         data = {**book, "role": role, "cur": cur, "t": texts}
         val = value if value is not None else (cur or first)
         return (f'<div class="ipf" data-ip="{e(json.dumps(data, ensure_ascii=False))}"><label class="f" for="ipn">{T("Адреса у VPN")}</label>'
                 f'<div class="ipr"><span class="ipx"><span class="mono muted">{e(book["net"])}</span><input type="text" id="ipn" name="ip" inputmode="numeric" maxlength="3" '
                 f'pattern="[0-9]+" autocomplete="off" value="{e(str(val))}"></span><span class="pill" aria-live="polite" hidden></span></div>'
-                f'<div class="near" hidden><span>{T("Найближчі вільні")}</span></div><p class="hint">{T("Для цієї ролі номери {0}-{1}.", lo, hi)}</p></div>')
+                f'<div class="near" hidden><span>{T("Найближчі вільні")}</span></div><p class="hint">{T("Для цієї ролі номери {0}.", spans_str(spans))}</p></div>')
 
     def key_form(self, s, f, book):
         """A new key: in a window of the list, or on a page of its own when something has to be corrected."""
@@ -4341,9 +4387,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 f'<fieldset class="perm"><legend class="f">{T("Роль")}</legend><div class="kinds r3">{roles}</div></fieldset>'
                 + self.ip_field(book, "client" if guest else role, value=f.get("ip"))
                 + f'<fieldset><legend class="f">{T("Сайти")}</legend>{self.toggles(wgj("site", "list"), "*" if f.get("all") else vals(f, "site"))}</fieldset>'
-                f'<details class="more"><summary>{T("Телефон і термін дії")}</summary><div class="g2"><div><label class="f" for="ph">{lphone}</label><input type="tel" id="ph" name="phone" placeholder="+380671234567" value="{g("phone")}"></div>'
+                f'<fieldset><legend class="f lead">{T("Телефон і термін дії")}</legend><div class="g2"><div><label class="f" for="ph">{lphone}</label><input type="tel" id="ph" name="phone" placeholder="+380671234567" value="{g("phone")}"></div>'
                 f'<div class="perm"><label class="f" for="ex">{lexp}</label><input type="date" id="ex" name="expires" value="{g("expires")}"></div></div>'
-                f'<label class="check perm"><input type="checkbox" name="autorevoke" value="1"{"" if f.get("name") and not f.get("autorevoke") else " checked"}>{T("Автовідкликання після {0} дн без підключень", INACTIVE_DAYS)}</label></details>'
+                f'<label class="check perm"><input type="checkbox" name="autorevoke" value="1"{"" if f.get("name") and not f.get("autorevoke") else " checked"}>{T("Автовідкликання після {0} дн без підключень", INACTIVE_DAYS)}</label></fieldset>'
                 f'<div class="adm">{self.code_field("cdn", label=T("Код із застосунку (лише для ролі адмін)"))}</div>'
                 f'<div class="row"><button class="btn" data-tone="add">{T("Видати ключ")}</button></div></form>')
 
@@ -5018,6 +5064,37 @@ class H(http.server.BaseHTTPRequestHandler):
             extra += f'<div class="row">{self.bform(s, "notify_test", T("Надіслати тестове"), "btn")}</div>'
         return T("<section><h2>Сповіщення Signal</h2><div class=\"panel\"><dl class=\"kv\">\n<dt>Стан</dt><dd>{0}</dd><dt>Груповий чат</dt><dd>{1}</dd><dt>Черга</dt><dd>{2}</dd>\n<dt>Надіслано</dt><dd>{3}{4}</dd>{5}</dl>\n<form method=\"post\" data-m=\"edit\">{6}<input type=\"hidden\" name=\"act\" value=\"notify\">\n<div class=\"g2\"><div><label class=\"f\" for=\"na\">Адміністратори (через кому)</label>\n<input type=\"text\" id=\"na\" name=\"admins\" placeholder=\"+380671234567, +380501234567\" value=\"{7}\"></div>\n<div><label class=\"f\" for=\"ng\">Груповий чат</label><select id=\"ng\" name=\"group\">{8}</select></div></div>\n<label class=\"check\"><input type=\"checkbox\" name=\"connect\" value=\"1\"{9}>Надсилати підключення і відключення всіх пристроїв</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"report\" value=\"1\"{10}>Щоденний звіт о 08:00</label>\n<label class=\"check\"><input type=\"checkbox\" name=\"users\" value=\"1\"{11}>Повідомляти користувачів на їхній номер</label>\n<p class=\"small muted\">У груповий чат: усі сповіщення — інформація, попередження, критичне, щоденний звіт. Адміністраторам приватно: критичне, що потребує негайної уваги (дублюється в групу), і зміни складу адміністраторів. Поки групу не задано, усе йде адміністраторам приватно. Користувачам: лише про їхній пристрій.</p>\n<div class=\"row\">{12}<button class=\"btn\">Зберегти</button></div></form>{13}</div></section>", state, grp, queue, n['sent_total'], (T(", останнє ") + fmt_ts(n['last_sent'])) if n['last_sent'] else '', err, cs, e(', '.join(n.get('admins') or [])), gopts, chk('connect'), chk('report'), chk('users'), self.code_field('nc', label=T("Код (якщо змінюєте адміністраторів чи групу)")), extra)
 
+    POOLS = (("location", T("Локації")), ("admin", T("Адміни")), ("server", T("Сервери")), ("client", T("Клієнти")))
+
+    def ranges_block(self, s):
+        """Which numbers of the VPN network locations and each role get: a strip of the whole network and a form."""
+        try:
+            book = wgj("addresses")
+        except (RuntimeError, KeyError):
+            return ""
+        lo, hi = book["allowed"][0][0], book["allowed"][-1][1]
+        rects = "".join(f'<rect class="r-{p}" x="{a - lo}" width="{b - a + 1}" height="16"/>' for p, _ in self.POOLS for a, b in book["roles"][p])
+        rects += "".join(f'<rect class="us" x="{int(n) - lo + .2:.1f}" width=".6" y="4" height="8"/>' for n in book["used"] if lo <= int(n) <= hi)
+        strip = f'<svg class="rng" viewBox="0 0 {hi - lo + 1} 16" preserveAspectRatio="none" role="img" aria-label="{T("Розподіл номерів")}">{rects}</svg>'
+        rows, fields = "", ""
+        for p, name in self.POOLS:
+            free, room = free_of(book, p)
+            rows += (f'<div class="ln"><span class="when"><i class="sw r-{p}"></i>{name}</span><span class="mono">{e(spans_str(book["roles"][p]))}</span>'
+                     f'<span class="muted">{T("вільно {0} з {1}", free, room)}</span></div>')
+            fields += (f'<div><label class="f" for="rg-{p}"><i class="sw r-{p}"></i>{name}</label><input type="text" id="rg-{p}" name="{p}" required autocomplete="off" '
+                       f'inputmode="text" pattern="[0-9 ,\\-]+" value="{e(spans_str(book["roles"][p]))}"><p class="hint" aria-live="polite">{T("вільно {0} з {1}", free, room)}</p></div>')
+        words = {"free": T("вільно {0} з {1}", "{0}", "{1}"), "form": T("Приклад: 10-19, 60-69"), "out": T("Номер {0} не можна видавати", "{0}"),
+                 "twice": T("Номер {0} уже є в «{1}»", "{0}", "{1}")}
+        data = e(json.dumps({"lo": lo, "hi": hi, "allowed": book["allowed"], "used": sorted({*map(int, book["used"]), *map(int, book["held"])}), "t": words,
+                             "names": dict(self.POOLS)}, ensure_ascii=False))
+        about = T("Остання частина адреси {0}N. Новий ключ чи локація отримує номер лише зі свого діапазону.", e(book["net"]))
+        rules = T("Кілька діапазонів пишіть через кому: 10-19, 60-69. Дозволені номери {0}, діапазони не можуть перетинатися. Наявні ключі й локації лишаються зі своїми адресами.",
+                  e(spans_str(book["allowed"])))
+        return (f'<section><h2>{T("Діапазони адрес")}</h2><div class="panel"><p class="muted small">{about}</p>{strip}<div class="lines rgs">{rows}</div>'
+                f'<div class="row">{self.go("#ranges", T("Змінити"))}</div></div></section>'
+                + self.modal("ranges", T("Діапазони адрес"), f'<form method="post" class="rgf" data-ranges="{data}">{self.csrf(s)}<input type="hidden" name="act" value="ranges">'
+                             f'<p class="hint">{rules}</p>{strip}<div class="g2">{fields}</div><div class="row"><button class="btn">{T("Зберегти")}</button></div></form>'))
+
     def keys_block(self, s):
         """(language section, key rotation section)"""
         try:
@@ -5257,6 +5334,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 v = str(f.get("language", ""))
                 if v in LANGUAGES and v != LANG and self.act(s, ["config", "--language", v], "✓"):
                     restart_soon()
+            elif a == "ranges":
+                want = " ".join(f"{p}={re.sub('[^0-9,-]', '', str(f.get(p, '')).replace('–', '-'))}" for p, _ in self.POOLS)
+                self.act(s, ["config", opt("ranges", want)], T("Діапазони адрес збережено. Наявні ключі й локації лишилися зі своїми адресами."))
+                raise Redirect("/settings#keys")
             elif a == "rotate":
                 v = str(f.get("rotate_days", ""))
                 if v in {str(d) for d, _ in ROTATE_CHOICES}:
@@ -5335,7 +5416,7 @@ class H(http.server.BaseHTTPRequestHandler):
     SETTINGS_PARTS = {"panel": (T("Панель"), T("Вхід у цю панель: пароль, резервні коди, сесії.")),
                       "vps": ("VPS", T("Сервер: служби, навантаження, оновлення, резервні копії.")),
                       "sso": ("SSO", T("Єдиний вхід: головна сторінка і застосунки OIDC.")),
-                      "notify": (T("Сповіщення"), ""), "keys": (T("Ключі"), ""), "lang": (T("Назва і мова"), "")}
+                      "notify": (T("Сповіщення"), ""), "keys": (T("Ключі"), T("Нагадування про зміну ключів і номери адрес у VPN.")), "lang": (T("Назва і мова"), "")}
 
     def settings_sec(self, s, tok, k, codes=None, lazy=False):
         t, d = self.SETTINGS_PARTS[k]
@@ -5356,7 +5437,7 @@ class H(http.server.BaseHTTPRequestHandler):
         elif k == "notify":
             b = self.notify_block(s)
         else:
-            b = self.keys_block(s)[0 if k == "lang" else 1]
+            b = self.keys_block(s)[0 if k == "lang" else 1] + (self.ranges_block(s) if k == "keys" else "")
         return (f'<div class="set-sec" id="{k}"{" data-lazy" if lazy else ""}><div class="set-h"><h2 class="set-t">{e(t)}</h2>'
                 + (f'<p class="muted small">{d}</p>' if d else "") + f'</div>{b}</div>')
 

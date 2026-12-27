@@ -33,7 +33,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.20.0"
+VERSION = "1.21.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -147,17 +147,50 @@ IP_MIN, IP_MAX = int(cfg("network", "clients_from", 10)), int(cfg("network", "cl
 ROLES = ("admin", "server", "client")
 
 
-def _role_ranges():
-    dflt = {"admin": (IP_MIN, IP_MIN + 9), "server": (IP_MIN + 10, IP_MIN + 40), "client": (IP_MIN + 41, IP_MAX)}
-    out = {}
-    for r in ROLES:
-        v = str(cfg("roles", r, f"{dflt[r][0]}-{dflt[r][1]}"))
-        m = re.fullmatch(r"\s*(\d{1,3})\s*-\s*(\d{1,3})\s*", v)
-        out[r] = (int(m.group(1)), int(m.group(2))) if m else (0, -1)
-    return out
+POOLS = ("location",) + ROLES
+ADDR_NUMBERS = set(range(LOC_MIN, LOC_MAX + 1)) | set(range(IP_MIN, IP_MAX + 1))    # what the firewall of the hub lets in
 
 
-ROLE_IPS = _role_ranges()
+def parse_spans(text):
+    """"10-19, 60-69, 80" -> [(10, 19), (60, 69), (80, 80)], in order; None when it is something else."""
+    out = []
+    for part in str(text).split(","):
+        m = re.fullmatch(r"\s*([0-9]{1,3})\s*(?:[-–]\s*([0-9]{1,3})\s*)?", part)
+        if not m or int(m.group(2) or m.group(1)) < int(m.group(1)):
+            return None
+        out.append((int(m.group(1)), int(m.group(2) or m.group(1))))
+    return sorted(out)
+
+
+def spans_str(spans):
+    return ", ".join(str(lo) if lo == hi else f"{lo}-{hi}" for lo, hi in spans)
+
+
+def _pools():
+    """Numbers given out to locations and to each role. [addresses] is written by the panel or `wgctl config --ranges`;
+    without it the older settings count: [roles] and network.locations_from/locations_to."""
+    dflt = {"location": f"{LOC_MIN}-{LOC_MAX}", "admin": f"{IP_MIN}-{IP_MIN + 9}",
+            "server": f"{IP_MIN + 10}-{IP_MIN + 40}", "client": f"{IP_MIN + 41}-{IP_MAX}"}
+    return {p: parse_spans(cfg("addresses", p, cfg("roles", p, dflt[p]) if p in ROLES else dflt[p])) for p in POOLS}
+
+
+def pools_error(pools):
+    """Why these ranges can't be used, or an empty string."""
+    seen = {}
+    for p in POOLS:
+        for lo, hi in pools.get(p) or [(0, 0)]:
+            for n in range(lo, hi + 1):
+                if n not in ADDR_NUMBERS:
+                    return T("{0}: номер {1} не можна видавати, дозволені {2}-{3}", POOL_UA[p], n, min(ADDR_NUMBERS), max(ADDR_NUMBERS))
+                if n in seen:
+                    return (T("{0}: номер {1} повторюється", POOL_UA[p], n) if seen[n] == p else
+                            T("Номер {0} є і в «{1}», і в «{2}»", n, POOL_UA[seen[n]], POOL_UA[p]))
+                seen[n] = p
+    return ""
+
+
+POOL_UA = {"location": T("локації"), "admin": T("адміни"), "server": T("сервери"), "client": T("клієнти")}
+POOL_IPS = _pools()
 CF_API = "https://api.cloudflare.com/client/v4"
 ONLINE_SEC = 180
 INACTIVE_DAYS = int(cfg("policy", "inactive_days", 60))
@@ -168,7 +201,12 @@ EXPIRY_WARN_DAYS = 3
 GUEST_MAX_HOURS = int(cfg("policy", "guest_max_hours", 72))     # guest key: from 1 hour
 GUEST_WARN_SEC = 15 * 60                 # warn the admin 15 minutes before the end
 ROTATE_DEFAULT = int(cfg("policy", "rotate_days", 180))         # remind to rotate a key (0 = off)
+MOVED_RX = 2000                         # bytes a minute that a device with a wrong address can't reach
 FLAP_WINDOW, FLAP_COUNT = 600, 3        # double activity: 3 IP changes within 10 minutes
+# One key on several devices: the hub keeps one endpoint per key, so it jumps between them and comes back to the same ones.
+# Behind one router only the port differs. A phone between Wi-Fi and mobile jumps too, so different IPs need one more return.
+RETURNS_PORT, RETURNS_IP = 3, 4
+DOUBLE_USE = str(cfg("policy", "double_use", "disable"))         # disable | flag
 GEO_DIR = P("/var/lib/wgctl/geoip")
 TRAVEL_KMH, TRAVEL_MIN_KM = 900, 300    # "impossible travel"
 HOSTING_WORDS = ("hosting", "host", "cloud", "datacenter", "data center", "server", "vps", "colo",
@@ -210,9 +248,10 @@ def _check_config():
         bad.append("network.clients_from/clients_to (3..254)")
     if not _NETW.is_private:
         bad.append("network.subnet (private)")
-    spans = sorted(ROLE_IPS.values())
-    if any(not IP_MIN <= lo <= hi <= IP_MAX for lo, hi in spans) or any(a[1] >= b[0] for a, b in zip(spans, spans[1:])):
-        bad.append("roles.admin/server/client (ranges inside clients_from..clients_to, no overlap)")
+    if any(s is None for s in POOL_IPS.values()):
+        bad.append('addresses/roles (like "10-19, 60-69")')
+    elif not bad and pools_error(POOL_IPS):
+        bad.append(f"addresses/roles ({pools_error(POOL_IPS)})")
     if any(c in BRAND for c in '"\\\n\r<>'):
         bad.append("panel.brand")
     if bad:
@@ -223,7 +262,8 @@ if CFG:
     _check_config()
 ROLE_UA = {"admin": T("адмін"), "server": T("сервер"), "client": T("клієнт")}
 STATUS_UA = {"active": T("активний"), "disabled": T("вимкнений"), "revoked": T("відкликаний")}
-REASON_UA = {"manual": T("вручну"), "expired": T("минув термін"), "suspicious": T("підозріла активність"), "": ""}
+REASON_UA = {"manual": T("вручну"), "expired": T("минув термін"), "suspicious": T("підозріла активність"),
+             "double": T("один ключ на кількох пристроях"), "": ""}
 PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
 GROUP_RE = re.compile(r"[A-Za-z0-9+/_-]{20,64}={0,2}")
 
@@ -478,21 +518,20 @@ def hosted_on(st, name):
     return out
 
 
-def role_range(role):
-    return ROLE_IPS[role]
+def pool_numbers(pool):
+    return [n for lo, hi in POOL_IPS[pool] for n in range(lo, hi + 1)]
 
 
 def in_role_range(c):
-    lo, hi = role_range(c["role"])
-    return lo <= octet(c["ip"]) <= hi
+    return any(lo <= octet(c["ip"]) <= hi for lo, hi in POOL_IPS[c["role"]])
 
 
-def free_ip(st, role, name=""):
-    lo, hi = role_range(role)
+def free_ip(st, pool, name=""):
     used = used_octets(st) | set(held_octets(st, name))
-    free = [i for i in range(lo, hi + 1) if i not in used]
+    free = [i for i in pool_numbers(pool) if i not in used]
     if not free:
-        die(T("У діапазоні ролі {0} ({1}{2}-{3}) вільних адрес немає", ROLE_UA[role], NET, lo, hi))
+        die(T("У діапазоні «{0}» ({1}) вільних адрес немає. Змінити діапазони: панель, Налаштування, Ключі, або wgctl config --ranges",
+              POOL_UA[pool], spans_str(POOL_IPS[pool])))
     return free[0]
 
 
@@ -1078,8 +1117,10 @@ def client_view(name, c, peers, rdays=ROTATE_DEFAULT):
         "autorevoke": c.get("autorevoke", True), "autorevoke_in_days": left,
         "admin": c.get("admin", False), "sites": c.get("sites", []), "except": c.get("except", []),
         "role": c.get("role", "client"), "role_ok": in_role_range(c) if c.get("role") in ROLES else True,
+        "moved": (c.get("moved") or {}).get("from", ""),
         "conf_file": f"{CONF_DIR}/{name}.conf" if c.get("conf") else None,
         "suspect": c.get("suspect", ""), "suspect_at": c.get("suspect_at", 0),
+        "suspect_kind": c.get("suspect_kind", ""), "trusted_orgs": c.get("trusted_orgs", []),
         "endpoints": c.get("endpoints", [])[-50:], "revoked_at": c.get("revoked_at", 0),
         "geo": (c.get("endpoints") or [{}])[-1], "countries": c.get("countries", []),
         "notes": c.get("notes", ""), "phone": c.get("phone", ""),
@@ -1119,7 +1160,7 @@ def parse_sites(st, value):
 
 
 def used_octets(st):
-    used = {octet(c["ip"]) for c in st["clients"].values() if c["status"] != "revoked"}
+    used = {octet(c["ip"]) for c in st["clients"].values() if c["status"] != "revoked"} | {octet(l["ip"]) for l in st["locations"].values()}
     with open(WG_CONF) as f:
         for m in re.finditer(re.escape(NET) + r"(\d+)/32", base_conf(f.read())):
             used.add(int(m.group(1)))
@@ -1134,26 +1175,37 @@ def held_octets(st, name=""):
     hosts += [(n, str(sv.get("target", ""))) for n, sv in st.get("services", {}).items()]
     last = st["clients"].get(name, {}).get("ip")
     for n, host in sorted(hosts):
-        if host != last and re.fullmatch(re.escape(NET) + r"\d{1,3}", host) and IP_MIN <= octet(host) <= IP_MAX and octet(host) not in live:
+        if host != last and re.fullmatch(re.escape(NET) + r"\d{1,3}", host) and 2 <= octet(host) <= 254 and octet(host) not in live:
             held.setdefault(octet(host), []).append(n)
     return held
+
+
+def spans_of(numbers):
+    out = []
+    for n in sorted(numbers):
+        if out and out[-1][1] == n - 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return out
 
 
 def cmd_addresses(a):
     """Which numbers are taken and by what: for the choice of an address."""
     st = load()
     used = {str(octet(c["ip"])): n for n, c in st["clients"].items() if c["status"] != "revoked"}
-    v = {"net": NET, "roles": {r: list(role_range(r)) for r in ROLES}, "used": {**{str(n): "" for n in used_octets(st)}, **used},
+    used.update({str(octet(l["ip"])): l.get("title") or n for n, l in st["locations"].items()})
+    v = {"net": NET, "roles": {p: POOL_IPS[p] for p in POOLS}, "allowed": spans_of(ADDR_NUMBERS), "used": {**{str(n): "" for n in used_octets(st)}, **used},
          "held": {str(n): x for n, x in held_octets(st).items()}}
     # a new key with the name of a deleted one may take that number back
     v["last"] = {n: octet(c["ip"]) for n, c in st["clients"].items() if c["status"] == "revoked" and str(octet(c["ip"])) in v["held"]}
     if a.json:
         print(json.dumps(v, ensure_ascii=False))
         return
-    for r in ROLES:
-        lo, hi = role_range(r)
-        busy = [n for n in range(lo, hi + 1) if str(n) in v["used"] or str(n) in v["held"]]
-        print(T("{0}: {1}{2}-{3}, вільних {4} з {5}", ROLE_UA[r], NET, lo, hi, hi - lo + 1 - len(busy), hi - lo + 1))
+    for p in POOLS:
+        numbers = pool_numbers(p)
+        busy = [n for n in numbers if str(n) in v["used"] or str(n) in v["held"]]
+        print(T("{0}: {1}, вільних {2} з {3}", POOL_UA[p], spans_str(POOL_IPS[p]), len(numbers) - len(busy), len(numbers)))
         for n in busy:
             print(f"  {NET}{n}  " + (v["used"].get(str(n)) or T("зайнята") if str(n) in v["used"] else
                                      T("ключ видалено, але сюди ведуть: {0}", ", ".join(v["held"][str(n)]))))
@@ -1163,12 +1215,11 @@ def pick_ip(st, role, want=None, name=""):
     """A free address in the role's range (or the one asked for, if it is free and in that range)."""
     if not want:
         return free_ip(st, role, name)
-    lo, hi = role_range(role)
     held = held_octets(st, name).get(want)
     if held:
         die(T("Адреса {0}{1} ще потрібна: на неї ведуть {2}. Спершу змініть їхню адресу або видаліть їх", NET, want, ", ".join(held)))
-    if not lo <= want <= hi or want in used_octets(st):
-        die(T("Адреса {0}{1} недоступна: для ролі {2} вільні адреси з {0}{3}-{4}", NET, want, ROLE_UA[role], lo, hi))
+    if want not in pool_numbers(role) or want in used_octets(st):
+        die(T("Адреса {0}{1} недоступна: для ролі {2} вільні номери з {3}", NET, want, ROLE_UA[role], spans_str(POOL_IPS[role])))
     return want
 
 
@@ -1229,7 +1280,7 @@ def cmd_reissue(a):
         if c["status"] == "revoked":
             die(T("{0} відкликаний; видайте заново: wgctl add {1}", a.name, a.name))
         priv, pub, psk = genkeys()
-        c.update(pubkey=pub, psk=psk, conf=True, online=False, suspect="", rotated=now(), rotate_warned=False)
+        c.update(pubkey=pub, psk=psk, conf=True, online=False, suspect="", rotated=now(), rotate_warned=False, moved=None, eps=[], suspect_from=[], suspect_kind="")
         write_file(f"{CONF_DIR}/{a.name}.conf", client_conf(priv, c["ip"], psk))
         save(st)
         apply(st, caddy=False)
@@ -1303,8 +1354,7 @@ def cmd_show(a):
     reason = f" ({REASON_UA.get(v['disabled_reason'], v['disabled_reason'])})" if v["disabled_reason"] else ""
     print(T("Ім'я:             {0}{1}", v['name'], T("  [адмін]") if v['admin'] else ''))
     print(T("Адреса:           {0}", v['ip']))
-    lo, hi = role_range(v["role"])
-    print(T("Роль:             {0} (адреси {1}{2}-{3}){4}", ROLE_UA[v["role"]], NET, lo, hi,
+    print(T("Роль:             {0} (номери {1}){2}", ROLE_UA[v["role"]], spans_str(POOL_IPS[v["role"]]),
             "" if v["role_ok"] else T("  поза діапазоном: wgctl move {0}", v["name"])))
     print(T("Статус:           {0}{1}", STATUS_UA[v['status']], reason))
     print(T("Зв'язок:          {0}", T("онлайн") if v['online'] else T("офлайн")))
@@ -1351,7 +1401,7 @@ def change_status(name, status, reason, why, cat="access", user=None, icon=None)
             die(T("{0} уже {1}", name, STATUS_UA[status]))
         c["status"], c["disabled_reason"] = status, reason
         if status == "active":
-            c.update(warned=False, reactivated=now(), suspect="")
+            c.update(warned=False, reactivated=now(), suspect="", suspect_from=[], suspect_kind="", eps=[])
         if status == "revoked":
             c.update(revoked_at=now(), psk="", online=False, conf=False)
             shred(f"{CONF_DIR}/{name}.conf")
@@ -1411,6 +1461,9 @@ def cmd_move(a):
                 sv["target"], sv["health"] = new, {}
                 moved.append(vn)
         c["ip"] = new
+        # until the device has the new Address, WireGuard drops everything it sends (AllowedIPs is one address)
+        was = (c.get("moved") or {}).get("from", old)
+        c["moved"] = {"from": was, "ts": now(), "rx": None} if was != new and c.get("last_seen") else None
         path = f"{CONF_DIR}/{a.name}.conf"
         if os.path.exists(path):
             with open(path) as f:
@@ -1502,8 +1555,19 @@ def cmd_extend(a):
 
 def set_config_value(section, key, value):
     """Change one `key = "value"` line in config.toml, keeping comments and the rest of the file."""
+    set_config_values(section, {key: value})
+
+
+def set_config_values(section, values):
+    """Several lines of one section in a single write: nobody reads the file half changed."""
     with open(CONFIG_FILE) as f:
         text = f.read()
+    for key, value in values.items():
+        text = with_value(text, section, key, value)
+    write_file(CONFIG_FILE, text, 0o644)
+
+
+def with_value(text, section, key, value):
     line = f'{key} = "{value}"'
     sec = re.search(rf"(?m)^\[{re.escape(section)}\]\s*$", text)
     if not sec:
@@ -1517,7 +1581,7 @@ def set_config_value(section, key, value):
         else:
             body = "\n" + line + body
         text = text[:sec.end()] + body + text[end:]
-    write_file(CONFIG_FILE, text, 0o644)
+    return text
 
 
 PANEL_IDLE = (30, 60, 120, 240, 480, 720, 1440)      # the same choices as in the panel
@@ -1535,6 +1599,32 @@ def clean_brand(v):
     return v
 
 
+def set_ranges(text):
+    """"location=2-9 admin=10-19,60-69": the pools named are replaced, the others stay. Keys and locations keep their addresses."""
+    new = dict(POOL_IPS)
+    for part in re.sub(r"\s*([,=–-])\s*", r"\1", text).split():
+        p, eq, v = part.partition("=")
+        if p not in POOLS or not eq:
+            die(T("Діапазони: location, admin, server, client, напр. \"admin=10-19,60-69 client=70-250\""))
+        new[p] = parse_spans(v) or die(T("{0}: «{1}» не схоже на діапазон. Приклад: 10-19, 60-69", POOL_UA[p], v))
+    err = pools_error(new)
+    if err:
+        die(err)
+    if new == POOL_IPS:
+        print(T("Діапазони без змін"))
+        return
+    with Lock():
+        said = "; ".join(f"{POOL_UA[p]}: {spans_str(POOL_IPS[p])} -> {spans_str(new[p])}" for p in POOLS if new[p] != POOL_IPS[p])
+        set_config_values("addresses", {p: spans_str(new[p]) for p in POOLS})
+        POOL_IPS.update(new)
+        st = load()
+    log(T("EVENT:info Діапазони адрес змінено: {0}", said))
+    print(T("Діапазони адрес змінено: {0}", said))
+    out = [n for n, c in sorted(st["clients"].items()) if c["status"] != "revoked" and not in_role_range(c)]
+    if out:
+        print(T("Поза новими діапазонами, працюють далі: {0}", ", ".join(out)))
+
+
 def cmd_config(a):
     global BRAND
     if a.brand is not None:
@@ -1545,6 +1635,8 @@ def cmd_config(a):
             write_stubs()                       # pages that carry the name
             write_portal(load())
         log(T("EVENT:info Назва хаба: {0}", name))
+    if a.ranges is not None:
+        set_ranges(a.ranges)
     if a.language is not None:
         set_config_value("general", "language", a.language)
         log(f"EVENT:info language: {a.language}")
@@ -1691,8 +1783,8 @@ def cmd_set(a):
     if auto_ssh_of(st, a.name) and not tcp_ready():
         print(T("Увага: спершу виконайте разове налаштування: sudo wgctl tcp setup"))
     if not in_role_range(c):
-        lo, hi = role_range(c["role"])
-        print(T("Адреса {0} поза діапазоном ролі {1} ({2}{3}-{4}). Перенести: wgctl move {5}", c["ip"], ROLE_UA[c["role"]], NET, lo, hi, a.name))
+        print(T("Адреса {0} поза діапазоном ролі {1} ({2}). Перенести: wgctl move {3}", c["ip"], ROLE_UA[c["role"]],
+                spans_str(POOL_IPS[c["role"]]), a.name))
 
 
 def grant_sites(st, who, p, sites, revoke=False):
@@ -3969,47 +4061,76 @@ def km(a, b):
     return 2 * 6371 * asin(sqrt(h))
 
 
-def flag(c, name, reason, events, user=None):
-    """Flag "candidate for blocking" + notification (at most once an hour for the same reason)."""
+def flag(c, name, reason, events, user=None, kind="", seen=()):
+    """Flag "candidate for blocking" + notification (at most once an hour for the same reason).
+    seen: the connections it is about; "It's me" trusts all of them, whatever the device uses by then."""
     t = now()
-    if c.get("suspect") == reason and t - c.get("suspect_at", 0) < 3600:
+    was = c.get("suspect_from", []) if c.get("suspect") else []
+    keep = [{k: x.get(k) for k in ("cc", "city", "org", "hosting")} for x in seen]
+    c["suspect_from"] = (was + [x for x in keep if x not in was])[-6:]
+    same = c.get("suspect") == reason or bool(c.get("suspect")) and kind in ("flap", "double") and c.get("suspect_kind") == kind
+    c["suspect_kind"] = kind
+    if same and t - c.get("suspect_at", 0) < 3600:
         return
     c["suspect"], c["suspect_at"] = reason, t
     events.append(ev(T("Підозра: {0}: {1}. Кандидат на блокування", name, reason), "security", name, user, icon="🕵️"))
 
 
+def known_net(c, e):
+    """A provider the admin has trusted, or the home country of the key."""
+    return e.get("org") in c.get("trusted_orgs", []) or bool(e.get("cc")) and e["cc"] == (c.get("countries") or [""])[0]
+
+
+def double_use(c, ep, t):
+    """True when the endpoint keeps coming back: two devices take turns with one key."""
+    seq = c.setdefault("eps", [])
+    if not seq or seq[-1][1] != ep:
+        seq.append([t, ep])
+    del seq[:max(0, next((i for i, x in enumerate(seq) if x[0] >= t - FLAP_WINDOW), len(seq)) - 1)]
+    back = sum(seq[i][1] in {x[1] for x in seq[:i]} for i in range(2, len(seq)))
+    ips = {x[1].rsplit(":", 1)[0] for x in seq}
+    return back >= (RETURNS_PORT if len(ips) == 1 else RETURNS_IP)
+
+
+def two_lines(c):
+    """The jumps are between networks the admin has trusted: one device with a main and a spare line."""
+    nets = [geo_lookup(ip) for ip in {x[1].rsplit(":", 1)[0] for x in c.get("eps", [])}]
+    return len(nets) > 1 and all(known_net(c, g) for g in nets) and any(g.get("org") in c.get("trusted_orgs", []) for g in nets)
+
+
 def geo_rules(name, c, entry, prev, events):
     cc, org = entry.get("cc"), entry.get("org", "")
     if entry.get("tor"):
-        flag(c, name, T("підключення через Tor ({0})", entry['ip']), events)
+        flag(c, name, T("підключення через Tor ({0})", entry['ip']), events, kind="tor", seen=[entry])
     elif entry.get("hosting") and org not in c.get("trusted_orgs", []):
-        flag(c, name, T("адреса хостингу або VPN-сервісу: {0} ({1})", org, entry['ip']), events)
+        flag(c, name, T("адреса хостингу або VPN-сервісу: {0} ({1})", org, entry['ip']), events, kind="hosting", seen=[entry])
     if cc:
         seen = c.setdefault("countries", [])
         if not seen:
             seen.append(cc)                       # first connection = home country
         elif cc not in seen:
             flag(c, name, T("нова країна {0} ({1}), раніше: {2}", cc, place(entry), ', '.join(seen)), events,
-                 T("{0}: пристрій «{1}» підключився до VPN з незвичного місця ({2}). Якщо це не ви, негайно повідомте адміністратора.", BRAND, name, place(entry)))
-    if prev and "lat" in entry and "lat" in prev:
+                 T("{0}: пристрій «{1}» підключився до VPN з незвичного місця ({2}). Якщо це не ви, негайно повідомте адміністратора.", BRAND, name, place(entry)), kind="country", seen=[entry])
+    if prev and "lat" in entry and "lat" in prev and not (known_net(c, entry) and known_net(c, prev)):
         dist = km(prev, entry)
         hours = max((entry["ts"] - prev["ts"]) / 3600, 1 / 60)
         if entry.get("cc") != prev.get("cc") and dist >= TRAVEL_MIN_KM and dist / hours > TRAVEL_KMH:
             flag(c, name, T("неможлива подорож: {0} -> {1}, {2} км за {3} хв", place(prev), place(entry), int(dist), int(hours * 60)), events,
-                 T("{0}: пристрій «{1}» підключився до VPN з незвичного місця ({2}). Якщо це не ви, негайно повідомте адміністратора.", BRAND, name, place(entry)))
+                 T("{0}: пристрій «{1}» підключився до VPN з незвичного місця ({2}). Якщо це не ви, негайно повідомте адміністратора.", BRAND, name, place(entry)), kind="travel", seen=[prev, entry])
 
 
 def cmd_trust(a):
-    """'It's me': the current country and provider become trusted, the flag is cleared."""
+    """'It's me': the countries and providers of the flagged connections (or of the current one) become trusted."""
     with Lock():
         st = load()
         c = get_client(st, a.name)
         last = c["endpoints"][-1] if c["endpoints"] else {}
-        if last.get("cc") and last["cc"] not in c["countries"]:
-            c["countries"].append(last["cc"])
-        if last.get("org") and last.get("hosting") and last["org"] not in c["trusted_orgs"]:
-            c["trusted_orgs"].append(last["org"])
-        c["suspect"], c["suspect_at"] = "", 0
+        for x in c.get("suspect_from") or [last]:
+            if x.get("cc") and x["cc"] not in c["countries"]:
+                c["countries"].append(x["cc"])
+            if x.get("org") and x["org"] not in c["trusted_orgs"]:
+                c["trusted_orgs"].append(x["org"])
+        c.update(suspect="", suspect_at=0, suspect_from=[], suspect_kind="", eps=[])
         save(st)
     notify(T("Позначено як довірене: {0} ({1})", a.name, place(last) if last else '-'), "security", a.name,
            level="info", icon="🤝")
@@ -4020,7 +4141,7 @@ def cmd_clear(a):
     with Lock():
         st = load()
         c = get_client(st, a.name)
-        c["suspect"], c["suspect_at"] = "", 0
+        c.update(suspect="", suspect_at=0, suspect_from=[], suspect_kind="")
         save(st)
     log(T("EVENT:info Позначку знято: {0}", a.name))
     print(T("{0}: позначку знято", a.name))
@@ -4095,6 +4216,14 @@ def cmd_monitor(a):
                 continue
             p = peers.get(c["pubkey"])
             hs = p["hs"] if p else 0
+            if c.get("moved") and p:
+                # packets from the old address are dropped before they are counted: only keepalives and handshakes add up
+                was = c["moved"].get("rx")
+                if was is not None and p["rx"] - was > MOVED_RX and t - c["moved"].get("rx_ts", t) <= 150:
+                    c["moved"] = None
+                    events.append(ev(T("{0} працює з новою адресою {1}", name, c["ip"]), "connect", name, icon="🔀"))
+                else:
+                    c["moved"].update(rx=p["rx"], rx_ts=t)
             if hs > c.get("last_seen", 0):
                 c["last_seen"] = hs
             ep = p["endpoint"] if p and p["endpoint"] not in ("(none)", "") else ""
@@ -4114,10 +4243,20 @@ def cmd_monitor(a):
                         if not c["countries"]:
                             c["countries"].append(g["cc"])
                 c["endpoint"] = ep
+                if c["status"] == "active" and double_use(c, ep, t):
+                    where = ", ".join(sorted({x[1] for x in c["eps"]}))
+                    if DOUBLE_USE == "flag" or c.get("admin") or two_lines(c):
+                        flag(c, name, T("одним ключем працюють кілька пристроїв ({0})", where), events, kind="double")
+                    else:
+                        c.update(status="disabled", disabled_reason="double", eps=[])
+                        wg_changed = caddy_changed = True
+                        events.append(ev(T("Ключ {0} вимкнено: ним одночасно працюють кілька пристроїв ({1}). Видайте кожному власний ключ, а цей перевидайте, щоб копія перестала діяти", name, where),
+                                         "security", name, icon="👥", user=
+                                         T("{0}: ключ «{1}» вимкнено, бо ним одночасно користувалися кілька пристроїв. Для кожного пристрою потрібен власний ключ. Зверніться до адміністратора.", BRAND, name)))
                 recent = [e for e in hist if e["ts"] >= t - FLAP_WINDOW]
                 switches = len(recent) - 1
-                if switches >= FLAP_COUNT and len({e["ip"] for e in recent}) >= 2:
-                    flag(c, name, T("подвійна активність, {0} зміни адреси за 10 хв ({1})", switches, ', '.join(sorted({e['ip'] for e in recent}))), events)
+                if c.get("suspect_kind") != "double" and c["status"] == "active" and switches >= FLAP_COUNT and len({e["ip"] for e in recent}) >= 2:
+                    flag(c, name, T("подвійна активність, {0} зміни адреси за 10 хв ({1})", switches, ', '.join(sorted({e['ip'] for e in recent}))), events, kind="flap", seen=recent)
             online = bool(hs) and t - hs < ONLINE_SEC
             if online != c.get("online", False):
                 c["online"] = online
@@ -6594,20 +6733,17 @@ def cmd_location(a):
         if a.lcmd == "add":
             if name in locs or name in st["clients"] or name in RESERVED:
                 die(T("Ім'я {0} уже зайняте", name))
-            used = {l.get("ip") for l in locs.values()}
-            free = [f"{NET}{i}" for i in range(LOC_MIN, LOC_MAX + 1) if f"{NET}{i}" not in used]
-            if not free:
-                die(T("Вільних адрес для локацій немає"))
+            ip = f"{NET}{free_ip(st, 'location')}"      # never outside the range of locations
             priv, pub, psk = genkeys()
-            locs[name] = {"ip": free[0], "pubkey": pub, "psk": psk, "networks": parse_networks(a.networks, st),
+            locs[name] = {"ip": ip, "pubkey": pub, "psk": psk, "networks": parse_networks(a.networks, st),
                           "managed": True, "sites": [], "panel": bool(a.panel),
                           "title": clean_note(a.title) or name, "note": "", "created": now()}
-            write_file(f"{CONF_DIR}/location-{name}.conf", router_conf(priv, free[0], psk))
+            write_file(f"{CONF_DIR}/location-{name}.conf", router_conf(priv, ip, psk))
             save(st)
             apply(st)
-            notify(T("Додано локацію {0} ({1}, мережі: {2})", name, free[0], ', '.join(locs[name]['networks']) or '-'),
+            notify(T("Додано локацію {0} ({1}, мережі: {2})", name, ip, ', '.join(locs[name]['networks']) or '-'),
                    "access", icon="📍")
-            print_router_conf(name, priv, free[0], psk)
+            print_router_conf(name, priv, ip, psk)
             return
         l = locs.get(name) or die(T("Локації {0} немає", name))
         if a.lcmd == "rm":
@@ -6919,7 +7055,7 @@ def main():
 
     p = sp.add_parser("add", help=T("видати доступ новому пристрою"))
     p.add_argument("name")
-    p.add_argument("--ip", type=int, help=T("номер адреси {0}-{1}", IP_MIN, IP_MAX))
+    p.add_argument("--ip", type=int, help=T("номер адреси, див. wgctl addresses"))
     p.add_argument("--note")
     p.add_argument("--sites", help=T("сайти через кому, * = усі (включно з майбутніми); за замовчуванням жодного"))
     p.add_argument("--expires", help=T("термін дії РРРР-ММ-ДД"))
@@ -6981,6 +7117,7 @@ def main():
     p = sp.add_parser("config", help=T("загальні налаштування"))
     p.add_argument("--rotate-days", type=int, help=T("нагадувати змінити ключ через N дн (0 = не нагадувати)"))
     p.add_argument("--language", choices=LANGUAGES, help=T("мова CLI, сповіщень і панелі"))
+    p.add_argument("--ranges", metavar="R", help=T("номери адрес для локацій і ролей, напр. \"location=2-9 admin=10-19,60-69\""))
     p.add_argument("--brand", metavar="NAME", help=T("назва хаба: у панелі, на головній SSO і в сповіщеннях"))
     p.add_argument("--panel-idle", type=int, choices=PANEL_IDLE, metavar="MIN",
                    help=T("панель: вихід після стількох хвилин бездіяльності ({0})", ", ".join(map(str, PANEL_IDLE))))

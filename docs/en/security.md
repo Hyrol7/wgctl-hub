@@ -97,7 +97,7 @@ Lockout guards: `setup` refuses if no key has panel access or if the current SSH
 
 ## Monitoring
 
-`wgctl monitor` (every minute) flags a key when it appears from a new country or a hosting/VPN provider, through Tor, with impossible travel speed, or with "double activity" (a copied config). Flags never block automatically; the admin decides (`trust` or `disable`). Geolocation uses local DB-IP Lite databases — no IP is sent to third parties.
+`wgctl monitor` (every minute) flags a key when it appears from a new country or a hosting/VPN provider, through Tor, with impossible travel speed, or with "double activity". Flags never block automatically; the admin decides (`trust` or `disable`). One case does: a key used by several devices at the same time is disabled, except for admin keys (`double_use` in `[policy]`). Geolocation uses local DB-IP Lite databases — no IP is sent to third parties.
 
 ## Secrets on the server
 

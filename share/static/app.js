@@ -209,8 +209,9 @@ var lists=function(){$$('table[data-sort]').forEach(function(t){var o=ORD[tkey(t
 $$('th',t).forEach(function(x,i){if(!x.textContent)return;x.classList.add('srt');x.tabIndex=0;x.setAttribute('aria-sort',o&&o.i===i?(o.up?'ascending':'descending'):'none')});
 if(!o)return;var rows=[].slice.call(b.rows),to=rows.slice().sort(function(p,q){var x=val(p,o.i),y=val(q,o.i),r=typeof x==='number'?x-y:String(x).localeCompare(String(y),'uk',{numeric:true});return o.up?r:-r});
 if(to.some(function(r,i){return r!==rows[i]}))to.forEach(function(r){b.appendChild(r)})});
-$$('[data-find]').forEach(function(f){var q=f.value.trim().toLowerCase(),l=f.closest('.bar').nextElementSibling,tb=l&&$('tbody',l),n=0;if(!l||l.nodeName==='P')return;
-[].slice.call((tb||l).children).forEach(function(k){if(k.classList.contains('nohit'))return;k.hidden=!!q&&k.textContent.toLowerCase().indexOf(q)<0;if(!k.hidden)n++});
+$$('[data-find]').forEach(function(f){var q=f.value.trim().toLowerCase(),l=f.closest('.bar').nextElementSibling,tb=l?$$('tbody',l):[],n=0;if(!l||l.nodeName==='P')return;
+[].concat.apply([],(tb.length?tb:[l]).map(function(b){return [].slice.call(b.children)})).forEach(function(k){if(k.classList.contains('nohit'))return;k.hidden=!!q&&k.textContent.toLowerCase().indexOf(q)<0;if(!k.hidden)n++});
+$$('.kg',l).forEach(function(g){g.hidden=!$$('tbody tr',g).some(function(r){return !r.hidden})});
 var no=$('.nohit',l);if(!n&&!no)l.appendChild(el(d,'p','muted nohit',L.nohit));else if(n&&no)no.remove()})};
 var sort=function(x){var t=x.closest('table'),k=tkey(t),o=ORD[k],i=x.cellIndex,b=t.tBodies[0],was=[].slice.call(b.rows).map(function(r){return [r,r.offsetTop]});
 ORD[k]={i:i,up:o&&o.i===i?!o.up:true};lists();
@@ -302,10 +303,10 @@ d.addEventListener('change',function(ev){if(ev.target.id==='all-sites')sites()})
 /* ---- the number of an address: free, taken or outside the role, seen while typing; the hub checks it again ---- */
 var ipfs=function(root,moved){$$('.ipf',root).forEach(function(x){var q;try{q=JSON.parse(x.getAttribute('data-ip'))}catch(e){return}
 var f=x.closest('form'),i=$('input',x),pill=$('.pill',x),near=$('.near',x),pick=f&&$('[name=role]:checked',f),guest=f&&$('#k-guest:checked',f);
-var r=q.roles[guest?'client':pick?pick.value:q.role]||q.roles[q.role],say=function(t){return t.replace('{0}',r[0]).replace('{1}',r[1])};
+var r=q.roles[guest?'client':pick?pick.value:q.role]||q.roles[q.role],say=function(t){return t.replace('{0}',r.map(function(s){return s[0]===s[1]?s[0]:s[0]+'-'+s[1]}).join(', '))};
 var who=$('[name=name]',f),back=who&&q.last[who.value];
-var free=function(n){return n>=r[0]&&n<=r[1]&&!(n in q.used)&&(!(n in q.held)||n===back)},list=[],n;
-for(n=r[0];n<=r[1]&&list.length<6;n++)if(free(n)&&n!==q.cur)list.push(n);
+var free=function(n){return r.some(function(s){return n>=s[0]&&n<=s[1]})&&!(n in q.used)&&(!(n in q.held)||n===back)},list=[],n;
+r.forEach(function(s){for(n=s[0];n<=s[1]&&list.length<6;n++)if(free(n)&&n!==q.cur)list.push(n)});
 if(moved&&!free(+i.value))i.value=q.cur||(list.length?list[0]:'');
 var v=+i.value,ok=v>0&&(v===q.cur||free(v)),t=v===q.cur&&v?q.t.cur:ok?q.t.free:v in q.held?q.t.held.replace('{0}',q.held[v].join(', ')):v in q.used?q.t.used.replace('{0}',q.used[v]||'-'):say(q.t.range);
 pill.hidden=!i.value;pill.textContent=t;pill.className='pill'+(ok?v===q.cur?'':' ok':' bad');i.setCustomValidity(!i.value||ok?'':t);
@@ -314,6 +315,16 @@ list.forEach(function(n){var b=el(d,'button','btn',n);b.type='button';b.setAttri
 d.addEventListener('input',function(ev){if(ev.target.matches('.newkey [name=name]'))ipfs(ev.target.form);if(ev.target.closest('.ipf')){ev.target.value=ev.target.value.replace(/\D/g,'');ipfs(ev.target.form)}});
 d.addEventListener('change',function(ev){if(ev.target.matches('[name=role],[name=kind]')&&ev.target.form)ipfs(ev.target.form,true)});
 d.addEventListener('click',function(ev){var b=ev.target.closest('.near [data-num]');if(!b)return;var x=b.closest('.ipf'),i=$('input',x);i.value=b.getAttribute('data-num');i.form.dataset.dirty='1';ipfs(i.form);var n=$('[data-num="'+i.value+'"]',x);if(n)n.focus()});
+
+/* ---- address ranges: the strip and the free numbers follow the typing, the hub checks again ---- */
+var ranges=function(f){var q;try{q=JSON.parse(f.getAttribute('data-ranges'))}catch(e){return}
+var own={},svg=$('.rng',f);$$('rect:not(.us)',svg).forEach(function(r){r.remove()});
+$$('input[type=text]',f).forEach(function(i){var bad='',all=0,free=0,p=i.name;
+i.value.replace(/–/g,'-').split(',').forEach(function(s){if(bad)return;var m=/^\s*(\d{1,3})\s*(?:-\s*(\d{1,3})\s*)?$/.exec(s),a=m&&+m[1],b=m&&+(m[2]||m[1]),n;if(!m||b<a){bad=q.t.form;return}
+for(n=a;n<=b&&!bad;n++){if(!q.allowed.some(function(x){return n>=x[0]&&n<=x[1]}))bad=q.t.out.replace('{0}',n);else if(own[n])bad=q.t.twice.replace('{0}',n).replace('{1}',q.names[own[n]]);else{own[n]=p;all++;if(q.used.indexOf(n)<0)free++}}
+if(!bad){var r=d.createElementNS('http://www.w3.org/2000/svg','rect');r.setAttribute('class','r-'+p);r.setAttribute('x',a-q.lo);r.setAttribute('width',b-a+1);r.setAttribute('height',16);svg.insertBefore(r,svg.firstChild)}});
+i.setCustomValidity(bad);i.setAttribute('aria-invalid',!!bad);var h=i.parentNode.querySelector('.hint');h.classList.toggle('bad',!!bad);h.textContent=bad||q.t.free.replace('{0}',free).replace('{1}',all)})};
+d.addEventListener('input',function(ev){var f=ev.target.closest('form[data-ranges]');if(f)ranges(f)});
 
 /* ---- submits ---- */
 d.addEventListener('submit',function(ev){if(ev.defaultPrevented)return;var f=ev.target,b=ev.submitter;

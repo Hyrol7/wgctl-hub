@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.21.0
+
+- **Address ranges in the panel**: Settings, Keys. Locations and each role of a key may have several ranges (`10-19, 60-69`); the
+  strip shows how the network is shared out while you type. Also `wgctl config --ranges "admin=10-19,60-69 client=70-250"`.
+  They are written to `[addresses]` in `config.toml`; without it `[roles]` and `locations_from`/`locations_to` count as before.
+  Existing keys and locations keep their addresses.
+- A location never gets an address outside the range of locations. The page shows how many are free; when none is left, it says so
+  instead of the form.
+- **A key with a new number** is marked "waits for its new address" until the device really uses it. Before that WireGuard drops
+  all the device sends, although it may look online.
+- **One key on several devices is cut off.** The connection of such a key jumps between the same places and comes back, also when
+  only the port differs (two computers behind one router). The key is disabled and you are told why; an admin key is only
+  flagged. `double_use = "flag"` in `[policy]` flags all keys instead.
+- **"It's me" trusts the network the key was flagged for**, not the one it uses at the moment, and "impossible travel" is silent
+  between trusted networks: a spare satellite line no longer raises an alarm every time. Trusted networks are on the page of the key.
+- **A state that needs you is explained** on the page of the key: what it means and what to do, step by step.
+- **WG keys** are three tables: admins, servers, clients. The search and the filters work across them.
+- Columns of the tables have fixed widths: the traffic, changing every second, no longer moves the table.
+- Events and the history of addresses stand in straight columns. In the form of a new key the phone and the expiry date are always
+  open. The rename link is gone from the list of locations: names are changed on the page of a location.
+
 ## 1.20.0
 
 - **Every page has one layout**: the name, a mark when something needs a look (it opens the filter that shows it), one line of

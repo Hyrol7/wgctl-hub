@@ -188,8 +188,9 @@ def test_rename_in_the_panel(panel):
     st, loc, _, _ = c.req("POST", "/l/home", {**form, "name": "flat"})
     assert (st, loc) == (303, "/l/flat")
     page = c.req("GET", "/locations")[2]
-    for word in ("Flat", "flat", "Ground floor", "192.168.1.0/24", 'href="/l/flat#edit"'):
+    for word in ("Flat", "flat", "Ground floor", "192.168.1.0/24"):
         assert word in page, word
+    assert 'href="/l/flat#edit"' not in page, "the list has no rename button"
     st, loc, _, _ = c.req("POST", "/l/flat/laptop", {"csrf": tok, "act": "save", "title": "Studio", "name": "studio", "note": "Desk", "ip": IP})
     assert (st, loc) == (303, "/l/flat/studio")
     assert "Desk" in c.req("GET", "/l/flat/studio")[2]
