@@ -242,6 +242,6 @@ def test_lists_have_filters_and_search(panel):
         page = c.req("GET", path)[2]
         assert page.index('class="hero"') < page.index('class="facts"') < page.index('class="bar"') < page.index(name, page.index('class="bar"')), path
     assert "nas-ssh" not in c.req("GET", "/services?f=rdp")[2].split('class="bar"')[1].split("data-m=")[0]
-    found = c.req("GET", "/log?q=NAS-ssh")[2].split('class="evs"')[1]
+    found = c.req("GET", "/log?q=NAS-ssh")[2].split('class="table logt"')[1]
     assert "nas-ssh" in found and "phone" not in found.split("</section>")[0]
     assert 'value="&lt;b&gt;"' in c.req("GET", "/log?q=%3Cb%3E")[2]

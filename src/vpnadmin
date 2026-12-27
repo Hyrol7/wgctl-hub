@@ -33,7 +33,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 try:                                     # passkeys need signature checks; without it the panel works with TOTP only
@@ -632,9 +632,9 @@ def _is_read(args):
     return bool(args) and (args[0] in _READ or tuple(args[:2]) in _READ2)
 
 
-def _agent(args, inp, timeout):
+def _agent(args, inp, timeout, actor=""):
     """One request to wgctl-agent (root, unix socket): the panel itself has no sudo and no write access to the hub."""
-    req = json.dumps({"argv": args, "stdin": inp, "timeout": timeout}).encode()
+    req = json.dumps({"argv": args, "stdin": inp, "timeout": timeout, "actor": actor}).encode()
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
             c.settimeout(timeout + 15)
@@ -664,13 +664,14 @@ def forget():
         _cache.clear()
 
 
-def wg(*args, timeout=60, inp=""):
+def wg(*args, timeout=60, inp="", actor=None):
+    """actor: "login|address" for the journal; by default whoever sent the request this thread answers."""
     args = [str(a) for a in args]
     write = bool(inp) or not _is_read(args)
     if write:
         forget()
     try:
-        rc, out, err = _agent(args, inp, timeout)
+        rc, out, err = _agent(args, inp, timeout, getattr(_req, "actor", "") if actor is None else actor)
     finally:
         if write:
             forget()
@@ -682,7 +683,7 @@ def wg_in(args, inp, timeout=60):
     return wg(*args, timeout=timeout, inp=inp)
 
 
-_req = threading.local()                 # .bg: this request is a background refresh of an open page
+_req = threading.local()                 # .bg: this request is a background refresh of an open page; .actor: who sent it, for the journal
 BG_CACHE_SEC = 20                        # for BG_SLOW in such a request: rarely changes, and an open page asks often
 BG_SLOW = {"server", "sso", "config", "notify", "visits"}
 
@@ -736,10 +737,11 @@ def nav_status():
 _pool = ThreadPoolExecutor(max_workers=6)
 
 
-def event(text, level="warning", icon="🛡"):
+def event(text, level="warning", icon="🛡", quiet=False, actor=None):
     """A security event to the log and Signal. In the background: sending does not delay the page.
-    level: critical — also to admins privately; warning — to the group chat."""
-    _pool.submit(wg, "event", "--cat", "security", "--level", level, opt("icon", icon), "--", text)
+    level: critical — also to admins privately; warning — to the group chat. quiet: to the journal only."""
+    _pool.submit(wg, "event", "--cat", "security", "--level", level, opt("icon", icon), *(["--quiet"] if quiet else []), "--", text,
+                 actor=getattr(_req, "actor", "") if actor is None else actor)
 
 
 def prefetch(*calls):
@@ -1020,7 +1022,7 @@ def place(g):
 STATE_WORD = {"s-ok": T("Усе працює"), "s-warn": T("Потрібна увага"), "s-bad": T("Збій"), "s-idle": ""}
 STATUS = {"active": (T("активний"), "ok"), "disabled": (T("вимкнений"), "warn"), "revoked": (T("відкликаний"), "muted")}
 REASON = {"manual": T("вручну"), "expired": T("минув термін"), "suspicious": T("підозріла активність"), "double": T("один ключ на кількох пристроях")}
-CAT = {"security": T("безпека"), "access": T("доступ"), "warn": T("увага"), "health": T("стан"), "connect": T("зв'язок"), "info": T("інфо")}
+CAT = {"security": T("безпека"), "access": T("доступ"), "warn": T("увага"), "health": T("стан"), "connect": T("зв'язок"), "info": T("інфо"), "visit": T("відвідування"), "system": T("система")}
 
 
 def badge(text, kind):
@@ -1096,10 +1098,19 @@ ENDED = {}                               # ended session -> (why, when): the sig
 
 def end_session(tok, why):
     """why: "time" (idle or too long) or "tunnel" (the VPN connection was lost or made again)."""
-    if SESSIONS.pop(tok, None):
+    s = SESSIONS.pop(tok, None)
+    if s:
+        event(T("Сесію панелі завершено: минув час") if why == "time" else T("Сесію панелі завершено: зв'язок із VPN перервався"),
+              "info", quiet=True, actor=actor_of(s))
         ENDED[tok] = (why, time.time())
         while len(ENDED) > 50:
             ENDED.pop(next(iter(ENDED)), None)
+
+
+def actor_of(s):
+    """Whose action it is, for the journal: "login|address"."""
+    name = s.get("user") or ""
+    return f'{name if re.fullmatch(r"[A-Za-z0-9._@+-]{1,64}", name) else ""}|{s.get("ip", "")}'
 
 
 def session_left(s, t):
@@ -1410,7 +1421,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def route(self, method):
         url = urllib.parse.urlsplit(self.path)
         path, qs = url.path, urllib.parse.parse_qs(url.query)
-        s, _req.bg = None, False
+        s, _req.bg, _req.actor = None, False, f"|{self.ip()}"
         try:
             if path in STATIC:
                 raw, gz, ctype, ver = STATIC[path]
@@ -1439,7 +1450,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.send_json({"idle": int(idle), "max": int(mx)})
             if not s:
                 return self.redirect(login_url(self.path) if method == "GET" else "/login")
-            _req.bg = method == "GET" and self.headers.get("X-Background") == "1"
+            _req.bg, _req.actor = method == "GET" and self.headers.get("X-Background") == "1", actor_of(s)
             if method == "POST":
                 f = self.form()
                 if not self.same_origin() or not same(f.get("csrf", ""), s["csrf"]):
@@ -1476,6 +1487,7 @@ class H(http.server.BaseHTTPRequestHandler):
                     end_session(tok, "tunnel")
                     return self.redirect("/login")
                 SESSIONS.pop(tok, None)
+                event(T("Вихід із панелі"), "info", quiet=True)
                 return self.redirect("/login", {"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict"})
             elif path == "/keys":
                 body = self.page_keys(s, qs.get("f", [""])[0])
@@ -1530,7 +1542,9 @@ class H(http.server.BaseHTTPRequestHandler):
             elif ma:
                 body = self.page_app(s, ma.group(1), method, f)
             elif path == "/log":
-                body = self.page_log(s, *(qs.get(k, [""])[0] for k in ("cat", "client", "n", "q")))
+                body = self.page_log(s, qs)
+            elif path == "/log.csv" and method == "GET":
+                return self.log_csv(qs)
             elif path == "/settings":
                 body = self.page_settings(s, tok, method, f)
             elif path == "/server":
@@ -1852,7 +1866,7 @@ class H(http.server.BaseHTTPRequestHandler):
         text = T("Вхід у панель: {0} ({1}), {2}", who or T("невідомий пристрій"), ip, what)
         if first:
             text += ". " + T("Звідси входять уперше. Якщо це не ви, натисніть «Вийти скрізь» і змініть пароль")
-        event(text, "critical" if first or critical else "warning", "🔓")
+        event(text, "critical" if first or critical else "warning", "🔓", actor=actor_of({"user": load_auth().get("user", "admin"), "ip": ip}))
 
     @staticmethod
     def login_failed(n, sec, ip, who, pw=False):
@@ -1864,8 +1878,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if sec:
             event(T("Вхід із {0} заблоковано на {1}: {2} невдалих спроб", f"{who} ({ip})" if who else ip,
                     T("{0} хв", sec // 60) if sec < 3600 else T("{0} год", sec // 3600), n), "critical", "⛔")
-        elif n == 1 and not pw:
-            event(T("Невдала спроба входу в панель з {0}", f"{who} ({ip})" if who else ip), "warning", "🔐")
+        elif not pw:
+            event(T("Невдала спроба входу в панель з {0}", f"{who} ({ip})" if who else ip), "warning", "🔐", quiet=n > 1)
 
     @staticmethod
     def pw_ok(auth, f):
@@ -2726,8 +2740,6 @@ class H(http.server.BaseHTTPRequestHandler):
         return "".join(rows)
 
     # -- overview: read only, everything else lives on its own page
-    LOG_STEP = 30
-    LOG_SCAN = 2000                 # how far back the search in the log looks
 
     def page_overview(self, s):
         prefetch(("status",), ("list",), ("server",), ("notify", "show"))
@@ -3004,39 +3016,125 @@ class H(http.server.BaseHTTPRequestHandler):
         on = sum(d["online"] for d in devs)
         return "".join(out) + f'<p class="hint">{T("Значки на зовнішньому колі: пристрої з ключами, онлайн {0} з {1}.", on, len(devs))}</p>'
 
-    def page_log(self, s, cat="", client="", n="", q=""):
-        cat = cat if cat in CAT else ""
-        client = client if client and KEY_RE.match(client) else ""
-        try:
-            n = max(self.LOG_STEP, min(300, int(n)))
-        except ValueError:
-            n = self.LOG_STEP
-        q = " ".join(str(q).split())[:64]
-        largs = ("log", "-n", str(self.LOG_SCAN if q else n + 1)) + (("--client", client) if client else ()) + (("--cat", cat) if cat else ())
+    LOG_SIZES = (25, 50, 100, 200)
+    LOG_SRC = {"panel": T("Панель"), "ssh": T("SSH"), "client": T("Пристрій"), "sso": T("SSO"), "hub": T("Хаб")}
+    LOG_LEVEL = {"warning": T("Попередження й критичні"), "critical": T("Лише критичні")}
+
+    def log_filters(self, qs):
+        """What the address asks for; a value that makes no sense is left out."""
+        g = lambda k: " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", (qs.get(k) or [""])[0]).split())[:80]
+        f = {"q": g("q"), "cat": g("cat") if g("cat") in CAT else "", "src": g("src") if g("src") in self.LOG_SRC else "",
+             "level": g("level") if g("level") in self.LOG_LEVEL else ""}
+        obj = (g("obj") or g("client")).lower()                       # "client" is the older name
+        f["obj"] = obj if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}(/[a-z0-9][a-z0-9_-]{0,63}){0,2}", obj) else ""
+        f["ip"] = g("ip") if re.fullmatch(r"[0-9a-fA-F.:]{1,45}", g("ip")) else ""
+        for k in ("from", "to"):
+            try:
+                day = date.fromisoformat(g(k)) if len(g(k)) == 10 else None
+                f[k] = day.isoformat() if day and 2000 <= day.year < 2100 else ""
+            except ValueError:
+                f[k] = ""
+        if f["from"] and f["to"] and f["from"] > f["to"]:
+            f["from"], f["to"] = f["to"], f["from"]
+        return f
+
+    @staticmethod
+    def log_args(f, page, size):
+        names = {"q": "find", "obj": "client"}
+        return ("log", f"-n={size}", opt("page", page), *(opt(names.get(k, k), v) for k, v in f.items() if v))
+
+    def page_log(self, s, qs):
+        f = self.log_filters(qs)
+        num = lambda k, d: int(v) if (v := (qs.get(k) or [""])[0]).isdecimal() and len(v) < 8 else d
+        size = num("n", 50) if num("n", 50) in self.LOG_SIZES else 50
+        largs = self.log_args(f, max(1, num("p", 1)), size)
         prefetch(("status",), largs)
-        items = wgj(*largs)
-        if q:
-            items = [x for x in items if q.lower() in x["text"].lower()]
-        more = len(items) > n
-        items = items[-n:] if more else items
-        base = {"client": client, "q": q}
+        r = wgj(*largs)
+        on = [k for k, v in f.items() if v]
 
         def href(**kw):
-            args = {k: v for k, v in {**base, **kw}.items() if v}
+            args = {k: v for k, v in {**f, "n": size if size != 50 else "", **kw}.items() if v}
             return e("/log" + ("?" + urllib.parse.urlencode(args) if args else ""))
-        fl = (f'<a class="{"on" if not cat else ""}" href="{href()}">{T("Усі")}</a>'
-              + "".join(f'<a class="{"on" if cat == k else ""}" href="{href(cat=k)}">{e(v[:1].upper() + v[1:])}</a>' for k, v in CAT.items()))
-        sub = (T("Події ключа {0}", e(client)) + f' · <a href="{href(cat=cat, client="")}">{T("усі ключі")}</a>'
-               if client else T("Події ключів, сайтів, SSO і сервера, нові згори."))
-        tail = (f'<p class="more"><a class="btn" data-variant="outline" href="{href(cat=cat, n=str(n + 50))}">{T("Показати ще")}</a></p>'
-                if more and n < 300 else "")
-        words = T("Знайти подію або ключ")
-        flt = ('<form method="get" action="/log" class="find" data-live>' + "".join(f'<input type="hidden" name="{k}" value="{e(v)}">' for k, v in (("cat", cat), ("client", client)) if v)
-               + f'<input type="search" name="q" placeholder="{words}" value="{e(q)}" aria-label="{words}" maxlength="64" autocomplete="off">'
-               f'<button class="btn nojs" data-variant="outline">{T("Показати")}</button></form>')
-        hero = self.hero(T("Журнал"), sub)
-        return self.layout(s, T("Журнал"), hero, self.bar(fl, flt) + "<section>"
-                           + self.events(items, T("Подій за цим фільтром немає.")) + "</section>" + tail, "log", self.sys_state()[0])
+        n_all = sum(r["cats"].values())
+        cats = f'<a class="{"" if f["cat"] else "on"}" href="{href(cat="")}">{T("Усі")} <b>{n_all}</b></a>' + "".join(
+            f'<a class="{"on" if f["cat"] == k else ""}" href="{href(cat=k)}">{e(v[:1].upper() + v[1:])} <b>{r["cats"].get(k, 0)}</b></a>'
+            for k, v in CAT.items() if r["cats"].get(k) or f["cat"] == k)
+        words = T("Знайти подію, команду чи ім'я")
+        find = f'<input form="logf" type="search" class="find" name="q" placeholder="{words}" value="{e(f["q"])}" aria-label="{words}" maxlength="80" autocomplete="off">'
+        pick = lambda name, items, first: (f'<select name="{name}"><option value="">{first}</option>' + "".join(
+            f'<option value="{k}"{" selected" if f[name] == k else ""}>{e(v)}</option>' for k, v in items.items()) + "</select>")
+        today = datetime.now(TZ).date()
+        days = "".join(f'<a class="{"on" if f["from"] == a and f["to"] == b else ""}" href="{href(**{"from": a, "to": b})}">{t}</a>' for t, a, b in (
+            (T("Сьогодні"), today.isoformat(), today.isoformat()), (T("Вчора"), (today - timedelta(days=1)).isoformat(), (today - timedelta(days=1)).isoformat()),
+            (T("7 днів"), (today - timedelta(days=6)).isoformat(), today.isoformat()), (T("30 днів"), (today - timedelta(days=29)).isoformat(), today.isoformat())))
+        more = [k for k in on if k not in ("cat", "q")]
+        reset = f'<a class="btn" data-variant="outline" data-tone="warn" href="/log">{T("Скинути фільтри")}</a>' if on else ""
+        kinds = {"c": T("ключ"), "l": T("локація"), "s": T("сайт"), "t": T("сервіс"), "users": T("користувач SSO"), "apps": T("застосунок SSO")}
+        names = "".join(f'<option value="{e(o)}">{e(o.split("/", 1)[1])}, {kinds.get(o.split("/", 1)[0], "")}</option>' for o in sorted(r["names"]))
+        form = (f'<details class="logf" open data-tidy{" data-on" if more else ""}><summary>{T("Фільтри")}{f" <b>{len(more)}</b>" if more else ""}</summary>'
+                f'<form method="get" action="/log" id="logf" data-live>' + (f'<input type="hidden" name="cat" value="{e(f["cat"])}">' if f["cat"] else "")
+                + f'<label><span>{T("Ключ, сайт, користувач")}</span><input type="text" name="obj" list="log-names" value="{e(f["obj"])}" placeholder="{T("Будь-який")}" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false"></label>'
+                f'<datalist id="log-names">{names}</datalist>'
+                f'<label><span>{T("Хто це зробив")}</span>{pick("src", self.LOG_SRC, T("Будь-хто"))}</label>'
+                f'<label><span>{T("Важливість")}</span>{pick("level", self.LOG_LEVEL, T("Будь-яка"))}</label>'
+                f'<label><span>{T("IP-адреса")}</span><input type="text" name="ip" value="{e(f["ip"])}" placeholder="10.77.0.12" maxlength="45" autocomplete="off" spellcheck="false"></label>'
+                f'<label><span>{T("Від дня")}</span><input type="date" name="from" value="{f["from"]}"></label>'
+                f'<label><span>{T("До дня")}</span><input type="date" name="to" value="{f["to"]}"></label>'
+                f'<button class="btn nojs" data-variant="outline">{T("Показати")}</button></form>'
+                f'<div class="logf-b"><div class="filters">{days}</div>{reset}</div></details>')
+        rows = []
+        for x in r["items"]:
+            by = self.LOG_SRC.get(x["src"], x["src"])
+            about = "".join(f'<a href="{href(obj=o, p="")}" title="{T("Події: {0}", e(o.split("/", 1)[1]))}">{e(o.split("/", 1)[1])}</a>' for o in x["objs"][:4])
+            ip = f'<a class="mono" href="{href(ip=x["ip"], p="")}">{e(x["ip"])}</a>' if x["ip"] else ""
+            rows.append(f'<tr class="lv-{x["level"]}" data-k="{x["id"]}"><td><time>{self.log_when(x["ts"], today)}</time></td>'
+                        f'<td><span class="tag {e(x["cat"])}">{e(CAT.get(x["cat"], x["cat"]))}</span></td>'
+                        f'<td><div>{e(x["text"])}</div>' + (f'<small class="mono">{e(x["cmd"])}</small>' if x["cmd"] else "") + "</td>"
+                        f'<td class="abt">{about}</td><td>{e(by)}' + (f'<small>{e(x["who"])}</small>' if x["who"] else "") + f"</td><td>{ip}</td></tr>")
+        page, pages = r["page"], r["pages"]
+        lo = (page - 1) * size + 1 if r["total"] else 0
+        near = sorted({1, pages, *range(max(1, page - 2), min(pages, page + 2) + 1)})
+        nums, was = "", 0
+        for k in near:
+            nums += ("<i>…</i>" if k - was > 1 else "") + (f'<b aria-current="page">{k}</b>' if k == page else f'<a href="{href(p=k if k > 1 else "")}">{k}</a>')
+            was = k
+        step = lambda k, t, ok: f'<a href="{href(p=k if k > 1 else "")}" rel="{"prev" if k < page else "next"}">{t}</a>' if ok else f"<span>{t}</span>"
+        sizes = "".join(f'<option{" selected" if k == size else ""}>{k}</option>' for k in self.LOG_SIZES)
+        csv = e("/log.csv" + ("?" + urllib.parse.urlencode({k: f[k] for k in on}) if on else ""))
+        pager = (f'<nav class="pager" aria-label="{T("Сторінки журналу")}"><span class="muted">{T("{0}-{1} з {2}", lo, min(page * size, r["total"]), r["total"])}</span>'
+                 + (f'<div class="pg">{step(page - 1, T("Назад"), page > 1)}{nums}{step(page + 1, T("Далі"), page < pages)}</div>' if pages > 1 else "")
+                 + f'<label>{T("Рядків")} <select name="n" form="logf">{sizes}</select></label>'
+                 f'<a class="btn" data-variant="outline" data-tone="info" href="{csv}" download>{T("Завантажити CSV")}</a></nav>')
+        table = (f'<div class="table-container"><table class="table logt"><thead><tr><th>{T("Час")}</th><th>{T("Тип")}</th><th>{T("Подія")}</th><th>{T("Про що")}</th>'
+                 f'<th>{T("Хто")}</th><th>IP</th></tr></thead><tbody data-set="{e(repr((f, size, page)))}">{"".join(rows)}</tbody></table></div>' if rows else
+                 f'<div class="card empty"><p>{T("Подій за цими фільтрами немає.") if on else T("Подій поки немає.")}</p></div>')
+        d = r["today"]
+        hero = self.hero(T("Журнал"), T("Усе, що відбувається на хабі: дії адміністратора, пристроїв, користувачів SSO і самого хаба."), facts=[
+            (d["all"], T("подій сьогодні")), (d["alerts"], T("попереджень сьогодні"), "", "/log?" + urllib.parse.urlencode({"level": "warning", "from": today, "to": today})),
+            (d["connects"], T("підключень і відключень сьогодні")),
+            (datetime.fromtimestamp(r["since"], TZ).strftime("%d.%m.%Y") if r["since"] else "-", T("найдавніша подія"), T("зберігаються {0} дн", r["days"]))])
+        return self.layout(s, T("Журнал"), hero, self.bar(cats, find) + form + f'<section class="logs">{table}{pager}</section>', "log", self.sys_state()[0])
+
+    @staticmethod
+    def log_when(ts, today):
+        """"2026-01-31 14:05" -> the time alone for today, the day before it otherwise."""
+        day = ts[:10]
+        return ts[11:16] if day == today.isoformat() else f"<b>{ts[8:10]}.{ts[5:7]}" + (f".{ts[:4]}" if ts[:4] != str(today.year) else "") + f"</b> {ts[11:16]}"
+
+    def log_csv(self, qs):
+        """The events under the same filters as a file, up to 5000, new first."""
+        import csv
+        import io
+        out = io.StringIO()
+        w = csv.writer(out)
+        safe = lambda v: "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v         # a spreadsheet must not run it as a formula
+        w.writerow([T("Час"), T("Тип"), T("Важливість"), T("Подія"), T("Про що"), T("Хто"), T("Ім'я"), "IP", T("Команда")])
+        for x in wgj(*self.log_args(self.log_filters(qs), 1, 5000))["items"]:
+            w.writerow([safe(str(v)) for v in (x["ts"], CAT.get(x["cat"], x["cat"]), x["level"], x["text"], " ".join(x["objs"]),
+                                               self.LOG_SRC.get(x["src"], x["src"]), x["who"], x["ip"], x["cmd"])])
+        event(T("Завантажено журнал у CSV"), "info", quiet=True)
+        self.send(200, ("\ufeff" + out.getvalue()).encode(), "text/csv; charset=utf-8",
+                  {"Content-Disposition": f'attachment; filename="wgctl-log-{datetime.now(TZ):%Y-%m-%d}.csv"'})
 
     # -- keys
     def page_keys(self, s, flt=""):
@@ -3636,13 +3734,13 @@ class H(http.server.BaseHTTPRequestHandler):
                 else:
                     self.act(s, ["set", name, "--admin", "on" if a == "admin_on" else "off"], T("Ключ {0} тепер адмін. Він може відкривати панель.", name) if a == "admin_on" else T("Ключ {0} більше не адмін. Панель для нього закрито.", name))
             raise Redirect(f"/c/{name}")
-        prefetch(("show", name), ("addresses",), ("log", "-n", "15", "--client", name),
+        prefetch(("show", name), ("addresses",), ("log", "-n", "15", "--client", f"c/{name}"),
                  ("history", f"tx:{name},rx:{name},on:{name}", "--range", self.rng()), ("visits", "--client", name))
         try:
             c = wgj("show", name)
         except RuntimeError as ex:
             return self.layout(s, name, self.hero(T("Ключ не знайдено"), e(str(ex))), "", "keys")
-        log = wgj("log", "-n", "15", "--client", name)
+        log = wgj("log", "-n", "15", "--client", f"c/{name}")
         cls, text = self.client_state(c)
         live = c["status"] != "revoked"
         g = c.get("geo") or {}
@@ -3759,7 +3857,7 @@ class H(http.server.BaseHTTPRequestHandler):
                       + self.strip(h, f"on:{name}", "presence", T("частка часу, коли пристрій був у мережі")), self.range_tabs(f"/c/{name}", "act"), cid="act"),
             self.card(T("Відкривав сайти"), T("За 30 днів."), self.visits_block(vrows, who_col=False)),
             self.card(T("Звідки підключається"), "", now_ + past),
-            self.card(T("Події"), "", self.events(log[-6:]), f'<a class="btn" data-variant="outline" data-size="sm" href="/log?client={name}">{T("Журнал ключа")}</a>'))
+            self.card(T("Події"), "", self.events(log[-6:]), f'<a class="btn" data-variant="outline" data-size="sm" href="/log?obj=c/{name}">{T("Журнал ключа")}</a>'))
 
     def key_rights(self, s, c):
         """What the device may open."""

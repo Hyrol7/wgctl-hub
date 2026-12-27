@@ -106,6 +106,7 @@ inactive_days = 60               # автовідкликання після с�
 warn_days = 7
 guest_max_hours = 72
 rotate_days = 180                # нагадування змінити ключ, 0 = вимкнено
+journal_days = 365               # скільки днів зберігати події журналу
 
 [update]
 repo = "Hyrol7/wgctl-hub"        # звідки sudo wgctl-update бере релізи

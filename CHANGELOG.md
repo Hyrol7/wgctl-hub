@@ -16,6 +16,12 @@
 - **"It's me" trusts the network the key was flagged for**, not the one it uses at the moment, and "impossible travel" is silent
   between trusted networks: a spare satellite line no longer raises an alarm every time. Trusted networks are on the page of the key.
 - **A state that needs you is explained** on the page of the key: what it means and what to do, step by step.
+- **The log tells everything that happens on the hub and who did it**: each change from the panel or over SSH with its command, also
+  one that failed; sign-ins to the panel, SSO and SSH; devices that connect, change networks, open private sites or are refused; restarts
+  and updates. Phone numbers, e-mail and secret paths are left out of the commands. The past is taken over from the text log.
+- **The Log page** filters by key, site, user, dates, IP, source and importance, with one button that resets it all; it has pages of
+  25 to 200 rows and a CSV download. The log is a small database now (`journal_days = 365`, at most 300 thousand events), so any page
+  opens as fast as the first. The same in the terminal: `wgctl log --client c/phone --from 2026-12-01 --ip … --find … --page 2`.
 - **WG keys** are three tables: admins, servers, clients. The search and the filters work across them.
 - Columns of the tables have fixed widths: the traffic, changing every second, no longer moves the table.
 - Events and the history of addresses stand in straight columns. In the form of a new key the phone and the expiry date are always

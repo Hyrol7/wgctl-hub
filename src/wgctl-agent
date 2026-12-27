@@ -4,7 +4,7 @@
 The panel (vpnadmin) runs as an unprivileged, fully sandboxed user and has no sudo. It sends one JSON request per
 connection to a unix socket owned by root, group vpnadmin, mode 0660 (systemd: wgctl-agent.socket):
 
-    {"argv": ["set", "phone", "--note=..."], "stdin": "", "timeout": 60}  ->  {"rc": 0, "stdout": "...", "stderr": ""}
+    {"argv": ["set", "phone", "--note=..."], "stdin": "", "timeout": 60, "actor": "admin|10.77.0.10"}  ->  {"rc": 0, "stdout": "...", "stderr": ""}
 
 The agent checks who is calling (SO_PEERCRED: user vpnadmin or root), checks argv against ALLOW below (exactly the
 commands and options the panel uses), and runs /usr/local/sbin/wgctl with that argv as a child process, without a
@@ -73,7 +73,7 @@ ALLOW = {
     ("status",): Spec(opts=J),
     ("list",): Spec(opts=J),
     ("show",): Spec(NAME, J),
-    ("log",): Spec(opts={"-n": V, "--client": V, "--cat": V, **J}),
+    ("log",): Spec(opts={"-n": V, "--page": V, "--client": V, "--cat": V, "--src": V, "--level": V, "--ip": V, "--find": V, "--from": V, "--to": V, **J}),
     ("conf",): Spec(NAME),
     ("qr",): Spec(NAME, {"--svg": B}),
     ("server",): Spec(opts=J),
@@ -104,7 +104,7 @@ ALLOW = {
     ("trust",): Spec(NAME),
     ("clear",): Spec(NAME),
     ("reissue",): Spec(NAME),
-    ("event",): Spec(opts={"--cat": V, "--level": V, "--icon": V}, tail=True),
+    ("event",): Spec(opts={"--cat": V, "--level": V, "--icon": V, "--about": V, "--quiet": B}, tail=True),
     # locations
     ("location", "add"): Spec(NAME, {"--title": V, "--networks": V, "--panel": B}),
     ("location", "set"): Spec(NAME, {"--title": V, "--note": V, "--panel": V, "--networks": V, "--sites": V}),
@@ -222,7 +222,7 @@ ROOT = os.environ.get("WGCTL_ROOT", "")
 LIVE_SEC = 1.0
 MAX_LIVE = 4                    # the panel needs one stream for all its open pages
 live_slots = threading.BoundedSemaphore(MAX_LIVE)
-STATE, WATCHED = ROOT + "/etc/wgctl/state.json", [ROOT + p for p in ("/etc/wgctl/state.json", "/var/log/wgctl.log", "/var/lib/wgctl/history.db")]
+STATE, WATCHED = ROOT + "/etc/wgctl/state.json", [ROOT + p for p in ("/etc/wgctl/state.json", "/var/log/wgctl.log", "/var/lib/wgctl/history.db", "/var/lib/wgctl/journal.db")]
 
 
 def interface():
@@ -290,11 +290,14 @@ def stream(conn):
 
 
 # ---- running wgctl -----------------------------------------------------------------------------------------
-def child_env():
+ACTOR_RE = re.compile(r"[A-Za-z0-9._@+-]{0,64}\|[0-9a-fA-F.:]{0,45}")      # who is signed in to the panel | from where
+
+
+def child_env(actor=""):
     env = {k: v for k, v in os.environ.items() if k.startswith("WGCTL_") and not k.startswith("WGCTL_AGENT_")}
     env.update(PATH=os.environ.get("PATH") or "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                HOME=os.environ.get("HOME") or "/root", LANG=os.environ.get("LANG") or "C.UTF-8",
-               WGCTL_CALLER="panel")                  # wgctl applies its own panel limits too (panel_allowed)
+               WGCTL_CALLER="panel", WGCTL_ACTOR=actor)     # wgctl applies its own panel limits too (panel_allowed)
     return env
 
 
@@ -326,9 +329,9 @@ def command():
         return WGCTL
 
 
-def run(argv, stdin, timeout):
+def run(argv, stdin, timeout, actor=""):
     p = subprocess.Popen(command() + argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         env=child_env(), start_new_session=True, close_fds=True)
+                         env=child_env(actor), start_new_session=True, close_fds=True)
     try:
         out, err = p.communicate(stdin.encode(), timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -402,6 +405,9 @@ def handle(conn, uids):
             if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
                 raise ValueError("timeout")
             timeout = min(timeout, MAX_TIMEOUT)
+            actor = req.get("actor", "")
+            if actor and not (isinstance(actor, str) and ACTOR_RE.fullmatch(actor)):
+                raise ValueError("actor")
         except (ValueError, KeyError, TypeError, AttributeError):
             log(f"refused: uid {uid}: malformed request")
             return reply(conn, {"rc": 126, "stdout": "", "stderr": "malformed request"})
@@ -417,7 +423,7 @@ def handle(conn, uids):
             log(f"refused: uid {uid}: {why}: wgctl {short(argv) if isinstance(argv, list) and all(isinstance(a, str) for a in argv) else '?'}")
             return reply(conn, {"rc": 126, "stdout": "", "stderr": f"wgctl-agent: {why}"})
         t0 = time.monotonic()
-        rc, out, err = run(argv, stdin, timeout)
+        rc, out, err = run(argv, stdin, timeout, actor)
         ms = (time.monotonic() - t0) * 1000
         if rc or ms > 3000 or not polled(argv):
             log(f"uid {uid}: wgctl {short(argv)} -> {rc} ({ms:.0f} ms)")

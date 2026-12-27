@@ -134,10 +134,21 @@ The key page and the user page show their rights read-only with a link "Access o
 
 ```bash
 sudo wgctl log -n 50 --cat security
+sudo wgctl log --client c/iphone-olena --from 2026-12-01 --to 2026-12-07
+sudo wgctl log --ip 10.77.0.51 --level warning --find site --page 2
 sudo wgctl visits --days 7               # requests per site and key, daily totals (from Caddy's access log)
 sudo wgctl history on:iphone-olena,up:nas --range 7d
 sudo wgctl server                        # disk, memory, updates, services, certificate, backups
 sudo wgctl status
 ```
+
+The log records everything that happens on the hub and who did it:
+
+- **the admin**: every change from the panel or SSH with its command, failed ones too; panel sign-ins and sign-outs; who looked at a config;
+- **devices**: connections, a change of network, private sites opened (one event per visit, not per request), refused access;
+- **SSO users**: passed and failed checks of a password, a code or a passkey;
+- **the hub**: restarts of the VPS, updates of wgctl, failures, automatic shut-offs; SSH sign-ins to the VPS, and failed attempts as one total an hour.
+
+Phone numbers, e-mail and secret paths do not get into the recorded commands. The Log page filters by key, site, user, dates, IP and importance, searches, and downloads CSV (up to 5000 events). Events are kept for 365 days (`journal_days` in `[policy]`), at most 300 thousand. The database `/var/lib/wgctl/journal.db` is not in the backup; the text log `/var/log/wgctl.log` stays.
 
 The panel shows the same data with charts on the key, site, location and server pages. History is kept for 90 days.

@@ -106,6 +106,7 @@ inactive_days = 60               # auto-revoke after this many days without conn
 warn_days = 7
 guest_max_hours = 72
 rotate_days = 180                # key rotation reminder, 0 = off
+journal_days = 365               # how many days the log keeps events
 
 [update]
 repo = "Hyrol7/wgctl-hub"        # where sudo wgctl-update gets releases from
