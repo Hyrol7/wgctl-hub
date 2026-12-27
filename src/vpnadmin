@@ -1048,7 +1048,7 @@ def btn_cls(kind):
 
 # what a button does -> its colour: add green, info blue, warn orange, bad red; saving stays black
 TONE = {"guest_more": "info", "extend": "info", "enable": "add", "trust": "add", "clear": "info", "reissue": "warn", "move": "warn",
-        "disable": "bad", "block": "bad", "panel_off": "bad", "guest_end": "bad", "delete": "bad", "revoke": "bad", "backup": "info", "notify_test": "info"}
+        "disable": "bad", "block": "bad", "panel_off": "bad", "admin_off": "bad", "guest_end": "bad", "delete": "bad", "revoke": "bad", "backup": "info", "notify_test": "info"}
 
 
 def icon(name, cls="ic"):
@@ -3577,6 +3577,12 @@ class H(http.server.BaseHTTPRequestHandler):
     def page_client(self, s, name, method, f):
         if method == "POST":
             a = f.get("act", "")
+            if a in ("save", "term"):
+                try:
+                    wgj("show", name)
+                except RuntimeError as ex:                     # gone while the page was open
+                    self.flash(s, "bad", str(ex))
+                    raise Redirect("/keys")
             simple = {"disable": (["disable", name], T("Ключ {0} вимкнено. Пристрій більше не підключиться, доки ви не ввімкнете його знову.", name)),
                       "block": (["disable", name, "--reason", "suspicious"], T("Ключ {0} заблоковано як підозрілий. Пристрій від'єднано від мережі.", name)),
                       "enable": (["enable", name], T("Ключ {0} увімкнено. Доступи ті самі, що й були.", name)),
@@ -3621,7 +3627,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 else:
                     self.act(s, ["set", name, "--admin", "on" if a == "admin_on" else "off"], T("Ключ {0} тепер адмін. Він може відкривати панель.", name) if a == "admin_on" else T("Ключ {0} більше не адмін. Панель для нього закрито.", name))
             raise Redirect(f"/c/{name}")
-        prefetch(("show", name), ("log", "-n", "15", "--client", name),
+        prefetch(("show", name), ("addresses",), ("log", "-n", "15", "--client", name),
                  ("history", f"tx:{name},rx:{name},on:{name}", "--range", self.rng()), ("visits", "--client", name))
         try:
             c = wgj("show", name)
@@ -3651,7 +3657,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 acts += self.bform(s, "block", T("Заблокувати"), "b fill") + self.bform(s, "trust", T("Це я, довіряти")) + \
                     self.bform(s, "clear", T("Зняти позначку"))
             elif c["status"] == "active":
-                acts += self.bform(s, "extend", T("Продовжити на 60 дн"), "b fill") + self.bform(s, "disable", T("Вимкнути"))
+                acts += self.bform(s, "extend", T("Продовжити на 60 дн"), "b fill") + self.bform(s, "disable", T("Вимкнути"), confirm=self.OWN_KEY if c["ip"] == s["ip"] else "")
             else:
                 acts += self.bform(s, "enable", T("Увімкнути"), "b fill")
         ar = (T("через {0} дн", c['autorevoke_in_days']) if c.get("autorevoke_in_days") is not None
@@ -3667,11 +3673,13 @@ class H(http.server.BaseHTTPRequestHandler):
             parts += [self.key_rights(s, c), self.key_itself(s, c)]
         return self.layout(s, name, hero, "".join(parts), "keys", state)
 
+    OWN_KEY = T("Ви зараз підключені цим ключем: після цього панель на цьому пристрої не відкриється.")
+
     def key_save(self, s, name, f):
         """Names, role and address of a key, in this order; the first refusal stops the rest. Returns the name it has now."""
         c, new = wgj("show", name), norm_key(f.get("new", "") or name)
         num, role = str(f.get("ip", "")).strip(), f.get("role")
-        if not KEY_RE.match(new) or num and not num.isdigit():
+        if not KEY_RE.match(new) or not re.fullmatch("[0-9]{0,3}", num):
             self.flash(s, "bad", T("Номер адреси: лише цифри") if KEY_RE.match(new) else T("Ім'я: ") + KEY_HINT[0].lower() + KEY_HINT[1:])
             return name
         # admin is given and taken only by the button with a code; a guest is always a client
@@ -3682,6 +3690,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if ok and num and int(num) != int(c["ip"].rsplit(".", 1)[1]) and not c.get("guest"):
             ok = self.act(s, ["move", name, opt("ip", int(num))], T("Ключ {0} має нову адресу, номер {1}. Завантажте конфіг і поставте його на пристрій: доти він без зв'язку.", name, int(num)))
         if ok and new != name and not c.get("guest") and self.act(s, ["rename", name, new], T("Ключ {0} тепер {1}. На пристрої нічого міняти не треба.", name, new)):
+            if name in s["made"]:
+                s["made"][new] = s["made"].pop(name)
             return new
         return name
 
@@ -3748,6 +3758,7 @@ class H(http.server.BaseHTTPRequestHandler):
         """Names, address, term, config and the end of the key."""
         name, cs, role, guest = c["name"], self.csrf(s), c.get("role", "client"), c.get("guest")
         num, cards = int(c["ip"].rsplit(".", 1)[1]), []
+        own = f'<div class="note warn">{self.OWN_KEY}</div>' if c["ip"] == s["ip"] else ""
         reissue = self.bform(s, "reissue", T("Перевидати конфіг"), "btn", T("Старий конфіг перестане працювати. Продовжити?"))
         if c.get("rotate_due"):
             cards.append(f'<div class="note warn">{T("Ключ не змінювався {0} дн (нагадування раз на {1} дн). Перевидайте конфіг і передайте новий файл власнику пристрою: старий одразу перестане працювати.", c["rotate_age"], c["rotate_days"])}</div>')
@@ -3802,7 +3813,7 @@ class H(http.server.BaseHTTPRequestHandler):
                     if c.get("hosted") else "")
             free = T("Конфіг перестане працювати назавжди.") + ("" if held else " " + T("Номер {0} одразу стане вільним.", num))
             cards += [self.card(T("Видалити ключ"), free + " " + T("Щоб лише від'єднати пристрій, вимкніть ключ: номер лишиться за ним."), f'<div class="mms">{self.go("#remove", T("Видалити ключ"), "bad")}</div>'),
-                      self.modal("remove", T("Видалити ключ {0}", name), f'<p>{free}</p>{held}<form method="post" class="row">{cs}{self.code_field("crm", True)}'
+                      self.modal("remove", T("Видалити ключ {0}", name), f'<p>{free}</p>{own}{held}<form method="post" class="row">{cs}{self.code_field("crm", True)}'
                                  f'<button class="btn" data-tone="bad" name="act" value="revoke">{T("Видалити ключ")}</button></form>')]
         return self.group(T("Ключ"), T("Назви, адреса, строк дії та файл для пристрою."), *cards)
 
@@ -3950,11 +3961,11 @@ class H(http.server.BaseHTTPRequestHandler):
                         raise Redirect(f"/l/{name}")
                     args.append(opt("networks", nets))
                 had = ",".join(cur["networks"]) if cur else ""
-                self.act(s, args, self.changed(T("Локацію {0}", name), (T("назва"), cur and cur["title"], f.get("title") or name),
-                                               (T("примітка"), cur and cur.get("note"), f.get("note")),
-                                               (T("мережі"), had, nets if cur and cur["managed"] else had)))
+                ok = self.act(s, args, self.changed(T("Локацію {0}", name), (T("назва"), cur and cur["title"], f.get("title") or name),
+                                                    (T("примітка"), cur and cur.get("note"), f.get("note")),
+                                                    (T("мережі"), had, nets if cur and cur["managed"] else had)))
                 new = norm_name(f.get("name", "") or name)
-                if new != name:
+                if ok and new != name:
                     if not NAME_RE.match(new):
                         self.flash(s, "bad", T("Ім'я локації: малі латинські літери, цифри, дефіс"))
                     elif self.act(s, ["location", "rename", name, new], T("Локація {0} тепер {1}. На роутері нічого міняти не треба.", name, new)):
@@ -4132,11 +4143,11 @@ class H(http.server.BaseHTTPRequestHandler):
                         self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
                         raise Redirect(base)
                     args += [opt("ip", ip), "--pinned"]
-                self.act(s, run("device-set", *args),
-                         self.changed(T("Пристрій {0}", dev), (T("назва"), cur and cur["title"], f.get("title") or dev), (T("опис"), cur and cur["note"], f.get("note")),
-                                      (T("адреса"), cur and cur["ip"], ip)))
+                ok = self.act(s, run("device-set", *args),
+                              self.changed(T("Пристрій {0}", dev), (T("назва"), cur and cur["title"], f.get("title") or dev), (T("опис"), cur and cur["note"], f.get("note")),
+                                           (T("адреса"), cur and cur["ip"], ip)))
                 new = norm_name(f.get("name", "") or dev)
-                if new != dev:
+                if ok and new != dev:
                     if not NAME_RE.match(new) or new == "conf":
                         self.flash(s, "bad", T("Ім'я пристрою: малі латинські літери, цифри, дефіс"))
                     elif self.act(s, run("device-rename", new), T("Пристрій {0} тепер {1}. Адреса й доступи ті самі.", dev, new)):
@@ -4172,34 +4183,50 @@ class H(http.server.BaseHTTPRequestHandler):
                  f'<form method="post" class="row">{cs}<input type="hidden" name="act" value="check"><button class="btn">{T("Перевірити")}</button></form>')
         if d["verified"]:
             steps = f'<details><summary>{T("Команди для роутера і повторна перевірка")}</summary>{steps}</details>'
-        parts.append(f'<section><h2>{T("Адреса на роутері")}</h2><div class="panel">{steps}</div></section>')
-        if d["admin"]:
-            adm = (f'<p>{T("Пристрій може відкривати цю панель. Вхід усе одно потрібен.")}</p><form method="post" class="row">{cs}'
-                   f'<button class="btn" data-tone="warn" data-variant="outline" name="act" value="admin_off">{T("Забрати доступ до панелі")}</button></form>')
-        elif not d["verified"]:
-            adm = f'<p class="muted">{T("Спершу перевірте адресу: доти пристрій не можна зробити адміном.")}</p>'
+        parts.append(self.group(T("Адреса"), T("Як хаб упізнає цей пристрій."), self.card(T("Адреса на роутері"), "", steps)))
+        # what it may open
+        cur = d["sites"]
+        if cur == "*":
+            may = f'<p>{T("Усі сайти, включно з майбутніми") + (T(", крім: {0}", e(", ".join(d["except"]))) if d.get("except") else "")}</p>'
         else:
-            adm = (f'<p class="muted">{T("Адреса не доводить, що це той самий пристрій: хтось у цій мережі може її підробити. Тому панель усе одно попросить увійти.")}</p>'
-                   f'<form method="post" class="row">{cs}{self.code_field("dad", True)}'
-                   f'<button class="btn" data-tone="add" name="act" value="admin_on">{T("Зробити адмін-пристроєм")}</button></form>')
-        parts.append(f'<section data-m="edit"><h2>{T("Доступ до панелі")}</h2><div class="panel">{adm}</div></section>')
-        parts.append(f'<section data-m="edit"><h2>{T("Сайти пристрою")}</h2><div class="panel"><p class="muted small">'
-                     f'{T("Лише ці сайти, незалежно від сайтів локації. Діє, коли хаб бачить власну адресу пристрою.")}</p><form method="post">{cs}'
-                     f'<input type="hidden" name="act" value="sites">{self.toggles(wgj("site", "list"), d["sites"], d.get("except"))}'
-                     f'<div class="row"><button class="btn">{T("Зберегти доступ")}</button></div></form></div></section>')
+            may = '<div class="mms">' + "".join(f'<a class="mm all" href="/s/{e(x)}">{e(x)}</a>' for x in cur) + "</div>" if cur else f'<p class="muted">{T("Жодного.")}</p>'
+        if d["admin"]:
+            about, act = T("Пристрій може відкривати цю панель. Вхід усе одно потрібен."), self.bform(s, "admin_off", T("Закрити"), "btn")
+        elif not d["verified"]:
+            about, act = T("Спершу перевірте адресу: доти пристрій не можна зробити адміном."), ""
+        else:
+            about, act = T("Панель закрита для цього пристрою."), self.go("#admin", T("Відкрити"))
+        pill = f'<span class="pill warn">{T("відкрито")}</span>' if d["admin"] else f'<span class="pill">{T("закрито")}</span>'
+        parts.append(self.group(
+            T("Доступи"), T("Що цей пристрій може відкривати."),
+            self.card(T("Сайти пристрою"), T("Лише ці сайти, незалежно від сайтів локації. Діє, коли хаб бачить власну адресу пристрою."), may, self.go("#sites", T("Змінити"))),
+            self.card(T("Ця панель"), about, pill, act),
+            self.modal("sites", T("Сайти пристрою"), f'<form method="post">{cs}<input type="hidden" name="act" value="sites">{self.toggles(wgj("site", "list"), cur, d.get("except"))}'
+                       f'<div class="row"><button class="btn">{T("Зберегти доступ")}</button></div></form>'),
+            self.modal("admin", T("Зробити адмін-пристроєм"),
+                       f'<p class="muted">{T("Адреса не доводить, що це той самий пристрій: хтось у цій мережі може її підробити. Тому панель усе одно попросить увійти.")}</p>'
+                       f'<form method="post" class="row">{cs}{self.code_field("dad", True)}'
+                       f'<button class="btn" data-tone="warn" name="act" value="admin_on">{T("Зробити адмін-пристроєм")}</button></form>') if d["verified"] and not d["admin"] else ""))
+        # the device itself
         lat = T("Ім'я латиницею")
-        parts.append(f'<section data-m="edit" id="edit"><h2>{T("Назви й адреса")}</h2><div class="panel"><form method="post">{cs}<input type="hidden" name="act" value="save"><div class="g2">'
-                     f'<div><label class="f" for="dt">{T("Назва")}</label><input type="text" id="dt" name="title" maxlength="80" value="{e(d["title"])}"></div>'
-                     f'<div><label class="f" for="dna">{lat}</label><input type="text" id="dna" name="name" required data-name maxlength="31" '
-                     f'autocapitalize="none" autocomplete="off" spellcheck="false" pattern="{NAME_PATTERN}" value="{e(dev)}"></div>'
-                     f'<div><label class="f" for="dno">{T("Опис")}</label><input type="text" id="dno" name="note" maxlength="80" value="{e(d["note"])}"></div>'
-                     f'<div><label class="f" for="dip">{T("Адреса в мережі локації")}</label><input type="text" id="dip" name="ip" required value="{e(d["ip"])}"></div></div>'
-                     f'<label class="check"><input type="checkbox" name="pinned" value="1">{T("Підтверджую: на роутері нову адресу закріплено за цим пристроєм")}</label>'
-                     f'<p class="hint">{T("Нова адреса потребує коду й нової перевірки, а доступ до панелі знімається.")}</p>'
-                     f'<div class="row">{self.code_field("dsc")}<button class="btn">{T("Зберегти")}</button></div></form></div></section>')
-        ask = T("Видалити пристрій {0}? Він знову виглядатиме для хаба як уся локація, коли приберете виняток на роутері.", d["title"])
-        parts.append(f'<section data-m="edit"><h2>{T("Небезпечні дії")}</h2><div class="panel"><form method="post" class="row">{cs}{self.code_field("drm", True)}'
-                     f'<button class="btn" data-tone="bad" data-variant="destructive" name="act" value="rm" data-confirm="{e(ask)}">{T("Видалити пристрій")}</button></form></div></section>')
+        form = (f'<form method="post">{cs}<input type="hidden" name="act" value="save"><div class="g2">'
+                f'<div><label class="f" for="dt">{T("Назва")}</label><input type="text" id="dt" name="title" maxlength="80" value="{e(d["title"])}"></div>'
+                f'<div><label class="f" for="dna">{lat}</label><input type="text" id="dna" name="name" required data-name maxlength="31" '
+                f'autocapitalize="none" autocomplete="off" spellcheck="false" pattern="{NAME_PATTERN}" value="{e(dev)}"></div>'
+                f'<div><label class="f" for="dno">{T("Опис")}</label><input type="text" id="dno" name="note" maxlength="80" value="{e(d["note"])}"></div>'
+                f'<div><label class="f" for="dip">{T("Адреса в мережі локації")}</label><input type="text" id="dip" name="ip" required value="{e(d["ip"])}"></div></div>'
+                f'<label class="check"><input type="checkbox" name="pinned" value="1">{T("Підтверджую: на роутері нову адресу закріплено за цим пристроєм")}</label>'
+                f'<p class="hint">{T("Нова адреса потребує коду й нової перевірки, а доступ до панелі знімається.")}</p>'
+                f'<div class="row">{self.code_field("dsc")}<button class="btn">{T("Зберегти")}</button></div></form>')
+        parts.append(self.group(
+            T("Пристрій"), T("Назви й адреса, за якими його знає хаб."),
+            self.card(T("Назви й адреса"), "", self.pairs(((T("Назва"), d["title"], 0), (lat, dev, 1), (T("Опис"), d["note"] or T("немає"), 0),
+                                                           (T("Адреса"), d["ip"], 1))), self.go("#edit", T("Змінити"))),
+            self.modal("edit", T("Назви й адреса"), form),
+            self.card(T("Видалити пристрій"), T("Його доступи буде забрано."), f'<div class="mms">{self.go("#remove", T("Видалити пристрій"), "bad")}</div>'),
+            self.modal("remove", T("Видалити пристрій"),
+                       f'<p>{T("Видалити пристрій {0}? Він знову виглядатиме для хаба як уся локація, коли приберете виняток на роутері.", e(d["title"]))}</p>'
+                       f'<form method="post" class="row">{cs}{self.code_field("drm", True)}<button class="btn" data-tone="bad" name="act" value="rm">{T("Видалити пристрій")}</button></form>')))
         return self.layout(s, d["title"], hero, "".join(parts), "locations", "s-ok" if cls == "ok" else "s-warn")
 
     @staticmethod
@@ -4262,7 +4289,7 @@ class H(http.server.BaseHTTPRequestHandler):
                     ok, err = False, T("Щоб дати доступ до панелі, потрібен правильний код із застосунку")
             elif f.get("role") == "server" and not guest:
                 args += ["--role", "server"]
-            if ok and str(f.get("ip", "")).strip() and not str(f["ip"]).strip().isdigit():
+            if ok and not re.fullmatch("[0-9]{0,3}", str(f.get("ip", "")).strip()):
                 ok, err = False, T("Номер адреси: лише цифри")
             if ok and not KEY_RE.match(name):
                 ok, err = False, T("Ім'я: ") + KEY_HINT[0].lower() + KEY_HINT[1:]
@@ -4313,10 +4340,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 f'<div class="hours togs">{hours}</div><p class="hint gst">{lguest}</p></fieldset>'
                 f'<fieldset class="perm"><legend class="f">{T("Роль")}</legend><div class="kinds r3">{roles}</div></fieldset>'
                 + self.ip_field(book, "client" if guest else role, value=f.get("ip"))
-                + f'<fieldset><legend class="f">{T("Сайти")}</legend>{self.toggles(wgj("site", "list"), [])}</fieldset>'
+                + f'<fieldset><legend class="f">{T("Сайти")}</legend>{self.toggles(wgj("site", "list"), "*" if f.get("all") else vals(f, "site"))}</fieldset>'
                 f'<details class="more"><summary>{T("Телефон і термін дії")}</summary><div class="g2"><div><label class="f" for="ph">{lphone}</label><input type="tel" id="ph" name="phone" placeholder="+380671234567" value="{g("phone")}"></div>'
                 f'<div class="perm"><label class="f" for="ex">{lexp}</label><input type="date" id="ex" name="expires" value="{g("expires")}"></div></div>'
-                f'<label class="check perm"><input type="checkbox" name="autorevoke" value="1" checked>{T("Автовідкликання після {0} дн без підключень", INACTIVE_DAYS)}</label></details>'
+                f'<label class="check perm"><input type="checkbox" name="autorevoke" value="1"{"" if f.get("name") and not f.get("autorevoke") else " checked"}>{T("Автовідкликання після {0} дн без підключень", INACTIVE_DAYS)}</label></details>'
                 f'<div class="adm">{self.code_field("cdn", label=T("Код із застосунку (лише для ролі адмін)"))}</div>'
                 f'<div class="row"><button class="btn" data-tone="add">{T("Видати ключ")}</button></div></form>')
 

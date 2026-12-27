@@ -264,6 +264,21 @@ def test_address_of_a_new_key(panel):
     assert c.req("POST", "/keys/new", {**new, "name": "tv2", "ip": "77"})[1] == "/c/tv2", "the number is free again"
 
 
+def test_forms_of_a_key_survive_odd_input(panel):
+    c, tok = logged_in(panel)
+    for act in ("save", "term"):                              # the key was deleted while its page was open
+        assert c.req("POST", "/c/gone", {"csrf": tok, "act": act})[:2] == (303, "/keys")
+    for ip in ("\u00b2", "\u0663", "-1", "7777"):
+        assert c.req("POST", "/c/phone", {"csrf": tok, "act": "save", "ip": ip})[0] == 303
+    assert panel.hub.state()["clients"]["phone"]["ip"] == "10.77.0.10"
+    st, _, t, _ = c.req("POST", "/keys/new", {"csrf": tok, "name": "phone", "kind": "perm", "role": "client", "site": "nas", "ip": "60"})
+    assert st == 200 and re.search(r'name="site" value="nas" checked', t) and 'value="60"' in t, "a refused form keeps what was chosen"
+    assert not re.search(r'name="autorevoke" value="1" checked', t)
+    # a location: a refused save does not rename it
+    c.req("POST", "/l/home", {"csrf": tok, "act": "save", "name": "flat", "title": "x", "networks": "10.0.0.0/8"})
+    assert "flat" not in panel.hub.state()["locations"]
+
+
 def test_underscore_key_on_site_and_log_pages(panel):
     panel.hub.run("add", "macbook_m2")
     c, tok = logged_in(panel)

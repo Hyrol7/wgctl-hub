@@ -564,8 +564,8 @@ i.c1{background:var(--c1)}i.c2{background:var(--c2)}
 .mini{display:block;width:120px;height:18px}
 .rl{display:inline-block;font-size:12px;font-weight:550;border-radius:6px;padding:1px 8px;color:color-mix(in srgb,var(--rc) 80%,var(--ink));background:color-mix(in srgb,var(--rc) 14%,transparent)}
 .who{display:flex;align-items:center;gap:8px;margin-top:6px}.only-n{display:none}.mm.all{white-space:nowrap}.mm.all::before{content:none}
-.table.locs .adr{width:max-content}.table.ks td:nth-child(3){white-space:nowrap}.table.ks .why{color:var(--bad);max-width:200px}.table.ks progress.bar{min-width:96px}.table.ks progress.bar::-webkit-progress-value{background:var(--ok)}.table.ks progress.bar::-moz-progress-bar{background:var(--ok)}
-.table.ks progress.hot::-webkit-progress-value{background:var(--warn)}.table.ks progress.hot::-moz-progress-bar{background:var(--warn)}
+.table.locs .adr{width:max-content}.table.ks td:nth-child(3){white-space:nowrap}.table.ks .why{color:var(--bad);max-width:200px}.table.ks progress.bar{min-width:96px}:is(.ks,.grp) progress.bar::-webkit-progress-value{background:var(--ok)}:is(.ks,.grp) progress.bar::-moz-progress-bar{background:var(--ok)}
+:is(.ks,.grp) progress.bar.hot::-webkit-progress-value{background:var(--warn)}:is(.ks,.grp) progress.bar.hot::-moz-progress-bar{background:var(--warn)}
 /* less room, less said: first the sites and the traffic go, on a phone the name and the state stay; the rest is on the page of the row.
    What does not answer is always named. */
 @container (max-width:860px){.table.locs :is(th,td){padding-inline:10px}.table.locs :is(th,td):nth-child(4),.table.locs :is(th,td):nth-child(5){display:none}.table.locs:not(.ks) td:first-child:has(~td .mm.bad)::after{content:attr(data-down);display:block;color:var(--bad);font-size:12.5px;margin-top:6px}}

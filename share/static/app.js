@@ -257,7 +257,7 @@ $$('form',g).forEach(function(f){delete f.dataset.dirty;f.reset()});ipfs(g);var 
 if(g.hasAttribute('data-once'))g.remove();if(location.hash==='#'+g.id)history.replaceState(null,'',location.pathname+location.search)},true);
 /* a dialog that is not part of the page: a QR code, router commands, new backup codes, another page's form */
 var result=function(title,nodes){var g=dialog(d,'m-result',title);g.setAttribute('data-once','');var b=$('.mdl-b',g);
-nodes.forEach(function(n){b.appendChild(d.importNode(n,true))});body.appendChild(g);show(g);return g};
+nodes.forEach(function(n){b.appendChild(d.importNode(n,true))});body.appendChild(g);ipfs(g);show(g);return g};
 var remote=function(url){busy(true);return read(url).then(function(x){var c=$('.content',x.doc);enhance(c);
 $$('form',c).forEach(function(f){if(!f.getAttribute('action'))f.setAttribute('action',url)});
 var g=result($('h1',x.doc).textContent,[].slice.call(c.children));g.setAttribute('data-remote',url);sites()})
@@ -303,14 +303,15 @@ d.addEventListener('change',function(ev){if(ev.target.id==='all-sites')sites()})
 var ipfs=function(root,moved){$$('.ipf',root).forEach(function(x){var q;try{q=JSON.parse(x.getAttribute('data-ip'))}catch(e){return}
 var f=x.closest('form'),i=$('input',x),pill=$('.pill',x),near=$('.near',x),pick=f&&$('[name=role]:checked',f),guest=f&&$('#k-guest:checked',f);
 var r=q.roles[guest?'client':pick?pick.value:q.role]||q.roles[q.role],say=function(t){return t.replace('{0}',r[0]).replace('{1}',r[1])};
-var free=function(n){return n>=r[0]&&n<=r[1]&&(n===q.cur||!(n in q.used)&&!(n in q.held))},list=[],n;
+var who=$('[name=name]',f),back=who&&q.last[who.value];
+var free=function(n){return n>=r[0]&&n<=r[1]&&!(n in q.used)&&(!(n in q.held)||n===back)},list=[],n;
 for(n=r[0];n<=r[1]&&list.length<6;n++)if(free(n)&&n!==q.cur)list.push(n);
-if(moved&&!free(+i.value))i.value=q.cur>=r[0]&&q.cur<=r[1]?q.cur:list.length?list[0]:'';
-var v=+i.value,ok=free(v),t=v===q.cur&&v?q.t.cur:ok?q.t.free:v in q.held?q.t.held.replace('{0}',q.held[v].join(', ')):v in q.used?q.t.used.replace('{0}',q.used[v]||'-'):say(q.t.range);
+if(moved&&!free(+i.value))i.value=q.cur||(list.length?list[0]:'');
+var v=+i.value,ok=v>0&&(v===q.cur||free(v)),t=v===q.cur&&v?q.t.cur:ok?q.t.free:v in q.held?q.t.held.replace('{0}',q.held[v].join(', ')):v in q.used?q.t.used.replace('{0}',q.used[v]||'-'):say(q.t.range);
 pill.hidden=!i.value;pill.textContent=t;pill.className='pill'+(ok?v===q.cur?'':' ok':' bad');i.setCustomValidity(!i.value||ok?'':t);
 $('.hint',x).textContent=say(q.t.hint);near.hidden=!list.length;$$('button',near).forEach(function(b){b.remove()});
 list.forEach(function(n){var b=el(d,'button','btn',n);b.type='button';b.setAttribute('data-size','sm');b.setAttribute('data-variant','outline');b.setAttribute('data-num',n);b.setAttribute('aria-pressed',n===v);near.appendChild(b)})})};
-d.addEventListener('input',function(ev){if(ev.target.closest('.ipf')){ev.target.value=ev.target.value.replace(/\D/g,'');ipfs(ev.target.form)}});
+d.addEventListener('input',function(ev){if(ev.target.matches('.newkey [name=name]'))ipfs(ev.target.form);if(ev.target.closest('.ipf')){ev.target.value=ev.target.value.replace(/\D/g,'');ipfs(ev.target.form)}});
 d.addEventListener('change',function(ev){if(ev.target.matches('[name=role],[name=kind]')&&ev.target.form)ipfs(ev.target.form,true)});
 d.addEventListener('click',function(ev){var b=ev.target.closest('.near [data-num]');if(!b)return;var x=b.closest('.ipf'),i=$('input',x);i.value=b.getAttribute('data-num');i.form.dataset.dirty='1';ipfs(i.form);var n=$('[data-num="'+i.value+'"]',x);if(n)n.focus()});
 

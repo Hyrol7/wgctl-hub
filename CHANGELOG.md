@@ -24,6 +24,9 @@
   `wgctl addresses` lists the ranges and the numbers taken.
 - Deleting a key frees its number at once; a disabled key keeps it. A number that a site or a service still points to is not given
   to another key, so requests never reach someone else's device; the deletion window names those sites.
+- A device of a location has the same three groups: the address, access and the device itself.
+- The key you are connected with now is marked before you disable or delete it. A refused form of a new key keeps the chosen sites.
+  Changing the role of a key does not change its address by itself.
 
 ## 1.19.0
 
