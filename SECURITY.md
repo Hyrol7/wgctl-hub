@@ -11,10 +11,10 @@ Include what you found, how to reproduce it and which version (`grep ^VERSION /u
 
 ## Scope
 
-In scope: `wgctl`, `vpnadmin`, `install.sh`, the generated Caddy/nftables/WireGuard/systemd configuration, and the documented router rules.
+In scope: `wgctl`, `vpnadmin`, `wgctl-agent`, `wgctl-ask`, `wgctl-update`, `install.sh`, the generated Caddy/nftables/WireGuard/systemd configuration, and the documented router rules.
 
 Out of scope: vulnerabilities in WireGuard, Caddy, signal-cli, the OS, or a misconfiguration that contradicts the documentation (for example a router that forwards everything from the tunnel).
 
 ## Supported versions
 
-Only the latest release receives fixes. Upgrade with `git pull && sudo ./install.sh --upgrade`.
+Only the latest release receives fixes. Upgrade with `sudo wgctl-update`.

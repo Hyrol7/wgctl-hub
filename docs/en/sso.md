@@ -68,7 +68,7 @@ First sign-in: open the site, sign in with the password, add TOTP or a passkey. 
 
 ## Users, access and the home page
 
-Users can be managed in wgctl and in the panel (the Users section) instead of editing `users.yml` by hand:
+Users can be managed in wgctl and in the panel (the *SSO users* page) instead of editing `users.yml` by hand:
 
 ```sh
 sudo wgctl sso user import                       # once: move existing users (passwords and 2FA are kept)
@@ -81,7 +81,7 @@ sudo wgctl sso user rm guest
 sudo wgctl sso user list
 ```
 
-**Roles.** Every user has one role: `admin` (password and a second factor), `user` (password) or `viewer` (read only, password). The role reaches the services as a group of the same name in the `Remote-Groups` header, so each service maps it to its own three roles. The service itself enforces read-only access. Extra groups (`--groups`) are for access to particular sites. In the panel these are the "default groups" of the profile; the page of the user shows what each site really receives.
+**Roles and groups.** Every user has one role: `admin`, `user` or `viewer` (read only). Who needs a second factor is chosen for each user, see below. The role reaches the services as a group of the same name in the `Remote-Groups` header, so each service maps it to its own three roles. The service itself enforces read-only access. Extra groups (`--groups`) are for access to particular sites. In the panel these are the "default groups" of the profile; the page of the user shows what each site really receives.
 
 Passwords go on stdin only, never in the command line. wgctl writes `users.yml` itself (PBKDF2-SHA512, which Authelia reads); Authelia picks the file up without a restart, so sessions survive.
 
@@ -128,6 +128,8 @@ access_control:
 
 **Home page.** `sudo wgctl sso portal on` makes the domain itself (`https://example.com`) public through Cloudflare. After signing in through SSO everyone sees their sites: public ones, SSO sites they may enter and VPN sites of their keys. To have Authelia send users there after sign-in, set `default_redirection_url: 'https://example.com'` under `session.cookies` in `configuration.yml`. The sign-in page must be public too: `sudo wgctl site set auth --public on`. Keep technical sites (APIs, data intake) off it with `sudo wgctl site set NAME --home off` or the checkbox in the site settings; sites reached through the VPN get green cards there. From 24 December to 7 January the page is festive (snow, a garland, a greeting); to turn that off: `sudo wgctl sso portal --festive off`.
 
+![Home page of a user](../img/home.png)
+
 **Requests from the home page.** Below the sites everyone sees *My devices* (their keys, until when each works) and *My requests*. A person can ask for three things, and nothing opens until an admin answers:
 
 - a site: the "No access" page of a site has the button *Ask for access*. Sites that are closed to a person are not listed anywhere; they can only ask for one whose address they know;
@@ -149,7 +151,7 @@ Access for a time ends by itself after the last day; access given by hand on the
 
 ## Sign-in for applications outside the VPN (OIDC)
 
-Authelia can be an OpenID Connect sign-in provider for sites and applications that do not go through this hub: behind Cloudflare Access or with their own OIDC sign-in (Grafana, Portainer, your own projects). The logins, roles and the "second factor only for admins" rule are the same as for SSO sites.
+Authelia can be an OpenID Connect sign-in provider for sites and applications that do not go through this hub: behind Cloudflare Access or with their own OIDC sign-in (Grafana, Portainer, your own projects). The logins, roles and the choice of who needs a second factor are the same as for SSO sites.
 
 Needed: the users are managed by wgctl (`sudo wgctl sso user import`) and the sign-in page is public (`sudo wgctl site set auth --public on`), because applications and Cloudflare reach it from the internet.
 
@@ -164,7 +166,7 @@ wgctl writes the `identity_providers.oidc` section to its own file `/etc/autheli
 
 **Your own application.** `sudo wgctl sso oidc client add grafana --name Grafana --redirect https://grafana.example.org/login/generic_oauth`. Configure the application with the discovery address `https://auth.example.com/.well-known/openid-configuration`, the client_id and the secret; scopes `openid profile email groups`, PKCE S256 is required. An application without a server (SPA, mobile): `--public`, no secret. The secret is sent with `client_secret_basic`; if the application can only POST it, `--auth-method client_secret_post`.
 
-**Who may sign in.** `--site SITE` lets in the same people as that SSO site, and the Access page then gives both with one cell. Or a list of its own: `--allow "anna,group:ops"` when adding, or `sudo wgctl sso oidc client set ID --allow ...`; without a list, every SSO user. Everyone else is refused by Authelia and never reaches the application. A new secret: `client set ID --new-secret` (the old one stops working at once). The same in the panel: Users → Applications (OIDC); turning on, a new secret and deleting need a code.
+**Who may sign in.** `--site SITE` lets in the same people as that SSO site, and the Access page then gives both with one cell. Or a list of its own: `--allow "anna,group:ops"` when adding, or `sudo wgctl sso oidc client set ID --allow ...`; without a list, every SSO user. Everyone else is refused by Authelia and never reaches the application. A new secret: `client set ID --new-secret` (the old one stops working at once). The same in the panel: SSO users → *Applications (OIDC)*; turning on, a new secret and deleting need a code.
 
 The application gets `preferred_username` (the login), `name`, `email` and `groups`, including the role, in the ID token. Tie the account in the application to `sub` or `preferred_username`.
 

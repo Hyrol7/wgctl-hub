@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.26.0
+
+- Network map: the two traffic lanes of a link run closer together and grow less with the speed.
+- The Log page opens faster on a big log: the list of names for the filter no longer reads every row.
+- Removed code, styles and icons that nothing used any more.
+- Guides brought up to date with the panel (Access page, roles on the map, SSO groups, requests, updating); the upgrade from the unreleased 3.x is gone from them. New pictures in the light theme: keys, sites, a location, activity and the home page.
+- `tools/screenshots.py --docs` draws the pictures of the guides with a month of made-up history and live traffic.
+- A test checks that every `wgctl` command, link and picture in the guides exists and that both languages are in step.
+
 ## 1.25.0
 
 - **Home page in the look of the panel**, light or dark as on the device; the festive look stays on top of it until 7 January. Below the

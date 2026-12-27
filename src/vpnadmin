@@ -44,7 +44,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.25.0"
+VERSION = "1.26.0"
 
 
 def _load_config():
@@ -1042,13 +1042,8 @@ def place(g):
 
 
 STATE_WORD = {"s-ok": T("Усе працює"), "s-warn": T("Потрібна увага"), "s-bad": T("Збій"), "s-idle": ""}
-STATUS = {"active": (T("активний"), "ok"), "disabled": (T("вимкнений"), "warn"), "revoked": (T("відкликаний"), "muted")}
 REASON = {"manual": T("вручну"), "expired": T("минув термін"), "suspicious": T("підозріла активність"), "double": T("один ключ на кількох пристроях")}
 CAT = {"security": T("безпека"), "access": T("доступ"), "warn": T("увага"), "health": T("стан"), "connect": T("зв'язок"), "info": T("інфо"), "visit": T("відвідування"), "system": T("система")}
-
-
-def badge(text, kind):
-    return f'<span class="badge {kind}">{e(text)}</span>'
 
 
 # button kinds: "pri"/"fill" is the main button, "danger" destructive, the rest outline
@@ -1080,10 +1075,6 @@ def toast_text(text):
     """The first sentence of a message is its title, the rest goes under it."""
     m = re.match(r"(.{6,90}?[.!?:])\s+(\S.*)$", text, re.S)
     return f"<b>{e(m.group(1))}</b> {e(m.group(2))}" if m else f"<b>{e(text)}</b>"
-
-
-def dot(kind):
-    return f'<span class="dot {kind}" aria-hidden="true"></span>'
 
 
 # ---- static files: content-hashed version, cached for a year, pre-gzipped ----
@@ -2195,10 +2186,6 @@ class H(http.server.BaseHTTPRequestHandler):
             return "ok", T("онлайн") + (f", {city}" if city else "")
         return "idle", T("офлайн, {0}", ago(c['last_seen'])) if c["last_seen"] else T("ще не підключався")
 
-    @staticmethod
-    def role_tag(role):
-        return f'<span class="rl r-{role}">{ROLE_NAME.get(role, "")}</span>'
-
     def key_term(self, c):
         """How long the key lives: (text, share left or None, days left when the end is near or None)."""
         left = c.get("autorevoke_in_days")
@@ -2546,7 +2533,7 @@ class H(http.server.BaseHTTPRequestHandler):
         return f'data-t="{e(title)}" data-s="{e(sub)}"' + (f' data-k="{e(key)}"' if key else "") + f' aria-label="{e(title + ": " + sub)}"'
 
     @staticmethod
-    def flows(key, hx, hy, x, y, hub=66, end=16, gap=5.5):
+    def flows(key, hx, hy, x, y, hub=66, end=16, gap=2.8):
         """Two lanes of a link, each drawn the way its traffic runs: 0 to the hub, 1 from the hub (the indexes of a speed)."""
         n = ((x - hx) ** 2 + (y - hy) ** 2) ** .5 or 1
         ux, uy = (x - hx) / n, (y - hy) / n
@@ -3055,7 +3042,7 @@ class H(http.server.BaseHTTPRequestHandler):
             spots.append((d, hx + 166 * math.cos(a), hy + 164 * math.sin(a)))
         for d, x, y in spots:
             cls = d["state"] if d["state"] in ("ok", "warn", "bad") else "off"
-            out.append(self.flows("c/" + d["name"], hx, hy, x, y, 42, 15, 3.5)
+            out.append(self.flows("c/" + d["name"], hx, hy, x, y, 42, 15, 2)
                        + f'<a href="/c/{d["name"]}" aria-label="{e(d["name"])}"><circle class="hit" cx="{x:.0f}" cy="{y:.0f}" r="13"/>'
                        f'{self.dev_mark(d.get("role", "client"), cls, x, y, .62 if len(devs) <= 24 else .45)}</a>')
         for ang, pl, _ in places:
@@ -3064,7 +3051,7 @@ class H(http.server.BaseHTTPRequestHandler):
             x, y = hx + 100 * math.cos(math.radians(ang)), hy + 104 * math.sin(math.radians(ang))
             key = "l/" + pl["href"][3:] if pl["href"].startswith("/l/") else ""
             card, w, h = self.place_card(pl, x, y, key, phone=True)
-            flow = self.flows(key, hx, hy, x, y, 42, self.edge(hx, hy, x, y, w, h), 3.5) if key else ""
+            flow = self.flows(key, hx, hy, x, y, 42, self.edge(hx, hy, x, y, w, h), 2) if key else ""
             out.append(f'<g class="nd"><line class="spoke {pl["cls"]}" x1="{hx}" y1="{hy}" x2="{x:.0f}" y2="{y:.0f}"/>{flow}{card}</g>')
         out.append(f'<circle class="hubr" cx="{hx}" cy="{hy}" r="39"/><circle class="hubc" cx="{hx}" cy="{hy}" r="32"/>'
                    f'<text class="ht" x="{hx}" y="{hy + 5}" text-anchor="middle">VPS</text></svg>')

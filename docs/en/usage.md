@@ -4,6 +4,8 @@ Everything can be done in the panel (`https://vpnadmin.<domain>`, admin keys onl
 
 ## Keys
 
+![WG keys page](../img/keys.png)
+
 A key is one WireGuard config for one device. Names: lowercase Latin letters, digits, hyphens and `_`, up to 31 characters (`iphone-olena`, `macbook_m2`).
 
 **Roles.** Every key has a role, and the role decides its address:
@@ -14,7 +16,7 @@ A key is one WireGuard config for one device. Names: lowercase Latin letters, di
 | `server` | `.20–.50` | a device that hosts sites; no auto-revoke |
 | `client` | `.51–.250` | a person or someone else's computer, guests; an explicit site list only |
 
-Ranges are changed in the panel (Settings → *Keys* → *Address ranges*) or with `sudo wgctl config --ranges "admin=10-19,60-69 client=70-250"`. A role, or locations, may have several ranges separated by commas; they can't overlap and stay within the numbers the firewall lets in (2–250 by default). To raise the limit, up to 254, change `clients_to` in `/etc/wgctl/config.toml` and the last number of `define VPN_CLIENTS` in `/etc/nftables.conf` to the same value, then run `sudo nft -c -f /etc/nftables.conf && sudo nft -f /etc/nftables.conf`, `sudo wgctl render` and `sudo systemctl restart vpnadmin`. They are written to the `[addresses]` section of `config.toml`; the older `[roles]` section counts while there is none. Existing keys and locations keep their addresses. A new key gets the first free address of its range; another number can be chosen in the panel form or with `--ip N`. `wgctl addresses` shows the numbers taken and free. A deleted key frees its number at once, a disabled one keeps it. A number that a site or a service still points to is not given to a new key until they are changed. The address of a key is changed on both sides: the number in the panel (or `wgctl move`) and the `Address` line on the device. While only one side is changed, WireGuard on the hub drops everything the device sends and the panel says "waits for its new address". The panel shows the role on the key card, in the Overview filters and as the ring colour on the map. Keys created before roles get one automatically: admin if they had panel access, server if a site or TCP service lives on them, client otherwise.
+Ranges are changed in the panel (Settings → *Keys* → *Address ranges*) or with `sudo wgctl config --ranges "admin=10-19,60-69 client=70-250"`. A role, or locations, may have several ranges separated by commas; they can't overlap and stay within the numbers the firewall lets in (2–250 by default). To raise the limit, up to 254, change `clients_to` in `/etc/wgctl/config.toml` and the last number of `define VPN_CLIENTS` in `/etc/nftables.conf` to the same value, then run `sudo nft -c -f /etc/nftables.conf && sudo nft -f /etc/nftables.conf`, `sudo wgctl render` and `sudo systemctl restart vpnadmin`. They are written to the `[addresses]` section of `config.toml`; the older `[roles]` section counts while there is none. Existing keys and locations keep their addresses. A new key gets the first free address of its range; another number can be chosen in the panel form or with `--ip N`. `wgctl addresses` shows the numbers taken and free. A deleted key frees its number at once, a disabled one keeps it. A number that a site or a service still points to is not given to a new key until they are changed. The address of a key is changed on both sides: the number in the panel (or `wgctl move`) and the `Address` line on the device. While only one side is changed, WireGuard on the hub drops everything the device sends and the panel says "waits for its new address". The WG keys page has a table for every role, and on the map the role is the colour and the sign of a device; the ring around it means it is connected. Keys created before roles get one automatically: admin if they had panel access, server if a site or TCP service lives on them, client otherwise.
 
 ```bash
 sudo wgctl add iphone-olena --sites nas,photos --phone +15551234567 --qr
@@ -59,7 +61,9 @@ sudo wgctl site rm nas
 sudo wgctl site restore nas            # bring it back within 10 min, with its access
 ```
 
-The site is `https://nas.<domain>`. A backend is always an IPv4 address (no host names, so DNS tricks cannot point a site somewhere else; the exception is an [external backend](#external-backend)): inside a location's networks, a device with a key, or the VPS itself (`http://127.0.0.1:3000`). Sites on the VPS itself need no location: on the overview map they sit on their own "This VPS" planet. On the VPS only ports from 1024 are allowed, except Caddy's admin API (2019), the panel (8090) and the TCP service ports (2201–2999).
+The site is `https://nas.<domain>`. A backend is always an IPv4 address (no host names, so DNS tricks cannot point a site somewhere else; the exception is an [external backend](#external-backend)): inside a location's networks, a device with a key, or the VPS itself (`http://127.0.0.1:3000`). Sites on the VPS itself need no location: on the overview map they have their own card "This VPS". On the VPS only ports from 1024 are allowed, except Caddy's admin API (2019), the panel (8090) and the TCP service ports (2201–2999).
+
+![Sites page](../img/sites.png)
 
 The Sites page has a table for every place: a location, a device, the VPS, the internet. In the form of a new site choose the place and type the address; the panel says at once whether it answers.
 
@@ -111,15 +115,17 @@ The Cloudflare token needs one more permission for this: **Zone → SSL and Cert
 
 ## Access page in the panel
 
-**Access** in the panel menu shows who may reach what on one page, in three tabs:
+![Access page](../img/access.png)
 
-- **Keys and locations**: a matrix of keys and locations against sites and TCP services. Click a cell to give or take a right. Grey cells with a lock are given automatically (a public site is open to everyone, every admin key reaches an SSH service with "SSH for admins"); hover for the reason. A key with "all sites" shows grey cells too: a click closes just that site (an exception), a second click opens it again. The switch "Show automatic rights" hides the automatic cells; the search filters keys, or sites when no key matches.
-- **Users and roles**: SSO users, SSO groups and "everyone who signed in" against SSO sites. Each cell takes a role from the roles the site accepts, or "as in the profile", and the site's own groups (tick a group to give it). A user without a grant of their own sees where they still get in through a group or "everyone who signed in". The last column lists the VPN sites the user's keys reach.
-- **Check access**: a user, a device (a key or "from the internet") and a site give "opens / will not open" step by step: the network, the SSO role, and whether the user owns the key.
+**Access** in the panel menu shows who may open what. It is the only page where the access of a key, a location or a user is changed; the other pages show it and link here. It has three tabs:
 
-Changes add up (the changed cells are marked) and **Apply in one batch** sends them to `wgctl access apply`: everything is checked first, then Caddy reloads once; one wrong value and nothing changes. Giving the admin role on a site, opening a site to everyone who signed in, or letting a site accept another standard role needs a code from the app, like making a site public. Without JavaScript the matrices are ordinary forms with an **Apply** button.
+- **Keys and locations**: a table of keys, locations and their devices against sites and TCP services. A click on a cell gives or takes away access. "Auto" is given by itself (a public site is open to everyone, every admin key reaches a service with "SSH for admins"); point at it to see why. A key with "all sites" has a lock in its cells: a click closes just that site, a second click opens it again.
+- **SSO users**: users, SSO groups and "Everyone who signed in" against the sites with SSO. A click on a cell offers *none*, *as in the profile* or *own groups*: one group or several that this site receives. A grey cell means the access comes from a group or from "Everyone who signed in".
+- **Check access**: a user, a device (a key or "from the internet") and a site give the answer step by step: the network, the SSO groups, and whether the key belongs to the user.
 
-The key page and the user page show their rights read-only with a link "Access of this key / user"; the site page has the SSO settings (accepted roles, own groups, what everyone who signed in gets) and a "Who has access" summary.
+The search finds a key, a user or a site. On a phone the tables become lists.
+
+Changes add up in a bar at the bottom, and **Apply** sends them together to `wgctl access apply`: everything is checked first, then Caddy reloads once; one wrong value and nothing changes. A code or a passkey is needed when the group `admin` is given or a site opens wider, as with making a site public. Without JavaScript the tables are ordinary forms with the same button.
 
 ## Monitoring and security signals
 
@@ -134,6 +140,8 @@ The key page and the user page show their rights read-only with a link "Access o
 `wgctl trust NAME` ("it's me") trusts the country and provider the key was flagged for and clears the flag: moving between that network and the usual one (a spare satellite line, for example) is no longer suspicious. `wgctl clear NAME` only removes the flag, so it comes back next time; `wgctl disable NAME --reason suspicious` blocks it.
 
 ## Activity: who opens what
+
+![Activity page](../img/activity.png)
 
 The **Activity** page counts requests to your sites from Caddy's access log: by day, week, month, 90 days or year, by key, SSO account, site and place.
 Keys (with locations and their devices) and SSO accounts are counted apart: a key has everything that was opened from the device, an account
@@ -162,4 +170,4 @@ The log records everything that happens on the hub and who did it:
 
 Phone numbers, e-mail and secret paths do not get into the recorded commands. The Log page filters by key, site, user, dates, IP and importance, searches, and downloads CSV (up to 5000 events). Events are kept for 365 days (`journal_days` in `[policy]`), at most 300 thousand. The database `/var/lib/wgctl/journal.db` is not in the backup; the text log `/var/log/wgctl.log` stays.
 
-The panel shows the same data with charts on the key, site, location and server pages. History is kept for 90 days.
+The panel shows charts of the same data on the pages of a key, a site and a location, and the state of the VPS in Settings → *Server*. History is kept for 90 days.
