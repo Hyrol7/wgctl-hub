@@ -44,7 +44,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.23.0"
+VERSION = "1.24.0"
 
 
 def _load_config():
@@ -619,9 +619,9 @@ def cli_backup_codes():
 # and run in parallel; any change clears the cache, so after an action the page is always fresh.
 CACHE_SEC = 3
 _cache, _cache_lock = {}, threading.Lock()
-_READ = {"status", "list", "show", "log", "conf", "qr", "server", "config", "history", "visits", "addresses"}
+_READ = {"status", "list", "show", "log", "conf", "qr", "server", "config", "history", "visits", "addresses", "activity"}
 _READ2 = {("site", "list"), ("site", "check"), ("notify", "show"), ("notify", "groups"), ("tcp", "list"), ("sso", "--json"), ("sso", "user"), ("sso", "oidc"), ("location", "list"),
-          ("location", "device-conf")}
+          ("location", "device-conf"), ("location", "device-state"), ("location", "wake-conf"), ("update", "status")}
 
 
 def _is_read(args):
@@ -686,7 +686,7 @@ def wg_in(args, inp, timeout=60):
 
 _req = threading.local()                 # .bg: this request is a background refresh of an open page; .actor: who sent it, for the journal
 BG_CACHE_SEC = 20                        # for BG_SLOW in such a request: rarely changes, and an open page asks often
-BG_SLOW = {"server", "sso", "config", "notify", "visits"}
+BG_SLOW = {"server", "sso", "config", "notify", "visits", "activity"}
 
 
 def wgj(*args, bg=None):
@@ -983,6 +983,10 @@ def fmt_ts(ts):
     return datetime.fromtimestamp(ts, TZ).strftime("%d.%m.%Y %H:%M") if ts else "-"
 
 
+def hm_of(ts):
+    return datetime.fromtimestamp(ts, TZ).strftime("%H:%M")
+
+
 def ago(ts):
     if not ts:
         return T("ніколи")
@@ -1049,7 +1053,7 @@ def badge(text, kind):
 
 # button kinds: "pri"/"fill" is the main button, "danger" destructive, the rest outline
 BTN = {"btn pri": "btn", "b fill": "btn", "btn danger": 'btn" data-variant="destructive',
-       "btn": 'btn" data-variant="outline', "b": 'btn" data-variant="outline'}
+       "btn": 'btn" data-variant="outline', "b": 'btn" data-variant="outline', "sm": 'btn" data-variant="outline" data-size="sm'}
 
 
 def btn_cls(kind):
@@ -1059,7 +1063,7 @@ def btn_cls(kind):
 
 # what a button does -> its colour: add green, info blue, warn orange, bad red; saving stays black
 TONE = {"guest_more": "info", "extend": "info", "enable": "add", "trust": "add", "clear": "info", "reissue": "warn", "move": "warn",
-        "mfa_on": "add", "disable": "bad", "block": "bad", "panel_off": "bad", "admin_off": "bad", "guest_end": "bad", "delete": "bad", "revoke": "bad", "backup": "info", "notify_test": "info"}
+        "mfa_on": "add", "wake": "add", "wake_off": "bad", "check_new": "info", "disable": "bad", "block": "bad", "panel_off": "bad", "admin_off": "bad", "guest_end": "bad", "delete": "bad", "revoke": "bad", "backup": "info", "notify_test": "info"}
 
 
 def icon(name, cls="ic"):
@@ -1567,6 +1571,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 body = self.page_apps(s, method, f)
             elif ma:
                 body = self.page_app(s, ma.group(1), method, f)
+            elif path == "/activity":
+                body = self.page_activity(s, qs)
+            elif path == "/update":
+                body = self.page_update(s, method, f)
             elif path == "/log":
                 body = self.page_log(s, qs)
             elif path == "/log.csv" and method == "GET":
@@ -1635,7 +1643,7 @@ class H(http.server.BaseHTTPRequestHandler):
            ("keys", "/keys", "key", T("Ключі WG")),
            T("Доступ"), ("sites", "/sites", "world", T("Сайти")), ("services", "/services", "plug-connected", T("Сервіси")),
            ("users", "/users", "users", T("Користувачі SSO")), ("access", "/access", "lock-access", T("Доступи")),
-           T("Система"), ("log", "/log", "history", T("Журнал")), ("settings", "/settings", "settings", T("Налаштування")))
+           T("Система"), ("activity", "/activity", "chart-bar", T("Активність")), ("log", "/log", "history", T("Журнал")), ("settings", "/settings", "settings", T("Налаштування")))
     # the bar at the bottom of a phone; the rest is in the menu
     TABS = (("home", "/", "layout-dashboard", T("Огляд")), ("sites", "/sites", "world", T("Сайти")), ("keys", "/keys", "key", T("Ключі")),
             ("access", "/access", "lock-access", T("Доступи")))
@@ -1677,7 +1685,7 @@ class H(http.server.BaseHTTPRequestHandler):
         live = (f' data-live data-l="{e(json.dumps(self.JS_WORDS, ensure_ascii=False))}"'
                 + (f' data-at="{e(at)}"' if at else "")) if s else ""
         return (self.head(title, head) + f'<body class="{state}{"" if s else " bare"}"'
-                f'{live}><div class="app">{side}<main class="main">{toasts}{hero}'
+                f'{live} data-v="{VERSION}"><div class="app">{side}<main class="main">{toasts}{hero}'
                 f'<div class="content">{content}</div>'
                 f'<footer>vpnadmin {VERSION} · <a href="https://db-ip.com" rel="noopener">IP Geolocation by DB-IP</a></footer>'
                 f'</main></div>{cmd}<script src="/static/app.js?v={ASSET_V["/static/app.js"]}"></script></body></html>')
@@ -2351,7 +2359,7 @@ class H(http.server.BaseHTTPRequestHandler):
         app.js draws an interactive chart from data-chart; without JS two SVG versions are shown, wide and narrow (phone),
         so axis labels stay readable."""
         data = {"from": h["from"], "step": h["step"], "n": max(1, (h["to"] - h["from"]) // h["step"] + 1), "kind": kind, "fmt": js,
-                "tz": TZ.key, "range": h["range"],
+                "tz": TZ.key, "range": h["range"], **({"days": h["days"]} if h.get("days") else {}),
                 "series": [{"k": k, "t": t, "c": c, "p": sorted(h["series"].get(k, []))} for k, t, c in series]}
         legend = ""
         if len(series) > 1:
@@ -2419,7 +2427,7 @@ class H(http.server.BaseHTTPRequestHandler):
             vals = [(t, data[k].get(b)) for k, t, _ in series]
             if all(v is None for _, v in vals):
                 continue
-            when = datetime.fromtimestamp(b, TZ).strftime("%d.%m %H:%M")
+            when = datetime.fromtimestamp(b + 43200, TZ).strftime("%d.%m") if h.get("days") else datetime.fromtimestamp(b, TZ).strftime("%d.%m %H:%M")
             tip = when + ": " + ", ".join(f"{t} {fmt(v or 0)}{unit}" for t, v in vals)
             g.append(f'<rect class="hit" x="{X(b):.1f}" y="{y0}" width="{bw:.1f}" height="{y1 - y0}"><title>{e(tip)}</title></rect>')
         g.append("</svg>")
@@ -2981,7 +2989,7 @@ class H(http.server.BaseHTTPRequestHandler):
             add("warn", T("Резервної копії не було понад 36 годин"), T("Остання: {0}.", ago(b["last_ok"])) if b.get("last_ok") else T("Жодної копії ще немає."),
                 T("Натисніть «Зробити копію» в налаштуваннях VPS."), href, word)
         if v.get("release"):
-            add("info", T("Доступна нова версія wgctl {0}", v["release"]), T("Зараз встановлено {0}.", VERSION), T("На VPS виконайте: sudo wgctl-update"), href, word)
+            add("info", T("Доступна нова версія wgctl {0}", v["release"]), T("Зараз встановлено {0}.", VERSION), T("Одна кнопка: хаб зробить копію, встановить її й повернеться назад, якщо щось піде не так."), "/update", T("Оновити"))
 
     def attention(self, probs):
         """The block of the overview: what happened, what it means, how to fix it and a link there."""
@@ -3151,6 +3159,176 @@ class H(http.server.BaseHTTPRequestHandler):
         event(T("Завантажено журнал у CSV"), "info", quiet=True)
         self.send(200, ("\ufeff" + out.getvalue()).encode(), "text/csv; charset=utf-8",
                   {"Content-Disposition": f'attachment; filename="wgctl-log-{datetime.now(TZ):%Y-%m-%d}.csv"'})
+
+    # -- activity: who opens which sites
+    ACT_RANGES = (("24h", T("24 год")), ("7d", T("7 днів")), ("30d", T("30 днів")), ("90d", T("90 днів")), ("1y", T("Рік")))
+    ACT_KIND = {"user": T("користувач SSO"), "client": T("ключ"), "location": T("локація, без особи"), "device": T("пристрій локації"),
+                "web": T("з інтернету"), "ip": T("адреса")}
+    ACT_SITES, ACT_PEOPLE = 10, 15                         # columns and rows of the matrix; the rest on demand
+
+    @staticmethod
+    def num(v):
+        return f"{v:,}".replace(",", "\u00a0")
+
+    def act_bars(self, items, href):
+        """Longest first: a name, a number and a bar. items: [(id, name, note, n)]."""
+        top = max((x[3] for x in items), default=0) or 1
+        row = lambda x: (f'<a class="hb" href="{href(x[0])}"><b>{e(x[1])}</b><span>{self.num(x[3])}</span><small>{e(x[2])}</small>'
+                         f'<svg viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect width="{max(.6, x[3] / top * 100):.1f}" height="6"/></svg></a>')
+        more = items[8:]
+        return "".join(map(row, items[:8])) + (f'<details class="more"><summary>{T("Показати ще {0}", len(more))}</summary>{"".join(map(row, more[:100]))}</details>' if more else "")
+
+    def act_heat(self, r):
+        heat, top = r["heat"], max(max(x) for x in r["heat"]) or 1
+        cells = "".join(f'<span>{self.WEEKDAYS[i]}</span>' + "".join(
+            f'<i class="sc q{min(9, -int(-v * 9 // top))}" data-tip="{T("{0}, {1}: у середньому {2} запитів", self.WEEKDAYS[i], f"{h:02}:00", f"{v:g}")}"></i>' for h, v in enumerate(day))
+            for i, day in enumerate(heat))
+        since = r["since_h"]
+        note = f'<p class="hint">{T("Години збираються з {0}, картина уточнюватиметься.", since[8:] + "." + since[5:7])}</p>' if since and \
+            (datetime.now(TZ).date() - datetime.fromisoformat(since).date()).days < 14 else ""
+        return f'<div class="hm" role="img" aria-label="{T("Запити за днями тижня й годинами")}"><span></span><em>00</em><em>06</em><em>12</em><em>18</em>{cells}</div>{note}'
+
+    def act_matrix(self, r, name, href, full):
+        """Rows are people, columns are sites, darker is more."""
+        cells = {(c["who"], c["site"]): c for c in r["cells"]}
+        by = lambda k: sorted(((sum(c["n"] for c in r["cells"] if c[k] == x), x) for x in {c[k] for c in r["cells"]}), key=lambda v: (-v[0], v[1]))
+        people, sites = by("who"), by("site")
+        cut = not full and (len(people) > self.ACT_PEOPLE or len(sites) > self.ACT_SITES)
+        ps, ss = (people, sites) if full else (people[:self.ACT_PEOPLE], sites[:self.ACT_SITES])
+        top = max((c["n"] for c in r["cells"]), default=1)
+        import math
+        shade = lambda n: max(1, min(9, math.ceil(9 * math.log(n + 1) / math.log(top + 1)))) if n else 0    # logarithm: one busy person does not whiten the rest
+
+        def cell(w, x):
+            c = cells.get((w, x))
+            if not c:
+                return "<td></td>"
+            tip = T("{0}, {1}: {2} запитів, востаннє {3}", name(w), x, self.num(c["n"]), fmt_ts(c["last"])) + (", " + T("відмов {0}", c["denied"]) if c["denied"] else "")
+            return f'<td class="sc q{shade(c["n"])}{" no" if c["denied"] == c["n"] else ""}" data-tip="{e(tip)}">{self.num(c["n"])}</td>'
+        head = "".join(f'<th><a href="{href(site=x)}">{e(x)}</a></th>' for _, x in ss)
+        body = "".join(f'<tr data-k="{e(w)}"><th><a href="{href(who=w)}">{e(name(w))}</a></th>{"".join(cell(w, x) for _, x in ss)}<td class="sum">{self.num(n)}</td></tr>' for n, w in ps)
+        more = f'<p class="hint"><a class="ln-a" href="{href(all="1")}">{T("Показати всіх: людей і пристроїв {0}, сайтів {1}", len(people), len(sites))}</a></p>' if cut else ""
+        return (f'<div class="actx"><table class="actm"><thead><tr><th></th>{head}<th>{T("разом")}</th></tr></thead><tbody>{body}</tbody></table></div>'
+                f'<div class="lg"><span><i class="q1"></i><i class="q5"></i><i class="q9"></i>{T("більше запитів")}</span><span><i class="no"></i>{T("лише відмови")}</span></div>{more}')
+
+    def act_day(self, r):
+        """One person: when each site was open in the last 24 hours."""
+        now = time.time()
+        rows = {}
+        for v in r["recent"]:
+            if v["to"] > now - 86400:
+                rows.setdefault(v["site"], []).append(v)
+        if not rows:
+            return f'<p class="muted">{T("За останні 24 години нічого не відкривали.")}</p>'
+        at = lambda ts: max(0, (ts - now + 86400) / 60)
+        marks = [now - 86400 + 6 * 3600 * i for i in range(5)]
+        return '<div class="day">' + "".join(
+            f'<b>{e(x)}</b><svg viewBox="0 0 1440 16" preserveAspectRatio="none" role="img" aria-label="{e(x)}">' + "".join(
+                f'<rect class="sc{" no" if v["n"] == v["denied"] else ""}" x="{at(v["from"]):.0f}" width="{max(8, at(v["to"]) - at(v["from"])):.0f}" height="16" '
+                f'data-tip="{T("{0} - {1}, запитів {2}", hm_of(v["from"]), hm_of(v["to"]), v["n"])}"/>' for v in vs) + "</svg>"
+            for x, vs in rows.items()) + f'<p>{"".join(f"<span>{hm_of(m)}</span>" for m in marks)}</p></div>'
+
+    def page_activity(self, s, qs):
+        got = lambda k, rx: v if re.fullmatch(rx, v := (qs.get(k) or [""])[0].strip()) else ""
+        rng = got("r", "24h|7d|30d|90d|1y") or "7d"
+        flt = {"who": got("who", r"[A-Za-z0-9:.][A-Za-z0-9_:./-]{0,80}"), "site": got("site", NAME_PATTERN), "place": got("place", NAME_PATTERN)}
+        full = got("all", "1")
+        args = ["activity", "--range", rng, *(opt(k, v) for k, v in flt.items() if v), "--recent", "400" if flt["who"] else "60"]
+        prefetch(("status",), args, ("site", "list"), ("sso", "user", "list"))
+        try:
+            r = wgj(*args)
+        except (RuntimeError, ValueError) as ex:
+            return self.layout(s, T("Активність"), self.hero(T("Активність")), f'<div class="card empty"><p>{e(ex)}</p><a class="btn" href="/activity">{T("Скинути фільтри")}</a></div>', "activity")
+        try:
+            shown = {u["name"]: u["display"] for u in wgj("sso", "user", "list")}
+        except (RuntimeError, ValueError, KeyError):
+            shown = {}
+        people, who = r["people"], flt["who"]
+
+        def name(w):
+            return shown.get(w[2:]) or w[2:] if w.startswith("u:") else people.get(w, {}).get("title") or w
+
+        def href(**kw):
+            v = {k: x for k, x in {**flt, "r": rng if rng != "7d" else "", **kw}.items() if x}
+            return e("/activity" + ("?" + urllib.parse.urlencode(v) if v else ""))
+        kind = lambda w: self.ACT_KIND.get(people.get(w, {}).get("kind") or "ip", "")
+        # -- filters
+        periods = "".join(f'<a class="{"on" if k == rng else ""}" href="{href(r=k if k != "7d" else "")}">{t}</a>' for k, t in self.ACT_RANGES)
+        sel = lambda k, first, items: (f'<select name="{k}" aria-label="{first}"><option value="">{first}</option>' + "".join(
+            f'<option value="{e(v)}"{" selected" if v == flt[k] else ""}>{e(t)}</option>' for v, t in items) + "</select>")
+        ids = {*people, *([who] if who else [])}
+        try:
+            sites = sorted({x["name"] for x in wgj("site", "list")} | {c["site"] for c in r["cells"]} | ({flt["site"]} - {""}))
+        except (RuntimeError, ValueError):
+            sites = sorted({c["site"] for c in r["cells"]})
+        form = ('<form method="get" action="/activity" class="actf" data-live>' + (f'<input type="hidden" name="r" value="{rng}">' if rng != "7d" else "")
+                + sel("who", T("Усі люди й пристрої"), sorted(((w, name(w)) for w in ids), key=lambda x: x[1].lower())[:500])
+                + sel("site", T("Усі сайти"), [(x, x) for x in sites])
+                + sel("place", T("Звідки завгодно"), [("keys", T("Ключі WG")), ("web", T("З інтернету")), *r["places"].items()])
+                + f'<button class="btn nojs" data-variant="outline">{T("Показати")}</button>'
+                + (f'<a class="btn" data-variant="outline" data-tone="warn" href="{e("/activity" + (f"?r={rng}" if rng != "7d" else ""))}">{T("Скинути фільтри")}</a>' if any(flt.values()) else "") + "</form>")
+        # -- tiles
+        tot, prev = r["total"], r["prev"]
+
+        def delta(k):
+            if not prev:
+                return ""
+            a, b = tot[k], prev[k]
+            return T("стільки ж, як до того") if a == b else T("до того не було") if not b else T("{0}% до попереднього періоду", f"{(a - b) * 100 / b:+.0f}")
+        facts = [(self.num(tot["n"]), T("запитів"), delta("n")),
+                 (tot["sites"], T("сайтів відкривали")) if who else (tot["people"], T("людей і пристроїв")),
+                 (human(tot["bytes"]), T("передано із сайтів"), delta("bytes")),
+                 (self.num(tot["denied"]), T("відмов у доступі"), delta("denied"))]
+        if who:
+            w = who
+            page = f"/users/{w[2:]}" if w.startswith("u:") and w[2:] in shown else f"/c/{w}" if people.get(w, {}).get("kind") == "client" else \
+                f"/l/{w}" if people.get(w, {}).get("kind") in ("location", "device") else ""
+            hero = self.hero(name(w), T("Що відкривали й коли: {0}.", e(kind(w))), self.go(page, T("Відкрити картку"), "") if page else "", facts,
+                             crumb=f'<a href="{href(who="")}">{T("Активність")}</a>')
+        else:
+            hero = self.hero(T("Активність"), T("Хто які сайти відкриває. Адреси сторінок усередині сайтів не зберігаються."), "", facts)
+        top = f'<div class="bar"><div class="filters">{periods}</div></div>{form}'
+        if not r["cells"]:
+            body = (f'<div class="card empty"><p>{T("За цими фільтрами нічого немає.") if any(flt.values()) else T("За цей період сайти не відкривали.")}'
+                    + ("" if r["logging"] else " " + T("Журнал запитів Caddy ще не створено: він з'явиться після першого відкриття сайту.")) + "</p></div>")
+            return self.layout(s, T("Активність"), hero, top + body, "activity", self.sys_state()[0])
+        # -- chart
+        ser, wide = r["series"], {"24h": 3600, "1y": 7 * 86400}.get(rng, 86400)
+        frm = ser[0][0] // 3600 * 3600 if rng == "24h" else ser[0][0] - 43200      # from the noon before: midnight, where the date is written, is in the middle of the bar
+        pts = lambda i: [[frm + j * wide, x[i] if i == 2 else x[1] - x[2]] for j, x in enumerate(ser)]
+        h = {"from": frm, "to": frm + (len(ser) - 1) * wide, "step": wide, "range": rng, "days": 0 if rng == "24h" else wide // 86400, "series": {"ok": pts(1), "no": pts(2)}}
+        chart = self.chart(h, [("ok", T("запити"), "c1"), ("no", T("відмови"), "cbad")], "bars", lambda v: self.num(round(v)), "", "int")
+        tot_by = lambda k, extra: sorted(((x, sum(c["n"] for c in cs), extra(cs)) for x in {c[k] for c in r["cells"]} if (cs := [c for c in r["cells"] if c[k] == x])), key=lambda v: (-v[1], v[0]))
+        parts = [self.card(T("Запити"), {"24h": T("Щогодини."), "1y": T("Щотижня.")}.get(rng, T("Щодня.")), chart)]
+        last = lambda cs: T("востаннє {0}", fmt_ts(max(c["last"] for c in cs)))
+        by_site = [(x, x, m, n) for x, n, m in tot_by("site", (lambda cs: last(cs) + ", " + T("днів {0}", max(c["days"] for c in cs))) if who else (lambda cs: T("людей і пристроїв {0}", len(cs))))]
+        if who:
+            via = sorted({v for c in r["cells"] for v in c["via"]})
+            parts.append('<div class="two">' + self.card(T("Останні 24 години"), T("Коли сайт був відкритий."), self.act_day(r))
+                         + self.card(T("Сайти"), "", self.act_bars(by_site, lambda x: href(site=x))) + "</div>")
+            if via and via != [who]:
+                parts.append(self.card(T("Через що підключається"), "", '<div class="mms">' + "".join(
+                    f'<a class="mm all" href="{href(who=v)}">{e(v)}</a>' for v in via) + "</div>"))
+        else:
+            if not flt["site"]:
+                parts.append(self.card(T("Хто що відкриває"), T("Натисніть ім'я чи сайт, щоб побачити подробиці."), self.act_matrix(r, name, href, full)))
+            who_rows = [(w, name(w), kind(w) + ", " + m, n) for w, n, m in tot_by("who", lambda cs: T("сайтів {0}", len(cs)))]
+            who_card = self.card(T("Люди й пристрої"), T("За кількістю запитів."), self.act_bars(who_rows, lambda x: href(who=x)))
+            parts.append(who_card if flt["site"] else '<div class="two">' + self.card(T("Сайти"), T("За кількістю запитів."), self.act_bars(by_site, lambda x: href(site=x))) + who_card + "</div>")
+        bad = sorted((c for c in r["cells"] if c["denied"]), key=lambda c: -c["last"])
+        no = "".join(f'<div class="ln"><span class="when"><a href="{href(who=c["who"])}">{e(name(c["who"]))}</a></span><span class="muted">{e(c["site"])}, {fmt_ts(c["last"])}</span>'
+                     f'<span class="pill bad">{T("відмов {0}", self.num(c["denied"]))}</span></div>' for c in bad[:8])
+        parts.append('<div class="two">' + self.card(T("Коли працюють"), T("Середня кількість запитів за годину. Темніше означає більше."), self.act_heat(r))
+                     + self.card(T("Відмови"), T("Хто намагався відкрити сайт без доступу."), f'<div class="lines">{no}</div>' if no else f'<p class="muted">{T("Відмов не було.")}</p>') + "</div>")
+        rec, day = sorted(r["recent"][:25], key=lambda v: -v["from"]), lambda ts: datetime.fromtimestamp(ts, TZ).strftime("%d.%m")
+        rows = "".join(f'<tr><td><time><b>{day(v["from"])}</b> {hm_of(v["from"])} - {hm_of(v["to"])}</time></td><td>' + (f'<a href="{href(who=v["who"])}">{e(name(v["who"]))}</a>' if not who else e(v["via"]))
+                       + f'</td><td><a href="{href(site=v["site"])}">{e(v["site"])}</a></td><td>'
+                       + (f'<span class="pill bad">{T("відмова")}</span>' if v["n"] == v["denied"] else self.num(v["n"])) + "</td></tr>" for v in rec)
+        parts.append(self.card(T("Останні відвідування"), T("За сьогодні й учора. Запити з паузою до пів години рахуються як одне відвідування."),
+                               f'<div class="table-container"><table class="table actr"><thead><tr><th>{T("Коли")}</th><th>{T("Хто") if not who else T("Через що")}</th><th>{T("Сайт")}</th><th>{T("Запитів")}</th></tr></thead>'
+                               f'<tbody>{rows}</tbody></table></div>' if rows else f'<p class="muted">{T("Сьогодні й учора нічого не відкривали.")}</p>',
+                               f'<a class="btn" data-variant="outline" data-size="sm" href="/log">{T("Журнал")}</a>'))
+        return self.layout(s, name(who) if who else T("Активність"), hero, top + f'<div class="actp">{"".join(parts)}</div>', "activity", self.sys_state()[0])
 
     # -- keys
     def page_keys(self, s, flt=""):
@@ -3705,6 +3883,7 @@ class H(http.server.BaseHTTPRequestHandler):
         out = [{"t": it[3], "u": it[1], "k": T("сторінка")} for it in self.NAV if not isinstance(it, str)]
         out += [{"t": t, "u": u, "k": T("налаштування")} for u, t in self.SETTINGS_TABS]
         out.append({"t": T("Видати ключ"), "u": "/keys#new", "k": T("дія")})
+        out.append({"t": T("Оновлення wgctl"), "u": "/update", "k": T("налаштування")})
         for args, conv in ((("list",), lambda x: [{"t": c["name"], "u": f"/c/{c['name']}", "k": T("ключ"), "d": c.get("note") or ""}
                                                 for c in x if c["status"] != "revoked"]),
                            (("site", "list"), lambda x: [{"t": c["name"], "u": f"/s/{c['name']}", "k": T("сайт"), "d": c.get("host", "")} for c in x]),
@@ -4320,12 +4499,43 @@ class H(http.server.BaseHTTPRequestHandler):
             return ("ok", T("адмін") if d["admin"] else T("упізнано"))
         return "warn", T("не перевірено")
 
+    @staticmethod
+    def wake_words(w):
+        if w["waiting"]:
+            return "warn busy", T("вмикається")
+        if w["up"]:
+            return "ok", T("увімкнено")
+        if w["up"] is None:
+            return "", T("стан невідомий")
+        return ("bad", T("не прокинувся")) if w["woken"] and w["woken"] > time.time() - 3600 else ("", T("вимкнено або спить"))
+
+    @staticmethod
+    def wake_now(loc, dev):
+        """Asks the PC itself, not the state the hub remembers."""
+        try:
+            return wgj("location", "device-state", loc, dev)
+        except (RuntimeError, ValueError):
+            return None
+
     def devices_section(self, s, l):
         """Location page: devices the hub knows by their pinned address, and a form to add one."""
+        def power(d):
+            """The PC's state and the button that wakes it. While it is waking up the page asks often (data-poll)."""
+            w = d.get("wake")
+            if not w or not w["ip"]:
+                return f'<span class="pw"><a class="ln-a" href="/l/{l["name"]}/{d["name"]}#wake">{T("Увімкнення")}</a></span>' if d["verified"] else '<span class="pw"></span>'
+            cls, word = self.wake_words(w)
+            btn = "" if w["up"] or w["waiting"] else (
+                f'<form method="post" action="/l/{l["name"]}/{d["name"]}">{self.csrf(s)}<input type="hidden" name="act" value="wake"><input type="hidden" name="back" value="1">'
+                f'<button class="btn" data-tone="add" data-size="sm">{icon("power")}{T("Увімкнути")}</button></form>')
+            return f'<span class="pw"{" data-poll" if w["waiting"] else ""}><span class="pill {cls}">{word}</span>{btn}</span>'
+        for d in l.get("devices") or []:
+            if (d.get("wake") or {}).get("waiting"):
+                d["wake"] = self.wake_now(l["name"], d["name"]) or d["wake"]
         rows = "".join(
-            f'<div class="ln"><span class="when">{icon("devices")} <a href="/l/{l["name"]}/{d["name"]}">{e(d["title"])}</a></span>'
+            f'<div class="ln dv"><span class="when">{icon("devices")} <a href="/l/{l["name"]}/{d["name"]}">{e(d["title"])}</a></span>'
             f'<span class="muted"><span class="mono">{e(d["ip"])}</span> · {e(d["name"])}{e(" · " + d["note"] if d["note"] else "")}</span>'
-            f'<span class="pill {self.dev_state(d)[0]}">{e(self.dev_state(d)[1])}</span></div>' for d in l.get("devices") or [])
+            f'<span class="pill {self.dev_state(d)[0]}">{e(self.dev_state(d)[1])}</span>{power(d)}</div>' for d in l.get("devices") or [])
         lst = f'<div class="lines">{rows}</div>' if rows else f'<p class="muted">{T("Пристроїв ще немає. Уся мережа локації для хаба виглядає як один роутер.")}</p>'
         btn = f'<a class="btn" data-tone="add" data-size="sm" href="#add-device">{icon("plus")}{T("Додати пристрій")}</a>'
         if not l["networks"]:
@@ -4356,6 +4566,14 @@ class H(http.server.BaseHTTPRequestHandler):
             run = lambda cmd, *args: ["location", cmd, loc, dev, *args]
             if a == "check":
                 self.act(s, run("device-check"), T("Адресу {0} перевірено. Хаб бачить власну адресу пристрою.", dev))
+            elif a == "wake":
+                self.act(s, run("device-wake"), T("Сигнал увімкнення надіслано: {0}. Зазвичай ПК відповідає за хвилину або дві.", dev))
+                if f.get("back"):
+                    raise Redirect(f"/l/{loc}#devices")
+            elif a in ("wake_set", "wake_off"):
+                on = a == "wake_set"
+                self.act(s, run("device-set", *([opt("mac", f.get("mac", "").strip()), opt("wake-ip", f.get("wake_ip", "").strip())] if on else ["--mac", "none"])),
+                         T("Увімкнення налаштовано: {0}. Тепер виконайте команди на роутері.", dev) if on else T("Увімкнення прибрано: {0}.", dev))
             elif a == "sites":
                 self.act(s, run("device-set", opt("sites", self.sites_value(f))), self.sites_said(dev, f))
             elif a == "save":
@@ -4410,6 +4628,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if d["verified"]:
             steps = f'<details><summary>{T("Команди для роутера і повторна перевірка")}</summary>{steps}</details>'
         parts.append(self.group(T("Адреса"), T("Як хаб упізнає цей пристрій."), self.card(T("Адреса на роутері"), "", steps)))
+        parts.append(self.wake_group(s, l, d))
         # what it may open
         cur = d["sites"]
         if cur == "*":
@@ -4454,6 +4673,42 @@ class H(http.server.BaseHTTPRequestHandler):
                        f'<p>{T("Видалити пристрій {0}? Він знову виглядатиме для хаба як уся локація, коли приберете виняток на роутері.", e(d["title"]))}</p>'
                        f'<form method="post" class="row">{cs}{self.code_field("drm", True)}<button class="btn" data-tone="bad" name="act" value="rm">{T("Видалити пристрій")}</button></form>')))
         return self.layout(s, d["title"], hero, "".join(parts), "locations", "s-ok" if cls == "ok" else "s-warn")
+
+    def wake_group(self, s, l, d):
+        """Device page: is the PC on, the button, and how to set it up."""
+        cs, w = self.csrf(s), d.get("wake")
+        ready = bool(w and w["ip"])
+        if ready and w["waiting"]:
+            w = self.wake_now(l["name"], d["name"]) or w
+        about = T("Сигнал Wake-on-LAN будить вимкнений або сплячий ПК через роутер локації.")
+        form = (f'<form method="post">{cs}<input type="hidden" name="act" value="wake_set"><div class="g2">'
+                f'<div><label class="f" for="wm">{T("MAC-адреса дротової карти ПК")}</label><input type="text" id="wm" name="mac" required maxlength="17" autocomplete="off" spellcheck="false" '
+                f'placeholder="AA:BB:CC:DD:EE:FF" pattern="[0-9A-Fa-f]{{2}}([:\\-]?[0-9A-Fa-f]{{2}}){{5}}" value="{e((w or {}).get("mac", ""))}"></div>'
+                f'<div><label class="f" for="wi">{T("Вільна адреса в мережі локації")}</label><input type="text" id="wi" name="wake_ip" required inputmode="decimal" autocomplete="off" '
+                f'placeholder="{e(l["networks"][0].rsplit(".", 1)[0]) if l["networks"] else "192.168.1"}.254" value="{e(l.get("wake_ip") or "")}"></div></div>'
+                f'<p class="hint">{T("Вільна адреса потрібна лише для сигналу, одна на всю локацію. Її не повинен мати жоден пристрій, і DHCP не повинен її видавати.")}</p>'
+                f'<div class="row"><button class="btn">{T("Зберегти")}</button></div></form>')
+        if not ready:
+            return self.group(T("Увімкнення"), about, self.card(T("Увімкнути ПК здалеку"), "", f'<p class="muted">{T("Не налаштовано. Потрібні MAC-адреса ПК і одноразові команди на роутері.")}</p>',
+                                                                 self.go("#wake", T("Налаштувати"), "add")), self.modal("wake", T("Увімкнути ПК здалеку"), form))
+        cls, word = self.wake_words(w)
+        since = f' <span class="muted small">{T("з {0}", fmt_ts(w["since"]))}</span>' if w["since"] and not w["waiting"] else ""
+        failed = cls == "bad"
+        hint = (f'<p class="note warn">{T("ПК не відповів за 3 хвилини. Перевірте список нижче: найчастіше Wake-on-LAN вимкнено в BIOS або у Windows.")}</p>' if failed else
+                f'<p class="hint">{T("Чекаємо відповіді ПК, сторінка оновиться сама.")}</p>' if w["waiting"] else "")
+        btn = self.bform(s, "wake", T("Надіслати ще раз") if w["waiting"] or failed else T("Увімкнути"), "btn") if not w["up"] else ""
+        rc, out, _ = wg("location", "wake-conf", l["name"], d["name"])
+        steps = (f'<ol class="steps"><li><p>{T("Виконайте на роутері MikroTik один раз. Команди пускають сигнал з хаба до всієї мережі локації і дають хабу перевіряти, чи ПК увімкнено.")}</p>'
+                 f'<pre class="code">{e(out)}</pre></li>'
+                 f'<li><p>{T("У BIOS ПК увімкніть Wake-on-LAN (також «Power On By PCI-E»). ПК має бути підключений кабелем: через Wi-Fi зазвичай не працює.")}</p></li>'
+                 f'<li><p>{T("У Windows: Диспетчер пристроїв, мережева карта, «Керування живленням». Дозвольте виводити ПК зі сплячого режиму і лише «чарівним пакетом». Вимкніть «Швидкий запуск» у параметрах живлення.")}</p></li></ol>')
+        return self.group(
+            T("Увімкнення"), about,
+            self.card(T("Стан ПК"), "", f'<div{" data-poll" if w["waiting"] else ""}><span class="pill {cls}">{word}</span>{since}</div>{hint}', btn),
+            self.card(T("Налаштування сигналу"), "", self.pairs(((T("MAC-адреса"), w["mac"], 1), (T("Адреса сигналу"), w["ip"], 1)))
+                      + f'<details class="more"{"" if w["up"] is not None and not failed else " open"}><summary>{T("Команди для роутера і налаштування ПК")}</summary>{steps}</details>',
+                      self.go("#wake", T("Змінити")) + self.bform(s, "wake_off", T("Прибрати"), "sm", T("Прибрати увімкнення цього ПК?"))),
+            self.modal("wake", T("Увімкнути ПК здалеку"), form))
 
     @staticmethod
     def find_device(loc, dev):
@@ -5644,6 +5899,114 @@ class H(http.server.BaseHTTPRequestHandler):
     TIMER_NAMES = {"wgctl-monitor": T("Перевірка мережі"), "wgctl-geo": T("Оновлення геобаз"), "wgctl-report": T("Щоденний звіт"),
                    "wgctl-backup": T("Резервна копія")}
 
+    # -- a new version of wgctl
+    UPD_STEPS = {"download": T("Завантаження"), "verify": T("Перевірка архіву"), "backup": T("Резервна копія"), "install": T("Встановлення"), "check": T("Перевірка роботи хаба"),
+                 "rollback": T("Повернення попередньої версії"), "check2": T("Перевірка після повернення")}
+    UPD_WORD = {"ok": ("ok", T("встановлено")), "rolledback": ("warn", T("повернуто попередню")), "failed": ("bad", T("не вдалося")), "broken": ("bad", T("потрібна допомога")), "running": ("vpn", T("триває"))}
+
+    def page_update(self, s, method, f):
+        if method == "POST":
+            a = f.get("act", "")
+            if a == "check_new":
+                self.act(s, ["update", "check"], "")
+            elif a in ("pre_on", "pre_off"):
+                self.act(s, ["update", "pre", a[4:]], T("Пререлізи тепер пропонуються") if a == "pre_on" else T("Пререлізи більше не пропонуються"))
+            elif a in ("start", "rollback"):
+                ver = str(f.get("version", ""))
+                if not self.need_code(s, f):
+                    self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
+                elif a == "rollback" or re.fullmatch(r"\d+(\.\d+){1,2}", ver):
+                    self.act(s, ["update", "start", ver] if a == "start" else ["update", "rollback"], "")
+            raise Redirect("/update")
+        crumb = f'<a href="/settings#vps">{T("Налаштування")}</a> / <a href="/settings#vps">{T("Сервер")}</a>'
+        try:
+            v = wgj("update", "status")
+        except (RuntimeError, ValueError) as ex:
+            return self.layout(s, T("Оновлення wgctl"), self.hero(T("Оновлення wgctl"), "", crumb=crumb), f'<div class="note bad">{e(ex)}</div>', "settings")
+        run, new, cs, parts = v["run"], v["new"], self.csrf(s), []
+        going = run.get("state") == "running"
+        if run.get("state") and (going or run.get("ended", run.get("ts", 0)) > time.time() - 86400):
+            parts.append(self.group(T("Хід оновлення") if going else T("Останнє оновлення"), T("Сторінку можна закрити: оновлення триватиме на хабі."), self.upd_run(run)))
+        checked = T("Перевірено {0}", ago(v["checked"])) if v["checked"] else T("Ще не перевіряли")
+        ask = self.bform(s, "check_new", T("Перевірити зараз"), "sm")
+        if new:
+            kind = f' <span class="pill warn">{T("пререліз")}</span>' if new["pre"] else ""
+            notes = f'<details class="more" open><summary>{T("Що нового")}</summary><div class="notes">{self.notes_html(new["notes"])}</div></details>' if new.get("notes") else ""
+            card = self.card(T("Версія {0}", e(new["version"])) + kind, T("Вийшла {0}.", ".".join(reversed(new["date"].split("-")))) if new.get("date") else "",
+                             f'<p>{T("Хаб сам зробить копію, встановить версію і перевірить, чи все працює. Якщо ні, поверне {0}.", VERSION)}</p>{notes}',
+                             "" if going else ask + self.go("#install", T("Встановити"), "add"))
+            card += "" if going else self.modal("install", T("Встановити {0}", e(new["version"])),
+                                                f'<p>{T("Панель перезапуститься й кілька секунд не відповідатиме. Тунель і сайти працюватимуть далі.")}</p>'
+                                                f'<form method="post" class="row">{cs}<input type="hidden" name="version" value="{e(new["version"])}">{self.code_field("cu1", True)}'
+                                                f'<button class="btn" data-tone="add" name="act" value="start">{T("Встановити")}</button></form>')
+        else:
+            card = self.card(T("Встановлено найновішу версію"), "", f'<p class="muted">{checked}</p>', "" if going else ask)
+        parts.append(self.group(T("Нова версія"), T("Зараз працює {0}.", VERSION) + (f" {checked}." if new else ""), card))
+        back = ""
+        if v["prev"] and not going:
+            back = (self.card(T("Повернути {0}", e(v["prev"])), T("Якщо нова версія працює не так, як треба. Ключі, сайти й доступи залишаться."), "", self.go("#back", T("Повернути")))
+                    + self.modal("back", T("Повернути {0}", e(v["prev"])),
+                                 f'<p>{T("Хаб повернеться з {0} на {1}. Налаштування, яких стара версія не знає, просто не діятимуть.", VERSION, e(v["prev"]))}</p>'
+                                 f'<form method="post" class="row">{cs}{self.code_field("cu2", True)}<button class="btn" data-tone="warn" name="act" value="rollback">{T("Повернути")}</button></form>'))
+        pre = self.card(T("Пререлізи"), T("Пробні версії виходять раніше, але можуть мати помилки."), f'<span class="pill {"warn" if v["pre"] else ""}">{T("пропонуються") if v["pre"] else T("не пропонуються")}</span>',
+                        self.bform(s, "pre_off" if v["pre"] else "pre_on", T("Не пропонувати") if v["pre"] else T("Пропонувати"), "sm"))
+        parts.append(self.group(T("Керування"), T("Попередня версія зберігається на хабі до наступного оновлення."), back, pre))
+        if v["history"]:
+            rows = "".join(f'<div class="ln"><span class="when">{fmt_ts(x["ended"])}</span><span>{e(x["from"])} → {e(x["to"])}' + (f' <span class="muted small">{e(self.upd_error(x["error"]))}</span>' if x.get("error") else "")
+                           + f'</span><span class="pill {self.UPD_WORD[x["state"]][0]}">{T("повернуто вручну") if x.get("mode") == "rollback" and x["state"] == "ok" else self.UPD_WORD[x["state"]][1]}</span></div>'
+                           for x in v["history"] if x.get("state") in self.UPD_WORD)
+            parts.append(self.group(T("Історія"), T("Останні оновлення хаба."), self.card(T("Оновлення"), "", f'<div class="lines">{rows}</div>')))
+        hero = self.hero(T("Оновлення wgctl"), T("Нова версія встановлюється однією кнопкою, з копією та автоматичним поверненням."), "", crumb=crumb)
+        return self.layout(s, T("Оновлення wgctl"), hero, "".join(parts), "settings", self.sys_state()[0])
+
+    UPD_ERR = {"interrupted": T("перервано"), "stopped": T("перервано"), "download failed": T("не вдалося завантажити"), "install.sh failed": T("помилка встановлення"),
+               "the panel does not answer": T("панель не відповіла"), "wgctl status fails": T("wgctl не читає свій стан"), "wgctl-agent does not answer": T("агент wgctl не відповів"),
+               "a service is not running": T("не запустилася одна зі служб")}
+
+    def upd_error(self, text):
+        return "; ".join(self.UPD_ERR.get(x.strip(), x.strip()) for x in text.replace("; then:", ";").split(";") if x.strip())
+
+    def upd_run(self, run):
+        going = run["state"] == "running"
+        mark = {"ok": icon("check"), "bad": icon("x"), "run": '<span class="spin"></span>'}
+        steps = "".join(f'<li class="{x["state"] if x["state"] in mark else ""}"><i>{mark.get(x["state"], "")}</i><span>{e(self.UPD_STEPS.get(x["k"], x["k"]))}</span>'
+                        f'<small>{T("{0} с", int(x["sec"])) if x.get("sec") is not None else ""}</small></li>' for x in run.get("steps", []))
+        if going and not run.get("steps"):
+            steps = f'<li class="run"><i>{mark["run"]}</i><span>{T("Запускається")}</span><small></small></li>'
+        cls, word = self.UPD_WORD.get(run["state"], ("", run["state"]))
+        end = {"ok": "", "running": "", "rolledback": T("Нова версія не запрацювала, тому хаб повернув попередню. Нічого робити не треба."),
+               "failed": T("Нову версію не встановлено, працює попередня."), "broken": T("Хаб не відповідає як слід навіть після повернення. На VPS виконайте: sudo wgctl check")}.get(run["state"], "")
+        why = T("Причина: {0}.", e(self.upd_error(run["error"]))) if run.get("error") else ""
+        note = f'<div class="note {"bad" if run["state"] == "broken" else "warn"}">{end} {why}</div>' if end else ""
+        return self.card(f'{e(run.get("from", ""))} → {e(run.get("to", ""))} <span class="pill {cls}">{word}</span>', "", f'<ol class="upst"{" data-poll" if going else ""}>{steps}</ol>{note}')
+
+    @staticmethod
+    def notes_html(text):
+        """The CHANGELOG as shown here: headings, lists and code; everything else stays text."""
+        out, item = [], []
+
+        def flush():
+            if item:
+                out.append(("li", " ".join(item)))
+                item.clear()
+        for ln in text.splitlines():
+            if ln.startswith("#"):
+                flush()
+                out.append(("h3", ln.lstrip("# ")))
+            elif re.match(r"\s*[-*] ", ln):
+                flush()
+                item.append(ln.strip()[2:])
+            elif ln.strip():
+                if item:
+                    item.append(ln.strip())
+                else:
+                    out.append(("p", ln.strip()))
+            else:
+                flush()
+        flush()
+        fmt = lambda x: re.sub(r"`([^`]+)`", r"<code>\1</code>", re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", e(x))))
+        return re.sub(r"((?:<li>.*?</li>)+)", r"<ul>\1</ul>", "".join(f"<{k}>{fmt(v)}</{k}>" for k, v in out))
+
     def server_post(self, s, f):
         if f.get("act") == "backup":
             rc, out, err = wg("backup", "run", "--signal", timeout=300)
@@ -5687,9 +6050,10 @@ class H(http.server.BaseHTTPRequestHandler):
                  T("доступно {0}, з них безпеки {1}", upd, v['security']) if upd else T("система оновлена"))
         reboot = (T("потрібне з {0}", fmt_ts(v['reboot_since'])[:10]) + (f" ({', '.join(v['reboot_pkgs'][:5])})" if v["reboot_pkgs"] else "")
                   if v["reboot"] else T("не потрібне"))
-        ver = T("{0}, є новіша {1}: sudo wgctl-update", VERSION, v["release"]) if v.get("release") else T("{0}, найновіша", VERSION)
+        ver = T("{0}, є новіша {1}", VERSION, v["release"]) if v.get("release") else T("{0}, найновіша", VERSION)
+        upd_btn = f'<a class="btn" data-size="sm" {"data-tone=add" if v.get("release") else "data-variant=outline"} href="/update">{T("Оновити wgctl") if v.get("release") else T("Версії wgctl")}</a>'
         parts.append(self.card(T("Оновлення"), "", self.pairs((("wgctl", ver, 0), (T("Пакети"), upd_t, 0), (T("Автоматичні оновлення безпеки"), T("увімкнено") if v["unattended"] else T("вимкнено"), 0), (T("Перезавантаження"), reboot, 0)))
-                               + f'<p class="hint">{T("Оновити вручну через SSH: sudo apt update && sudo apt upgrade. Перезавантаження: sudo reboot, після нього тунель і сайти піднімуться самі.")}</p>'))
+                               + f'<p class="hint">{T("Оновити вручну через SSH: sudo apt update && sudo apt upgrade. Перезавантаження: sudo reboot, після нього тунель і сайти піднімуться самі.")}</p>', upd_btn))
         # backups
         b = v.get("backup") or {}
         if not b.get("configured"):

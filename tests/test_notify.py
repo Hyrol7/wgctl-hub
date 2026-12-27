@@ -158,11 +158,12 @@ def test_quiet_hours_hold_all_but_critical(hub_en):
     apply(hub_en, quiet={"on": True, "from": "00:00", "to": "23:59"})
     hub_en.run("add", "phone")
     hub_en.run("monitor")
-    q = outbox(hub_en)
+    held = lambda: [x for x in outbox(hub_en) if "phone" in x["text"]]      # every 10th minute the monitor also reports on this very machine
+    q = held()
     assert len(q) == 1 and q[0]["after"] > q[0]["ts"]
     hub_en.run("disable", "phone", "--reason", "suspicious")
     hub_en.run("monitor")
-    assert len(outbox(hub_en)) == 1
+    assert len(held()) == 1
     lines = (hub_en.root / "signal.jsonl").read_text()
     assert "🚨" in lines and "Access granted" not in lines
     for bad in ({"on": True, "from": "9:00"}, {"on": True, "from": "07:00", "to": "07:00"}, {"on": 1}, {"when": "x"}):

@@ -36,11 +36,11 @@ def test_old_file_is_upgraded(hub_en):
     v = json.loads(hub.run("visits", "--site", "nas", "--json").stdout)["rows"]
     assert v[0]["n"] == 3 and v[0]["who"] == "phone"
     db = sqlite3.connect(p)
-    assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 3
     assert not [r for r in db.execute("SELECT name FROM sqlite_master WHERE name LIKE '%_old'")]
     # every read goes by an index or the key itself
     for q in ("SELECT SUM(v) FROM m WHERE k = 'a' AND ts >= 5", "SELECT avg FROM h WHERE k = 'a' AND ts >= 5",
-              "SELECT n FROM visits WHERE site = 'a' AND day >= 'b'", "SELECT n FROM visits WHERE who = 'a' AND day >= 'b'"):
+              "SELECT n FROM act WHERE site = 'a' AND day >= 'b'", "SELECT n FROM act WHERE who = 'a' AND day >= 'b'"):
         plan = " ".join(r[3] for r in db.execute("EXPLAIN QUERY PLAN " + q))
         assert "SEARCH" in plan and "SCAN" not in plan, (q, plan)
     # after a rollback the older version runs its own statements on the same file

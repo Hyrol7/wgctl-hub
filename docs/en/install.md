@@ -120,6 +120,7 @@ After editing: `sudo wgctl render && sudo systemctl restart vpnadmin`.
 sudo wgctl-update                # shows the changes, asks, makes an encrypted backup (if set up), installs, checks services
 sudo wgctl-update --check        # only check (exit code 10 = an update is available)
 sudo wgctl-update --to v1.0.0    # a specific release
+sudo wgctl-update --auto         # go back by itself if the new version does not work (the panel does this)
 sudo wgctl-update --rollback     # put back the programs from before the last update
 ```
 

@@ -36,7 +36,7 @@ import threading
 import time
 import tomllib
 
-VERSION = "1.23.0"
+VERSION = "1.24.0"
 
 SOCK = os.environ.get("WGCTL_AGENT_SOCKET", "/run/wgctl/agent.sock")
 WGCTL = shlex.split(os.environ.get("WGCTL_AGENT_WGCTL", "/usr/local/sbin/wgctl"))
@@ -78,6 +78,12 @@ ALLOW = {
     ("qr",): Spec(NAME, {"--svg": B}),
     ("server",): Spec(opts=J),
     ("history",): Spec(NAME, {"--range": V, **J}),
+    ("update", "status"): Spec(opts=J),
+    ("update", "check"): Spec(),
+    ("update", "pre"): Spec(NAME),
+    ("update", "start"): Spec(NAME),                # only the version GitHub offered: wgctl checks it
+    ("update", "rollback"): Spec(),
+    ("activity",): Spec(opts={"--range": V, "--site": V, "--who": V, "--place": V, "--recent": V, **J}),
     ("visits",): Spec(opts={"--site": V, "--client": V, **J}),
     ("config",): Spec(opts={"--brand": V, "--ranges": V, "--language": V, "--rotate-days": V, "--panel-idle": V, "--panel-max": V, **J}),
     ("site", "list"): Spec(opts=J),
@@ -114,10 +120,13 @@ ALLOW = {
     ("location", "reissue"): Spec(NAME),
     ("location", "device-add"): Spec((2, 2), {"--ip": V, "--title": V, "--sites": V, "--pinned": B}),
     ("location", "device-rename"): Spec((3, 3)),
-    ("location", "device-set"): Spec((2, 2), {"--ip": V, "--title": V, "--note": V, "--sites": V, "--pinned": B, "--admin": V}),
+    ("location", "device-set"): Spec((2, 2), {"--ip": V, "--title": V, "--note": V, "--sites": V, "--pinned": B, "--admin": V, "--mac": V, "--wake-ip": V}),
     ("location", "device-rm"): Spec((2, 2)),
     ("location", "device-check"): Spec((2, 2)),
     ("location", "device-conf"): Spec((2, 2)),
+    ("location", "device-wake"): Spec((2, 2)),
+    ("location", "device-state"): Spec((2, 2), J),
+    ("location", "wake-conf"): Spec((2, 2), {"--wake-ip": V}),
     # sites
     ("site", "add"): Spec((2, 2), {"--external": B, "--insecure": B, "--upstream-host": B, "--note": V}),
     ("site", "set"): Spec(NAME, {"--backend": V, "--insecure": V, "--upstream-host": V, "--public": V, "--log": V,
@@ -362,8 +371,8 @@ def allowed_uids():
 
 def polled(argv):
     """Plain reads an open page repeats every few seconds: they would bury the changes in the journal."""
-    return argv[:1] in (["status"], ["list"], ["log"], ["server"], ["history"], ["visits"]) and argv[-1:] == ["--json"] \
-        or argv[:1] == ["history"] or argv == ["config", "--json"] or argv[:2] in (["site", "list"], ["tcp", "list"], ["location", "list"], ["sso", "--json"], ["notify", "show"]) \
+    return argv[:1] in (["status"], ["list"], ["log"], ["server"], ["history"], ["visits"], ["activity"]) and argv[-1:] == ["--json"] \
+        or argv[:1] == ["history"] or argv == ["config", "--json"] or argv[:2] in (["site", "list"], ["tcp", "list"], ["location", "list"], ["update", "status"], ["location", "device-state"], ["sso", "--json"], ["notify", "show"]) \
         or argv[:3] in (["sso", "user", "list"], ["sso", "oidc", "--json"])
 
 

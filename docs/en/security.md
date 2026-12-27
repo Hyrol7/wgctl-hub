@@ -73,6 +73,14 @@ wgctl-agent check sso --backend 127.0.0.1:1  # what the agent would say to the p
 
 Upgrading from 1.11 or older (`wgctl-update` or `install.sh --upgrade`) installs the agent, starts the socket, restarts the panel and removes `/etc/sudoers.d/vpnadmin`, with `visudo -c` before and after. `wgctl-update --rollback` to a version without the agent puts back the old panel unit and the sudo rule (saved during the update) and stops the agent.
 
+### Updating from the panel
+
+The panel can ask for an update, but not choose what is installed: `wgctl update start` accepts only the version that the hub itself
+has just seen among the releases of the repository from `/etc/wgctl/config.toml`. The panel asks for a code or a key before that. A panel
+that was broken into could therefore at most install an official newer release or return to the previous version. The update runs as a
+separate systemd unit and puts the old version back if the new one does not work. The download is checked in the same way as with
+`sudo wgctl-update`: HTTPS from GitHub and the version inside the archive; releases are not signed.
+
 ### Locked out of the panel
 
 Every step runs over SSH on the hub and ends all panel sessions:
