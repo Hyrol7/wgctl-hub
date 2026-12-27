@@ -337,7 +337,9 @@ pre.code{margin:0;max-width:none;white-space:pre-wrap;word-break:break-all;font:
 background:color-mix(in srgb,var(--c) 12%,var(--card));border:1px solid color-mix(in srgb,var(--c) 38%,var(--card));transition:opacity .22s,transform .22s,margin .3s var(--ease)}
 .tst.ok{--c:var(--ok)}.tst.warn{--c:var(--warn)}.tst.bad{--c:var(--bad)}
 .tst>span{flex:1;overflow-wrap:anywhere;color:var(--soft)}.tst b{display:block;font-weight:600;font-size:14.5px;line-height:1.4;color:var(--ink)}
-.tst>.ic{width:20px;height:20px;color:var(--c)}.tst>.sp{width:18px;height:18px;margin:1px;flex:none;border-radius:50%;border:2px solid var(--c);border-right-color:transparent;animation:spin .7s linear infinite}
+.login .panel>.btn{margin-top:14px}
+.tst-i{flex:none;width:28px;display:grid;justify-items:center;gap:5px}.tst-i .ic{width:24px;height:24px;color:var(--c)}.tst-i time{font-size:10.5px;line-height:1;font-weight:500;color:var(--soft);font-variant-numeric:tabular-nums}
+.tst-i .sp{width:20px;height:20px;margin:2px;border-radius:50%;border:2px solid var(--c);border-right-color:transparent;animation:spin .7s linear infinite}
 .tst-x{color:var(--soft);display:none;border-radius:6px;padding:1px}.tst-x:hover{color:var(--ink)}
 .tst-u{color:var(--info);font-weight:600;padding:0 6px;border-radius:7px}.tst-u:hover{background:color-mix(in srgb,var(--c) 14%,transparent)}
 .tst .tm{position:absolute;left:0;bottom:0;height:2px;width:100%;background:var(--c);transform-origin:left;animation:tm var(--d) linear forwards}
@@ -349,7 +351,7 @@ html.js .toasts .tst{box-shadow:0 6px 18px rgb(0 0 0/.08);animation:tst-in .32s 
 /* the log under the bell */
 dialog.mdl.notes{margin:0 0 0 auto!important;height:100dvh;max-height:none;width:min(400px,100vw);border-radius:0;border-width:0 0 0 1px}
 dialog.mdl.notes[open]{animation:tst-in .24s var(--ease)}
-.notes .mdl-b{display:grid;gap:8px;align-content:start}.notes .mdl-b>*+*{margin:0}.notes .tst b{font-weight:500}.notes time{font-size:12.5px}
+.notes .mdl-b{display:grid;gap:8px;align-content:start}.notes .mdl-b>*+*{margin:0}.notes .tst b{font-weight:500}
 
 /* ⌘K palette */
 dialog.cmd{border:1px solid var(--line);border-radius:14px;padding:0;width:min(560px,92vw);margin:12vh auto auto;background:var(--card);color:var(--ink);box-shadow:0 20px 60px rgb(0 0 0/.25)}

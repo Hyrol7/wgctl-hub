@@ -44,7 +44,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.18.0"
+VERSION = "1.19.0"
 
 
 def _load_config():
@@ -1617,7 +1617,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 "wahave": T("На цьому пристрої вже є ключ входу до панелі, додавати ще один не потрібно. Ключі з iCloud Keychain спільні для ваших Mac та iPhone. Щоб перевірити, вийдіть і увійдіть ключем."),
                 "unsaved": T("Зміни доступів не збережено. Вийти зі сторінки?"), "leave": T("Вийти без збереження"), "stay": T("Залишитися"), "soon": T("Сесія завершується"),
                 "idle": T("Вихід через %s с, бо ви давно нічого не робили."), "limit": T("Вихід через %s с: минув найдовший час сесії. Збережіть зміни."),
-                "lost": T("Зв'язок із VPN втрачено"), "lost2": T("Сесію завершено. Сторінка входу відкриється, щойно тунель запрацює.")}
+                "lost": T("Зв'язок із VPN втрачено"), "lost2": T("Сесію завершено. Увімкніть VPN і поверніться сюди: відкриється сторінка входу."), "retry": T("Перевірити зв'язок")}
 
     def head(self, title, extra=""):
         return (f'<!doctype html><html lang="{LANG}"><head><meta charset="utf-8">'
@@ -1632,7 +1632,7 @@ class H(http.server.BaseHTTPRequestHandler):
         quiet = getattr(_req, "bg", False)                # a background read leaves messages for the page that waits for them
         if s and s["flash"] and not quiet:
             toasts = ('<div class="toasts" role="status" aria-live="polite">' + "".join(
-                f'<div class="tst {k}">{icon(TOAST_ICON.get(k.split()[0], "info-circle"))}<span>{toast_text(t)}</span>{self.undo_form(s, u)}'
+                f'<div class="tst {k}"><div class="tst-i">{icon(TOAST_ICON.get(k.split()[0], "info-circle"))}<time>{datetime.now(TZ):%H:%M}</time></div><span>{toast_text(t)}</span>{self.undo_form(s, u)}'
                 f'<button type="button" class="tst-x" aria-label="{T("Закрити")}">{icon("x")}</button></div>'
                 for k, t, *u in s["flash"]) + "</div>")
             s["flash"] = []

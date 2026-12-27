@@ -83,16 +83,20 @@ box.addEventListener('pointerenter',function(){over=true;$$('.tst',box).forEach(
 box.addEventListener('pointerleave',function(){over=false;$$('.tst',box).forEach(run1)});
 $$('.tst',box).forEach(function(t){var w=$('span',t);t._x=w?w.textContent:'';arm(t)});
 var ICON={ok:'circle-check',bad:'circle-x',warn:'alert-triangle',info:'info-circle'};
-var card=function(cls,text){var t=el(d,'div','tst '+cls),k=cls.split(' ')[0],m=/^(.{6,90}?[.!?:])\s+(\S[^]*)$/.exec(text),w=el(d,'span');t.appendChild(/\brun\b/.test(cls)?el(d,'i','sp'):glyph(ICON[k]||ICON.info));
+/* under the icon: the time, and the date when it was not today; "at" is dd.mm.yyyy hh:mm */
+var stampNow=function(){var n=new Date(),z=function(x){return ('0'+x).slice(-2)};return z(n.getDate())+'.'+z(n.getMonth()+1)+'.'+n.getFullYear()+' '+z(n.getHours())+':'+z(n.getMinutes())};
+var stamp=function(ico,at){var i=el(d,'div','tst-i'),now=stampNow();at=at||now;i.appendChild(ico);i.appendChild(el(d,'time','',at.slice(11)));
+if(at.slice(0,10)!==now.slice(0,10))i.appendChild(el(d,'time','',at.slice(0,5)));i.title=at;return i};
+var card=function(cls,text,at){var t=el(d,'div','tst '+cls),k=cls.split(' ')[0],m=/^(.{6,90}?[.!?:])\s+(\S[^]*)$/.exec(text),w=el(d,'span');t.appendChild(stamp(/\brun\b/.test(cls)?el(d,'i','sp'):glyph(ICON[k]||ICON.info),at));
 w.appendChild(el(d,'b','',m?m[1]:text));if(m)w.appendChild(d.createTextNode(' '+m[2]));t.appendChild(w);return t};
 var say=function(cls,text,ms){var t=card(cls,text),x=el(d,'button','tst-x');x.type='button';x.setAttribute('aria-label',L.close);x.appendChild(glyph('x'));t.appendChild(x);
-if(cls==='bad')WG.local.unshift({t:'',k:'bad',x:text});return toast(t,ms)};WG.say=say;
+if(cls==='bad')WG.local.unshift({t:stampNow(),k:'bad',x:text});return toast(t,ms)};WG.say=say;
 var takeToasts=function(doc){return $$('.toasts .tst',doc).map(function(t){t.remove();return d.importNode(t,true)})};
 var bell=function(on){$$('[data-bell]').forEach(function(b){b.classList.toggle('new',on)})};
 /* the bell: the last messages of this session, kept by the server */
 var notes=function(){bell(false);read0('/api/notes').then(function(l){var g=dialog(d,'m-notes',L.notes),b=$('.mdl-b',g);g.classList.add('notes');g.setAttribute('data-once','');
 l=WG.local.concat(l).slice(0,50);if(!l.length)b.appendChild(el(d,'p','muted',L.nonotes));
-l.forEach(function(n){var t=card(n.k,n.x);if(n.t){var m=el(d,'time','',n.t);$('span',t).appendChild(d.createElement('br'));$('span',t).appendChild(m)}b.appendChild(t)});
+l.forEach(function(n){b.appendChild(card(n.k,n.x,n.t))});
 body.appendChild(g);g.showModal()}).catch(function(e){say('bad',L.fail)})};
 var read0=function(u){return fetch(u,{credentials:'same-origin'}).then(function(r){if(!r.ok||r.redirected)throw r;return r.json()})};
 
@@ -600,9 +604,14 @@ var out=function(){gone=true;clearTimeout(timer);d.documentElement.classList.add
 var lost=function(){if(gone)return;gone=true;d.dispatchEvent(new Event('wg:lost'));clearTimeout(timer);var b=d.body;[].slice.call(d.querySelectorAll('dialog[open]')).forEach(function(x){x.close()});
 b.textContent='';b.className='bare';b.removeAttribute('data-live');d.title=L.lost;d.documentElement.classList.remove('locked');
 var w=d.createElement('div'),p=d.createElement('div'),h=d.createElement('h2'),q=d.createElement('p');w.className='login';p.className='panel';
-h.textContent=L.lost;q.textContent=L.lost2;p.setAttribute('role','alert');p.appendChild(h);p.appendChild(q);w.appendChild(p);b.appendChild(w);
-var back=function(){ask('/logout',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:csrf,why:'tunnel'}).toString()})
-.then(function(r){if(r.status>=500)throw r;location.replace(WG.login())}).catch(function(){setTimeout(back,3000)})};back()};
+h.textContent=L.lost;q.textContent=L.lost2;p.setAttribute('role','alert');var k=d.createElement('button');k.type='button';k.className='btn';k.textContent=L.retry;p.appendChild(h);p.appendChild(q);p.appendChild(k);w.appendChild(p);b.appendChild(w);
+/* outside the VPN the hub drops every request, and the browser logs each one as an error: ask rarely, only while the page is
+   seen, stop after eight tries; coming back to the tab, a new network and the button ask again */
+var n=0,again,asking=false;
+var back=function(){if(asking)return;asking=true;clearTimeout(again);k.classList.add('busy');ask('/logout',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:csrf,why:'tunnel'}).toString()})
+.then(function(r){if(r.status>=500)throw r;location.replace(WG.login())}).catch(function(){asking=false;k.classList.remove('busy');if(++n<8&&!d.hidden)again=setTimeout(back,Math.min(60000,1500*Math.pow(2,n)))})};
+k.addEventListener('click',back);addEventListener('online',function(){n=0;back()});addEventListener('focus',back);
+d.addEventListener('visibilitychange',function(){if(d.hidden)clearTimeout(again);else back()});if(!d.hidden)back()};
 var plan=function(ms){clearTimeout(timer);if(!gone)timer=setTimeout(beat,ms)};
 var beat=function(stay){if(busy||gone)return;busy=true;clearTimeout(timer);
 ask('/api/session',{headers:{'X-Refresh':stay===true||(!d.hidden&&!WG.idle())?'active':'idle'}}).then(function(r){

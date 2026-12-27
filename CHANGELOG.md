@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.19.0
 
 - **Overview** keeps general facts at the top: devices, locations, sites, the certificate and four tiles of the server.
   Everything that needs a person is in one wide block, "Needs attention": what happened, what it means, how to fix it and
@@ -17,6 +17,9 @@
 - Adding a sign-in key on a device that already has one (iCloud Keychain shares it between a Mac and an iPhone) says so,
   instead of "The object is in an invalid state".
 - On a phone the tabs of Settings are one row that scrolls and no longer cover the page.
+- Notification cards show the time under the icon, in the log also the date of older ones.
+- The page "VPN connection lost" no longer fills the browser console with errors: it asks the hub rarely and only while it is
+  seen, stops after a few minutes, and has a "Check the connection" button.
 - Filters and tabs are separate buttons with a border; the chosen one is solid.
 - **The log is a page of its own** in the menu, with the same filters. Old links to it on the overview lead there.
 
