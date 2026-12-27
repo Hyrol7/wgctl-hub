@@ -437,6 +437,21 @@ def test_overview_attention_and_map_links(panel):
     assert re.search(r'<div class="pb bad">.*?Site wiki does not respond.*?href="/s/wiki"', main)
 
 
+def test_map_with_more_locations_than_places(panel):
+    """No card is drawn over another: the last one stands for the rest, a silent location is always seen."""
+    st = panel.hub.state()
+    base = st["locations"]["home"]
+    for i in range(9):
+        st["locations"][f"branch{i}"] = {**base, "title": f"Branch {i}", "ip": f"10.9.0.{230 + i}", "networks": [f"172.20.{i}.0/24"]}
+    (panel.hub.root / "etc/wgctl/state.json").write_text(json.dumps(st))
+    c, _ = logged_in(panel)
+    page = c.req("GET", "/")[2]
+    for svg, room in ((page.split('<div class="map">', 1)[1].split("</svg>", 1)[0], 7), (page.split('<div class="msys">', 1)[1].split("</svg>", 1)[0], 6)):
+        cards = re.findall(r'<rect class="pl \w+" x="(\d+)" y="(\d+)"', svg)
+        assert len(cards) == len(set(cards)) == room
+        assert re.search(r'<a href="/locations" data-t="\d+ more"', svg)
+
+
 def problems(c):
     main = c.req("GET", "/")[2].split('id="attention"', 1)[1].split("</section></section>", 1)[0]
     return re.findall(r'<div class="pb (\w+)">.*?<b>(.*?)</b><p>(.*?)</p>', main)

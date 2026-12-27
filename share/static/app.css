@@ -600,7 +600,7 @@ th.srt[aria-sort=ascending]::after{opacity:1}th.srt[aria-sort=descending]::after
 /* a lane: a pale band as wide as the traffic, bright dashes run along it the way the data goes */
 .flow{stroke:var(--c1);stroke-width:2.5;stroke-linecap:round;opacity:0;pointer-events:none;transition:opacity .4s,stroke-width .6s}.flow.f1{stroke:var(--c2)}
 .tube{stroke-opacity:.2}.run{stroke-dasharray:18 58}.flow.on{opacity:1}.flow.on .run{animation:flow 2.4s linear infinite}@keyframes flow{to{stroke-dashoffset:-76}}
-.nd:has(.flow.on) .spoke{opacity:0}
+.nd:has(.flow.on) .spoke{opacity:0}.map-away .run,.map-away .dw{animation-play-state:paused!important}
 .map{position:relative}.hub a:hover .hubr{stroke-opacity:.24}
 .map-tip{position:absolute;z-index:5;left:0;top:0;width:220px;padding:12px 14px;border-radius:var(--r);background:var(--card);border:1px solid var(--line);box-shadow:0 10px 30px rgb(0 0 0/.14);font-size:13px;pointer-events:none;opacity:0;visibility:hidden;transition:opacity var(--t),visibility var(--t)}
 .map-tip.on{opacity:1;visibility:visible}.map-tip b{display:block;font-size:14.5px}.map-tip span,.map-tip small{display:block;color:var(--soft)}
@@ -613,7 +613,7 @@ th.srt[aria-sort=ascending]::after{opacity:1}th.srt[aria-sort=descending]::after
 /* overview: equal tiles and equal cards */
 .vits{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin:0 0 20px}
 .vit{display:flex;flex-direction:column;gap:2px;min-height:112px;padding:14px 16px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);text-decoration:none;font-size:13px;color:var(--soft);transition:border-color var(--t)}
-.vit:hover{border-color:var(--soft)}.vit b{font-size:20px;font-weight:650;letter-spacing:-.02em;color:var(--ink);font-variant-numeric:tabular-nums}.vit b.lv{font-size:14.5px;line-height:28px;white-space:nowrap;letter-spacing:0}
+.vit:hover{border-color:var(--soft)}.vit b{font-size:20px;font-weight:650;letter-spacing:-.02em;color:var(--ink);font-variant-numeric:tabular-nums}.vit b.lv{font-size:14.5px;line-height:28px;white-space:nowrap;letter-spacing:0}.vit b.lv:empty{display:block}.vit b.lv:empty::before{content:"-"}
 .vit .bar,.vit .now{margin-top:auto}.vit .now{display:block}.vit .now svg{display:block;width:100%;height:34px}
 a.fact{display:block;line-height:1.4;text-decoration:none;transition:border-color var(--t)}a.fact:hover{border-color:var(--soft)}.fact small{display:block;font-size:12px;color:var(--soft)}
 a.chip{text-decoration:none}a.chip:hover{text-decoration:underline}#attention{scroll-margin-top:20px}

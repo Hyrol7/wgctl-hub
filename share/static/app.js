@@ -49,8 +49,9 @@ if(a.nodeType!==1){if(a.data!==b.data){var tick=L.ago&&a.data.indexOf(L.ago)>=0&
 if(a.dataset&&a.dataset.dirty||a.nodeType===1&&a.hasAttribute('data-lv')&&a.getAttribute('data-lv')===b.getAttribute('data-lv'))return;
 if(a._loaded&&b.hasAttribute('data-lazy'))return;
 if(a.nodeName==='DIALOG'&&a.open&&$('[data-dirty]',a))return;
-var i,at;for(i=a.attributes.length-1;i>=0;i--){at=a.attributes[i].name;if(!KEEP[at]&&!b.hasAttribute(at))a.removeAttribute(at)}
-for(i=0;i<b.attributes.length;i++){at=b.attributes[i];if(!KEEP[at.name]&&a.getAttribute(at.name)!==at.value)a.setAttribute(at.name,at.value)}
+/* a lane of the map keeps its state: taken away and put back, it would start its run anew at every refresh */
+var i,at,lane=a.hasAttribute('data-flow')&&['data-flow','data-i'].every(function(k){return a.getAttribute(k)===b.getAttribute(k)});if(!lane){for(i=a.attributes.length-1;i>=0;i--){at=a.attributes[i].name;if(!KEEP[at]&&!b.hasAttribute(at))a.removeAttribute(at)}
+for(i=0;i<b.attributes.length;i++){at=b.attributes[i];if(!KEEP[at.name]&&a.getAttribute(at.name)!==at.value)a.setAttribute(at.name,at.value)}}
 if(a.hasAttribute('data-chart'))return;
 if(a.nodeName==='TEXTAREA'){if(a.defaultValue!==b.defaultValue)a.defaultValue=b.defaultValue;return}
 if(a.isEqualNode(b))return;
@@ -182,6 +183,9 @@ if(!calm.matches&&l.getAnimations)l.lastChild.getAnimations().forEach(function(a
 var now=function(tick){lanes(tick===true);$$('[data-now]').forEach(function(b){spark(b,H['*']||[])});tip()};
 d.addEventListener('wg:tick',function(){Object.keys(P).concat('*').forEach(function(k){var q=H[k]||(H[k]=[]);q.push(speed(k)||[0,0]);if(q.length>MIN)q.shift()});now(true)});
 d.addEventListener('wg:live',now);
+/* the map does not move while it is scrolled out of sight */
+var seen=null,eye=window.IntersectionObserver&&new IntersectionObserver(function(l){h.classList.toggle('map-away',!l[l.length-1].isIntersecting)});
+var watch=function(){var m=$('.map-card');if(!eye||m===seen)return;eye.disconnect();h.classList.remove('map-away');seen=m;if(m)eye.observe(m)};d.addEventListener('wg:live',watch);watch();
 
 /* a place on the map that is pointed at: its name, state and live numbers */
 var spot=null;

@@ -13,6 +13,8 @@
 - **Locations on the map** are cards: the name and a mark per site or service, each a link; what does not answer is named beside the card.
 - **Network map**: a lane per direction (to the hub, from the hub): a pale band with dashes running the way the data goes, wider and quicker with more traffic. Pointing at the
   hub, a location or a device shows its live speed, the last minute and the total.
+- The map holds up to seven locations; with more, those in trouble come first and the last card stands for the rest. It does
+  not move while it is scrolled out of sight, and a background refresh no longer restarts the running lines.
 - **The name of the hub** is set in Settings → Name and language, or with `wgctl config --brand "My VPN"`. It is in the menu,
   on the browser tab, on the sign-in page, on the SSO home page and in notifications.
 - The bottom of the menu is one button with your login; theme, folding and sign-out are in its menu. The bell moved to the top.

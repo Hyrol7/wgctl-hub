@@ -2511,6 +2511,17 @@ class H(http.server.BaseHTTPRequestHandler):
         return g + (f"{marks}</a>" if phone else f"</a>{marks}") + "</g>", w / 2, h / 2
 
     @staticmethod
+    def fit(planets, room):
+        """The map has places for `room` cards. With more, those in trouble go first and the last card stands for the rest."""
+        if len(planets) <= room:
+            return planets
+        rank = ["bad", "warn", "ok"]
+        planets = sorted(planets, key=lambda pl: (rank.index(pl["cls"]), all(it["ok"] is not False for it in pl["items"])))
+        rest = planets[room - 1:]
+        return planets[:room - 1] + [{"t": T("Ще {0}", len(rest)), "s": ", ".join(pl["t"] for pl in rest), "cls": rest[0]["cls"],
+                                      "items": [], "href": "/locations", "note": ""}]
+
+    @staticmethod
     def edge(hx, hy, x, y, w, h):
         """How far from the middle of a card the line to the hub leaves it, plus a little air."""
         n = ((x - hx) ** 2 + (y - hy) ** 2) ** .5 or 1
@@ -2530,10 +2541,11 @@ class H(http.server.BaseHTTPRequestHandler):
                f'<ellipse class="ring outer" cx="{hx}" cy="{hy}" rx="{ORX}" ry="{ORY}"/>']
         # planets on the inner orbit: the first two at the top left and top right, the rest at the bottom
         slots = [202, 338, 90, 250, 290, 140, 40]
+        planets = self.fit(planets, len(slots))
         placed = []
         boxes = []                                  # label boxes already drawn: device labels avoid them
         for i, pl in enumerate(planets):
-            a = math.radians(slots[i % len(slots)])
+            a = math.radians(slots[i])
             placed.append((pl, hx + IRX * math.cos(a), hy + IRY * math.sin(a)))
         for pl, x, y in placed:
             key = f'l/{pl["href"][3:]}' if pl["href"].startswith("/l/") else ""
@@ -2542,7 +2554,7 @@ class H(http.server.BaseHTTPRequestHandler):
             boxes.append((x - w - 4, y - h - 4, x + w + 4, y + h + 4))
             # beside the card, away from the hub: no connection, else the names of what does not answer
             down = [it["name"] for it in pl["items"] if it["ok"] is False]
-            note = pl["s"] if pl["cls"] != "ok" else ", ".join(cut(n, 14) for n in down[:3]) + (f" +{len(down) - 3}" if len(down) > 3 else "")
+            note = pl["note"] if "note" in pl else pl["s"] if pl["cls"] != "ok" else ", ".join(cut(n, 14) for n in down[:3]) + (f" +{len(down) - 3}" if len(down) > 3 else "")
             text = ""
             if note:
                 ty = y - h - 12 if y < hy else y + h + 21
@@ -2901,9 +2913,10 @@ class H(http.server.BaseHTTPRequestHandler):
             out.append(self.flows("c/" + d["name"], hx, hy, x, y, 42, 15, 3.5)
                        + f'<a href="/c/{d["name"]}" aria-label="{e(d["name"])}"><circle class="hit" cx="{x:.0f}" cy="{y:.0f}" r="13"/>'
                        f'{self.dev_mark(d.get("role", "client"), cls, x, y, .62 if len(devs) <= 24 else .45)}</a>')
+        planets = self.fit(planets, 6)
         start = -90 if len(planets) % 2 else 180 if len(planets) == 2 else -45
-        for i, pl in enumerate(planets[:6]):
-            a = math.radians(start + 360 * i / min(6, len(planets)))
+        for i, pl in enumerate(planets):
+            a = math.radians(start + 360 * i / len(planets))
             x, y = hx + 100 * math.cos(a), hy + 104 * math.sin(a)
             key = "l/" + pl["href"][3:] if pl["href"].startswith("/l/") else ""
             card, w, h = self.place_card(pl, x, y, key, phone=True)

@@ -1531,6 +1531,7 @@
  "Швидкий пошук": "Quick search",
  "Шлях для {0}: починається з /, латиниця, цифри, . _ ~ - / і * (напр. /s або /static/*)": "Path for {0}: starts with /, Latin letters, digits, . _ ~ - / and * (e.g. /s or /static/*)",
  "Ще": "More",
+ "Ще {0}": "{0} more",
  "Ще не перевірено": "Not checked yet",
  "Ще раз: ": "Again: ",
  "Що зміниться": "What will change",
