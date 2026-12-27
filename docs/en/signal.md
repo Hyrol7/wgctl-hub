@@ -50,7 +50,7 @@ All of it is in the panel, Settings → *Notifications* and *Texts*:
 - **Quiet hours** hold everything that is not critical; it comes after them in one message. Critical events come at once.
 - **Repeats** of the same event within 5 minutes become one line with a counter.
 - **The daily report** comes at the hour you choose (08:00 by default).
-- **Texts**: every message has a text for the group and, where users get it, a text for the user. Words in braces, such as `{name}` or `{ip}`, are replaced with the data of the event; the page shows a preview and brings the standard text back.
+- **Texts**: every message has a text for the group and, where users get it, a text for the user. Words in braces, such as `{name}` or `{ip}`, are replaced with the data of the event; the page shows the message exactly as it will arrive and brings the standard text back. The test sends it to the group with examples instead of real data and the word "test" in the header.
 
 From the command line: `sudo wgctl notify set --connect on|off --report on|off --users on|off`; `sudo wgctl notify show --json` prints everything, and `sudo wgctl notify apply` takes JSON from stdin, for example `{"rules": {"net": {"group": true}}, "quiet": {"on": true, "from": "23:00", "to": "07:00"}}`.
 

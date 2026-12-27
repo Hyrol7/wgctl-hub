@@ -747,11 +747,11 @@ _pool = ThreadPoolExecutor(max_workers=6)
 GUARD_EVENTS = ("log", "bad", "adm")     # as in wgctl: turning them off for the group needs a code
 
 
-def event(text, level="warning", icon="🛡", quiet=False, actor=None, kind="adm"):
+def event(text, level="warning", icon="🛡", quiet=False, actor=None, msg="", words=None):
     """A security event to the log and Signal. In the background: sending does not delay the page.
     level: critical goes out even in the quiet hours. quiet: to the journal only.
-    kind: log | bad | adm, a sign-in, a failed one or a change in protection: Settings, Notifications decides on each."""
-    _pool.submit(wg, "event", "--cat", "security", "--level", level, opt("icon", icon), opt("kind", kind), *(["--quiet"] if quiet else []), "--", text,
+    msg, words: a sign-in or a failed one, a message with its own template; the hub makes the text. Otherwise a change in protection."""
+    _pool.submit(wg, "event", "--cat", "security", "--level", level, opt("icon", icon), *([opt("msg", msg), opt("words", json.dumps(words, ensure_ascii=False))] if msg else []), *(["--quiet"] if quiet else []), "--", text,
                  actor=getattr(_req, "actor", "") if actor is None else actor)
 
 
@@ -1656,7 +1656,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 "s": T("{0} с тому", "{0}"), "m": T("{0} хв тому", "{0}"), "h": T("{0} год тому", "{0}"), "ps": T("/с"), "nohit": T("Нічого не знайдено."), "checked": T("Збережено й перевірено. Змін: {0}", "{0}"), "differs": T("Збереглося не все. Перевірте: {0}", "{0}"),
                 "unchecked": T("Збережено, але перевірити не вдалося: немає зв'язку з панеллю"), "notes": T("Останні сповіщення"), "nonotes": T("Сповіщень ще не було."), "working": T("Виконується…"),
                 "wahave": T("На цьому пристрої вже є ключ входу до панелі, додавати ще один не потрібно. Ключі з iCloud Keychain спільні для ваших Mac та iPhone. Щоб перевірити, вийдіть і увійдіть ключем."),
-                "unsaved": T("Зміни доступів не збережено. Вийти зі сторінки?"), "leave": T("Вийти без збереження"), "stay": T("Залишитися"), "soon": T("Сесія завершується"),
+                "unsaved": T("Зміни доступів не збережено. Вийти зі сторінки?"), "unsavedt": T("Текст шаблону не збережено. Відкрити іншу сторінку?"), "leave": T("Вийти без збереження"), "stay": T("Залишитися"), "soon": T("Сесія завершується"),
                 "idle": T("Вихід через %s с, бо ви давно нічого не робили."), "limit": T("Вихід через %s с: минув найдовший час сесії. Збережіть зміни."),
                 "lost": T("Зв'язок із VPN втрачено"), "lost2": T("Сесію завершено. Увімкніть VPN і поверніться сюди: відкриється сторінка входу."), "retry": T("Перевірити зв'язок")}
 
@@ -1899,23 +1899,20 @@ class H(http.server.BaseHTTPRequestHandler):
     @staticmethod
     def login_event(who, ip, what, first, critical=False):
         """Every sign-in is reported; the first one from a new place, and a way around the keys, as critical."""
-        text = T("Вхід у панель: {0} ({1}), {2}", who or T("невідомий пристрій"), ip, what)
-        if first:
-            text += ". " + T("Звідси входять уперше. Якщо це не ви, натисніть «Вийти скрізь» і змініть пароль")
-        event(text, "critical" if first or critical else "warning", "🔓", kind="log", actor=actor_of({"user": load_auth().get("user", "admin"), "ip": ip}))
+        event("-", "critical" if first or critical else "warning", "🔓", msg="log.first" if first else "log.in",
+              words={"name": who or T("невідомий пристрій"), "ip": ip, "how": what}, actor=actor_of({"user": load_auth().get("user", "admin"), "ip": ip}))
 
     @staticmethod
     def login_failed(n, sec, ip, who, pw=False):
         """pw: the password was right and the second factor was not. The page does not say so, the admins must know."""
         # otherwise only the first failure and the lockout go to Signal, no spam during brute force
+        words = {"name": who or T("невідомий пристрій"), "ip": ip}
         if pw:
-            event(T("Вхід із {0}: пароль правильний, а код або ключ ні. Якщо це не ви, хтось знає ваш пароль: змініть його",
-                    f"{who} ({ip})" if who else ip), "critical", "🔐", kind="bad")
+            event("-", "critical", "🔐", msg="bad.second", words=words)
         if sec:
-            event(T("Вхід із {0} заблоковано на {1}: {2} невдалих спроб", f"{who} ({ip})" if who else ip,
-                    T("{0} хв", sec // 60) if sec < 3600 else T("{0} год", sec // 3600), n), "critical", "⛔", kind="bad")
+            event("-", "critical", "⛔", msg="bad.lock", words={**words, "tries": n, "span": T("{0} хв", sec // 60) if sec < 3600 else T("{0} год", sec // 3600)})
         elif not pw:
-            event(T("Невдала спроба входу в панель з {0}", f"{who} ({ip})" if who else ip), "warning", "🔐", kind="bad", quiet=n > 1)
+            event("-", "warning", "🔐", msg="bad.try", words=words, quiet=n > 1)
 
     @staticmethod
     def pw_ok(auth, f):
@@ -5867,9 +5864,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 last = x["event"]
             nav += (f'<a href="/texts?m={x["key"]}"{" class=on aria-current=true" if x is m else ""}>{e(x["title"])}' + (f' <i title="{T("змінено")}"></i>' if x["mine"] else "") + "</a>")
         nav += "</div>"
-        words = {w: x["example"] for w, x in n["words"].items()}
         cs, boxes = self.csrf(s), ""
-        for who, title, sub in (("admin", T("Для групи адмінів"), T("Час і значок хаб додає сам.")), ("owner", T("Для користувача"), T("Надходить на номер із ключа."))):
+        for who, title, sub in (("admin", T("Для групи адмінів"), T("Назву хаба, значок, час і посилання хаб додає сам.")), ("owner", T("Для користувача"), T("Надходить на номер із ключа. Значок і час хаб додає сам."))):
             if who == "owner" and not own:
                 continue
             on = ev[m["event"]]["group" if who == "admin" else "owner"] and (who == "admin" or n["users"])
@@ -5877,16 +5873,18 @@ class H(http.server.BaseHTTPRequestHandler):
             plain = ", ".join(f'{{{w}}} {n["words"][w]["title"]}' for w in m["words" if who == "admin" else "words_owner"])
             state = "" if on else f'<div class="note">{T("Зараз такі події сюди не надсилаються: увімкніть їх у «Сповіщеннях».")}</div>'
             empty = f'<p class="hint">{T("Стандартного тексту немає: доки поле порожнє, користувач нічого не отримає.")}</p>' if who == "owner" and not m["owner"] else ""
+            if who == "admin" and m["admin"] == "{text}":
+                empty = f'<p class="hint">{T("Таких подій багато різних, тому опис складає сам хаб. Тут він позначений як {0}, на перегляді один із прикладів.", "{text}")}</p>'
             boxes += self.card(title, sub, state + f'<textarea name="{who}" rows="4" maxlength="700" aria-label="{title}" data-text>{e(m["mine"].get(who) or m[who])}</textarea>{empty}'
-                               f'<div class="mms words only-js">{chips}</div><noscript><p class="hint">{e(plain)}</p></noscript><div class="msg only-js"><p></p></div>')
+                               f'<div class="mms words only-js">{chips}</div><noscript><p class="hint">{e(plain)}</p></noscript><div class="msg only-js"><p data-icon="{m["icon"]}"{f""" data-head="{e(m["head"])}" data-url="{e(m["url"])}" """ if who == "admin" else ""}></p></div>')
         send = "".join(f'<button class="btn" data-tone="info" data-variant="outline" name="who" value="{k}" form="tt">{w}</button>'
                        for k, w in (("admin", T("Проба для групи")), ("owner", T("Проба тексту користувача"))) if k == "admin" or own and (m["mine"].get("owner") or m["owner"])) if n["ready"] and n.get("group") else ""
         std = f'<button class="btn" data-variant="outline" name="act" value="text_std">{T("Повернути стандартний")}</button>' if m["mine"] else ""
         text = {"kind": e(m["title"]), "ev": e(ev[m["event"]]["title"])}
-        main = (f'<div><header class="set-h"><h2 class="set-t">{text["kind"]}</h2><p class="muted small">{text["ev"]}</p></header>'
-                f'<form method="post" class="stack" data-words="{e(json.dumps(words, ensure_ascii=False))}">{cs}{boxes}<div class="row"><button class="btn" name="act" value="text">{T("Зберегти")}</button>{std}{send}</div></form>'
+        main = (f'<div data-set="{m["key"]}"><header class="set-h"><h2 class="set-t">{text["kind"]}</h2><p class="muted small">{text["ev"]}</p></header>'
+                f'<form method="post" class="stack" data-words="{e(json.dumps(m["example"], ensure_ascii=False))}">{cs}{boxes}<div class="row"><button class="btn" name="act" value="text">{T("Зберегти")}</button>{std}{send}</div></form>'
                 f'<form method="post" id="tt">{cs}<input type="hidden" name="act" value="text_test"></form>'
-                f'<p class="hint">{T("Проба надсилає в групу збережений текст із прикладами замість справжніх даних.")}</p></div>')
+                f'<p class="hint">{T("Проба надсилає в групу збережений текст точно в тому вигляді, що на перегляді: з прикладами замість справжніх даних і словом «проба» в заголовку.")}</p></div>')
         opts = "".join(f'<optgroup label="{e(ev[k]["title"])}">' + "".join(f'<option value="{x["key"]}"{" selected" if x is m else ""}>{e(x["title"])}{" •" if x["mine"] else ""}</option>'
                                                                            for x in n["messages"] if x["event"] == k) + "</optgroup>" for k in ev if any(x["event"] == k for x in n["messages"]))
         pick = f'<form method="get" action="/texts" class="t-pick"><select name="m" aria-label="{T("Повідомлення")}">{opts}</select><noscript><button class="btn">{T("Відкрити")}</button></noscript></form>'

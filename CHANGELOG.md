@@ -11,6 +11,13 @@
 - The pages shown instead of a site (no access, not found, access off, site down) have the look of the panel, light or dark as on the
   device, a small moving picture for every reason and a button to the main page (while `wgctl sso portal` is on).
 - Templates: the headings of the list stand out from the templates under them.
+- Templates: the preview, the test and the real message come from one place and look the same: header, icon, time, text and link. The
+  test only adds the word "test" to the header, can be repeated at once and never holds back a real message.
+- Sign-ins and failed sign-ins have templates of their own with the name, the address and how it was confirmed: sign-in, sign-in from a
+  new place, failed sign-in, right password with a wrong code, blocked. Saved texts with `{text}` go on working.
+- Fixed: after typing in a template, another one opened with the text of the previous. The panel now asks before leaving unsaved text,
+  and a late answer no longer replaces the page opened after it.
+- Messages to users are no longer bold as a whole, and `{link}` is never empty.
 - Fixed: the time in "Recent notifications" was split into two lines since 1.24.0.
 - Log: the filters stand in two rows, the days and their buttons in the second one.
 - Activity: keys (with locations and devices) and SSO accounts are never in one list. Each has its own matrix and its own bars, the filter

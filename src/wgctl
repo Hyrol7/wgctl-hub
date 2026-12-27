@@ -604,7 +604,8 @@ WORDS = {
     "days": (T("днів"), "3"), "idle": (T("днів без підключень"), "57"), "until": (T("до якої дати або години"), "2026-01-31"),
     "hours": (T("годин"), "2"), "addr": (T("адреса сайту чи сервісу"), "files." + DOMAIN), "mins": (T("хвилин"), "10"),
     "old": (T("попередня адреса"), HUB_IP[:-1] + "50"), "time": (T("час"), "14:05"), "date": (T("дата"), "2026-01-28"),
-    "hub": (T("назва хаба"), BRAND), "link": (T("посилання на сторінку в панелі"), f"https://{PANEL_HOST}/c/phone-anna"),
+    "how": (T("чим підтверджено вхід"), T("ключ «{0}»", "Touch ID")), "span": (T("на скільки заблоковано"), T("{0} хв", 15)), "tries": (T("невдалих спроб"), "5"),
+    "hub": (T("назва хаба"), BRAND), "link": (T("посилання на сторінку в панелі"), f"https://{PANEL_HOST}/"),
 }
 _K = ("{name}", "{ip}")
 _O = ("{hub}", "{name}")
@@ -654,14 +655,55 @@ MSGS = {
     "site.up": ("site", T("Сайт знову працює"), T("Сайт {0}: знову працює", "{name}"), ""),
     "site.tcpdown": ("site", T("Сервіс не відповідає"), T("Сервіс {0}: ціль не відповідає", "{name}"), ""),
     "site.tcpup": ("site", T("Сервіс знову відповідає"), T("Сервіс {0}: знову відповідає", "{name}"), ""),
-    "log.in": ("log", T("Вхід у панель"), "{text}", ""),
-    "bad.try": ("bad", T("Невдалий вхід"), "{text}", ""),
+    "log.in": ("log", T("Вхід у панель"), T("Вхід у панель: {0} ({1}), {2}", *_K, "{how}"), ""),
+    "log.first": ("log", T("Вхід із нового місця"), T("Вхід у панель: {0} ({1}), {2}", *_K, "{how}") + ". "
+                  + T("Звідси входять уперше. Якщо це не ви, натисніть «Вийти скрізь» і змініть пароль"), ""),
+    "bad.try": ("bad", T("Невдалий вхід"), T("Невдала спроба входу в панель: {0} ({1})", *_K), ""),
+    "bad.second": ("bad", T("Пароль правильний, код ні"),
+                   T("Вхід із {0} ({1}): пароль правильний, а код або ключ ні. Якщо це не ви, хтось знає ваш пароль: змініть його", *_K), ""),
+    "bad.lock": ("bad", T("Вхід заблоковано"), T("Вхід із {0} ({1}) заблоковано на {2}: {3} невдалих спроб", *_K, "{span}", "{tries}"), ""),
     "adm.set": ("adm", T("Зміна прав чи захисту"), "{text}", ""),
     "srv.bad": ("srv", T("Проблема на сервері"), "{text}", ""),
     "srv.ok": ("srv", T("Проблема зникла"), "{text}", ""),
     "bak.bad": ("bak", T("Проблема з копією"), "{text}", ""),
     "bak.ok": ("bak", T("Копії в нормі"), "{text}", ""),
     "act.do": ("act", T("Дія адміністратора"), "{text}", ""),
+}
+# How each of them looks in Signal: icon, level (the header), the page its link leads to in the example.
+# tell() takes the icon and the level from here, so the preview and the real message cannot differ;
+# only the messages made of {text} alone, one for many different events, bring their own.
+LOOK = {
+    "iss.new": ("🔑", "info"), "iss.guest": ("🔑", "info"), "iss.again": ("🔑", "info"), "iss.move": ("🔑", "info"),
+    "iss.more": ("🔑", "info"), "iss.moreguest": ("🔑", "info"),
+    "on.in": ("🟢", "info"), "on.out": ("⚪", "info"), "on.moved": ("🔀", "info"), "net.new": ("🌐", "info"),
+    "sus.flag": ("🕵️", "critical"), "sus.trust": ("🤝", "info"), "two.flag": ("🕵️", "critical"), "two.off": ("👥", "critical"),
+    "exp.soon": ("📅", "warning"), "exp.end": ("⛔", "warning"), "exp.guestsoon": ("⏳", "warning"), "exp.guestend": ("⌛", "info"),
+    "idle.soon": ("⏳", "warning"), "idle.end": ("🗑", "info"), "idle.admin": ("⚠️", "warning"), "rot.due": ("🔄", "warning"),
+    "off.off": ("⏸", "info"), "off.block": ("🚫", "critical"), "off.on": ("▶️", "info"), "off.gone": ("🗑", "info"),
+    "loc.down": ("📡", "critical", "/l/office"), "loc.up": ("✅", "info", "/l/office"),
+    "site.down": ("⚠️", "warning", "/s/files"), "site.up": ("✅", "info", "/s/files"),
+    "site.tcpdown": ("⚠️", "warning", "/t/nas-ssh"), "site.tcpup": ("✅", "info", "/t/nas-ssh"),
+    "log.in": ("🔓", "warning"), "log.first": ("🔓", "critical"),
+    "bad.try": ("🔐", "warning"), "bad.second": ("🔐", "critical"), "bad.lock": ("⛔", "critical"),
+    "adm.set": ("👑", "critical", "/c/macbook"), "srv.bad": ("🔐", "warning", "/server"), "srv.ok": ("✅", "info"),
+    "bak.bad": ("💾", "critical", "/server"), "bak.ok": ("✅", "info"), "act.do": ("🔑", "info"),
+}
+# Examples of words where the common ones of WORDS do not fit; "text": what the hub writes itself
+EXAMPLES = {
+    "iss.guest": {"name": "guest-oleh", "title": "guest-oleh", "until": "16:05"}, "iss.moreguest": {"name": "guest-oleh", "title": "guest-oleh", "until": "18:05"},
+    "two.flag": {"reason": T("одним ключем працюють кілька пристроїв ({0})", T("Київ, Kyivstar") + "; " + T("Львів, Ukrtelecom"))},
+    "iss.more": {"days": str(INACTIVE_DAYS)}, "rot.due": {"days": "365"},
+    "exp.guestsoon": {"name": "guest-oleh", "title": "guest-oleh", "until": "16:05"}, "exp.guestend": {"name": "guest-oleh", "title": "guest-oleh"},
+    "idle.admin": {"name": "macbook", "title": "MacBook"},
+    "loc.down": {"name": T("Офіс")}, "loc.up": {"name": T("Офіс")}, "site.down": {"name": "files"}, "site.up": {"name": "files"},
+    "site.tcpdown": {"name": "nas-ssh"}, "site.tcpup": {"name": "nas-ssh"},
+    **{m: {"name": "macbook"} for m in ("log.in", "log.first", "bad.try", "bad.second", "bad.lock")},
+    "adm.set": {"text": T("{0} доступ до панелі: {1}", T("Надано"), "macbook")},
+    "srv.bad": {"text": T("Сертифікат *.{0} закінчиться через {1} дн", DOMAIN, 14)},
+    "srv.ok": {"text": T("VPS: в нормі ({0})", T("сертифікат"))},
+    "bak.bad": {"text": T("Резервна копія не створилась: {0}", "No space left on device")},
+    "bak.ok": {"text": T("VPS: в нормі ({0})", T("резервні копії"))},
+    "act.do": {"text": T("Додано сайт: {0}.{1} -> {2}", "files", DOMAIN, "http://" + HUB_IP[:-1] + "20:8080")},
 }
 WORD_RE = re.compile(r"\{(\w+)\}")
 TEXT_MAX = 700
@@ -712,7 +754,8 @@ def tell(m, v=None, cat="access", client=None, level=None, icon=None, link=None,
     v = dict(v or {})
     if client and "/" not in client:
         v.setdefault("name", client)
-    level = level if level in LEVELS else LEVEL_BY_CAT.get(cat, "info")
+    own_look = MSGS[m][2] != "{text}"
+    level = level if level in LEVELS else LOOK[m][1] if own_look else LEVEL_BY_CAT.get(cat, "info")
     msg = v.get("text") or fill(MSGS[m][2], v) + tail
     about = set(_run["objs"])
     if client:
@@ -724,12 +767,24 @@ def tell(m, v=None, cat="access", client=None, level=None, icon=None, link=None,
     record(msg, cat, level, about, ip=ip or (found.group() if found else ""))
     log(f"EVENT:{cat} {msg}")               # after the journal: a new journal takes over what is in the text log
     try:
-        send_event(m, v, msg, level, icon or event_icon(cat, level), client, link, owner)
+        send_event(m, v, msg, level, icon or (LOOK[m][0] if own_look else event_icon(cat, level)), client, link, owner, tail)
     except Exception as e:
         log(f"notify error: {e!r}")
 
 
-def send_event(m, v, msg, level, icon, client, link, owner=True):
+def compose(cfg, m, v, level, icon, url, tail=""):
+    """One message in its final form: (item for the group, text for the owner or ""). v: all its words, "time" too.
+    The real message, the preview in the panel and the test all come from here."""
+    own = cfg.get("texts", {}).get(m, {})
+    v = {**v, "link": url or f"https://{PANEL_HOST}/"}
+    tpl = own.get("admin")
+    text = fill(tpl, v) + ("" if "{text}" in tpl else tail) if tpl else v["text"]
+    mine = own.get("owner") or MSGS[m][3]
+    return ({"kind": "admin", "text": text, "level": level, "icon": icon, "url": "" if "{link}" in (tpl or "") else url},
+            f"{icon} {v['time']}  {fill(mine, v)}" if mine else "")
+
+
+def send_event(m, v, msg, level, icon, client, link, owner=True, tail=""):
     cfg, e, c, panel_on = notify_cfg(), MSGS[m][0], None, False
     try:
         with open(STATE) as f:
@@ -744,15 +799,11 @@ def send_event(m, v, msg, level, icon, client, link, owner=True):
     day, clock = fmt_ts(now()).split(" ")
     if c:
         v = {"title": c.get("note") or client, "ip": c["ip"], **v}
-    v = {**v, "text": msg, "time": clock, "date": day, "hub": BRAND, "link": url}
-    own = cfg.get("texts", {}).get(m, {})
-    text = fill(own["admin"], v) if own.get("admin") else msg
-    item = {"kind": "admin", "text": text, "level": level, "icon": icon, "url": "" if "{link}" in own.get("admin", "") else url,
-            "same": f"{e if e in SAME_THING else m}|{client or link or msg}"}
+    item, mine = compose(cfg, m, {**v, "text": msg, "time": clock, "date": day, "hub": BRAND}, level, icon, url, tail)
+    item["same"] = f"{e if e in SAME_THING else m}|{client or link or msg}"
     items = [{**group_target(cfg), **item}] if cfg.get("group") and want(cfg, e, "group") else []
-    tpl = own.get("owner") or MSGS[m][3]
-    if owner and tpl and c and c.get("phone") and owner_wants(cfg, c, e):
-        items.append({**item, "to": c["phone"], "group": False, "kind": "user", "url": "", "text": f"{icon} {clock}  {fill(tpl, v)}"})
+    if owner and mine and c and c.get("phone") and owner_wants(cfg, c, e):
+        items.append({**item, "to": c["phone"], "group": False, "kind": "user", "url": "", "text": mine})
     if items:
         enqueue(items, cfg=cfg)
 
@@ -1823,7 +1874,7 @@ def cmd_show(a):
             print(f"  {fmt_ts(e['ts'])}  {e['ip']:<16} {place(e)}")
 
 
-def change_status(name, status, reason, m, cat="access", icon=None):
+def change_status(name, status, reason, m, cat="access"):
     with Lock():
         st = load()
         c = get_client(st, name)
@@ -1844,14 +1895,14 @@ def change_status(name, status, reason, m, cat="access", icon=None):
                 del st["services"][auto_ssh_of(st, name)]    # the address may go to another device later
         save(st)
         apply(st)
-    tell(m, {"ip": c["ip"]}, cat, name, icon=icon)
+    tell(m, {"ip": c["ip"]}, cat, name)
     print(f"{name}: {STATUS_UA[status]}")
 
 
 def cmd_disable(a):
     sus = a.reason == "suspicious"
     change_status(a.name, "disabled", a.reason,
-                  "off.block" if sus else "off.off", "security" if sus else "access", "🚫" if sus else "⏸")
+                  "off.block" if sus else "off.off", "security" if sus else "access")
 
 
 def cmd_enable(a):
@@ -1859,7 +1910,7 @@ def cmd_enable(a):
         c = get_client(load(), a.name)
     if c.get("expires") and c["expires"] < dt.datetime.now(TZ).date().isoformat():
         die(T("Термін дії {0} минув {1}. Спершу: wgctl set {2} --expires РРРР-ММ-ДД|none", a.name, c['expires'], a.name))
-    change_status(a.name, "active", "", "off.on", icon="▶️")
+    change_status(a.name, "active", "", "off.on")
 
 
 def cmd_revoke(a):
@@ -1867,7 +1918,7 @@ def cmd_revoke(a):
         ans = input(T("Відкликати {0} назавжди? Конфіг перестане працювати. [y/N] ", a.name))
         if ans.strip().lower() not in ("y", "yes", "т", "так"):
             die(T("Скасовано"))
-    change_status(a.name, "revoked", "", "off.gone", icon="🗑")
+    change_status(a.name, "revoked", "", "off.gone")
 
 
 def cmd_move(a):
@@ -4538,7 +4589,7 @@ def flag(c, name, reason, events, owner=False, kind="", seen=()):
         return
     c["suspect"], c["suspect_at"] = reason, t
     v = {"reason": reason, "ip": c["ip"], "place": place(seen[-1]) if seen else ""}
-    events.append(ev("two.flag" if kind in ("flap", "double") else "sus.flag", v, "security", name, icon="🕵️", owner=owner))
+    events.append(ev("two.flag" if kind in ("flap", "double") else "sus.flag", v, "security", name, owner=owner))
 
 
 def known_net(c, e):
@@ -4597,8 +4648,7 @@ def cmd_trust(a):
                 c["trusted_orgs"].append(x["org"])
         c.update(suspect="", suspect_at=0, suspect_from=[], suspect_kind="", eps=[])
         save(st)
-    tell("sus.trust", {"place": place(last) if last else "-"}, "security", a.name,
-         level="info", icon="🤝")
+    tell("sus.trust", {"place": place(last) if last else "-"}, "security", a.name)
     print(T("{0}: позначку знято; довірені країни {1}", a.name, ', '.join(c['countries']) or '-'))
 
 
@@ -4820,7 +4870,7 @@ def cmd_monitor(a):
                 was = c["moved"].get("rx")
                 if was is not None and p["rx"] - was > MOVED_RX and t - c["moved"].get("rx_ts", t) <= 150:
                     c["moved"] = None
-                    events.append(ev("on.moved", {"ip": c["ip"]}, "connect", name, icon="🔀"))
+                    events.append(ev("on.moved", {"ip": c["ip"]}, "connect", name))
                 else:
                     c["moved"].update(rx=p["rx"], rx_ts=t)
             if hs > c.get("last_seen", 0):
@@ -4854,7 +4904,7 @@ def cmd_monitor(a):
                     else:
                         c.update(status="disabled", disabled_reason="double", eps=[])
                         wg_changed = caddy_changed = True
-                        events.append(ev("two.off", {"place": where, "ip": c["ip"]}, "security", name, icon="👥"))
+                        events.append(ev("two.off", {"place": where, "ip": c["ip"]}, "security", name))
                 recent = [e for e in hist if e["ts"] >= t - FLAP_WINDOW]
                 switches = len(recent) - 1
                 if c.get("suspect_kind") != "double" and c["status"] == "active" and switches >= FLAP_COUNT and len({e["ip"] for e in recent}) >= 2:
@@ -4864,35 +4914,35 @@ def cmd_monitor(a):
                 c["online"] = online
                 tag = T(" [вимкнений]") if c["status"] == "disabled" else ""
                 where = place(c["endpoints"][-1]) if c.get("endpoints") else c.get("endpoint", "").rsplit(":", 1)[0]
-                events.append(ev("on.in" if online else "on.out", {"place": where, "ip": c["ip"]}, "connect", name, tail=tag, icon="🟢" if online else "⚪", ip=c.get("endpoint", "").rsplit(":", 1)[0].strip("[]")))
+                events.append(ev("on.in" if online else "on.out", {"place": where, "ip": c["ip"]}, "connect", name, tail=tag, ip=c.get("endpoint", "").rsplit(":", 1)[0].strip("[]")))
             if c.get("guest_until"):
                 left = c["guest_until"] - t
                 if left <= 0:
                     c.update(status="revoked", revoked_at=t, psk="", online=False, conf=False)
                     shred(f"{CONF_DIR}/{name}.conf")
                     wg_changed = caddy_changed = True
-                    events.append(ev("exp.guestend", {"ip": c["ip"]}, "access", name, icon="⌛"))
+                    events.append(ev("exp.guestend", {"ip": c["ip"]}, "access", name))
                     continue
                 if left <= GUEST_WARN_SEC and not c.get("guest_warned") and c["status"] == "active":
                     c["guest_warned"] = True
-                    events.append(ev("exp.guestsoon", {"until": fmt_ts(c["guest_until"])[11:], "ip": c["ip"]}, "warn", name, icon="⏳"))
+                    events.append(ev("exp.guestsoon", {"until": fmt_ts(c["guest_until"])[11:], "ip": c["ip"]}, "warn", name))
                 continue                                     # guests do not need the other rules
             if c["status"] != "active":
                 continue
             rd = rotate_days(st)
             if rd and not c.get("rotate_warned") and (t - c.get("rotated", c["created"])) // 86400 >= rd:
                 c["rotate_warned"] = True
-                events.append(ev("rot.due", {"days": (t - c.get("rotated", c["created"])) // 86400, "ip": c["ip"]}, "warn", name, icon="🔄"))
+                events.append(ev("rot.due", {"days": (t - c.get("rotated", c["created"])) // 86400, "ip": c["ip"]}, "warn", name))
             if c.get("expires") and c["expires"] < today:
                 c["status"], c["disabled_reason"] = "disabled", "expired"
                 caddy_changed = True
-                events.append(ev("exp.end", {"until": c["expires"], "ip": c["ip"]}, "access", name, level="warning", icon="⛔"))
+                events.append(ev("exp.end", {"until": c["expires"], "ip": c["ip"]}, "access", name))
                 continue
             if c.get("expires") and not c.get("expiry_warned"):
                 left = (dt.date.fromisoformat(c["expires"]) - dt.datetime.now(TZ).date()).days
                 if left <= EXPIRY_WARN_DAYS:
                     c["expiry_warned"] = True
-                    events.append(ev("exp.soon", {"until": c["expires"], "days": left, "ip": c["ip"]}, "warn", name, icon="📅"))
+                    events.append(ev("exp.soon", {"until": c["expires"], "days": left, "ip": c["ip"]}, "warn", name))
             if not c.get("autorevoke", True):
                 continue
             idle = (t - idle_from(c)) // 86400
@@ -4902,34 +4952,34 @@ def cmd_monitor(a):
                 c.update(status="revoked", revoked_at=t, psk="", online=False, conf=False)
                 shred(f"{CONF_DIR}/{name}.conf")
                 wg_changed = caddy_changed = True
-                events.append(ev("idle.end", {"idle": idle, "ip": c["ip"]}, "access", name, icon="🗑"))
+                events.append(ev("idle.end", {"idle": idle, "ip": c["ip"]}, "access", name))
             elif not c.get("warned"):
                 c["warned"] = True
                 if idle >= INACTIVE_DAYS:
                     events.append(ev("idle.admin", {"idle": idle, "ip": c["ip"]}, "warn", name))
                 else:
-                    events.append(ev("idle.soon", {"idle": idle, "days": INACTIVE_DAYS - idle, "ip": c["ip"]}, "warn", name, icon="⏳"))
+                    events.append(ev("idle.soon", {"idle": idle, "days": INACTIVE_DAYS - idle, "ip": c["ip"]}, "warn", name))
         for name, l in st["locations"].items():
             v = location_view(name, l, peers)
             prev = l.get("last_state", "ok")
             if v["state"] == "down" and prev != "down":
                 events.append(ev("loc.down", {"name": l.get("title") or name, "mins": LOCATION_DOWN_SEC // 60}, "health",
-                                 level="critical", icon="📡", link=f"/l/{name}"))
+                                 link=f"/l/{name}"))
             if v["state"] == "ok" and prev == "down":
-                events.append(ev("loc.up", {"name": l.get("title") or name}, "health", level="info", icon="✅", link=f"/l/{name}"))
+                events.append(ev("loc.up", {"name": l.get("title") or name}, "health", link=f"/l/{name}"))
             l["last_state"] = v["state"]
         if not os.environ.get("WGCTL_NO_PROBE"):
             for name, sv in st.get("services", {}).items():
                 h = tcp_probe(sv["target"], sv["target_port"])
                 if sv.get("health") and sv["health"].get("ok") != h["ok"]:
                     events.append(ev("site.tcpup" if h["ok"] else "site.tcpdown", {"name": name}, "health",
-                                     level="info" if h["ok"] else "warning", icon="✅" if h["ok"] else "⚠️", link=f"/t/{name}"))
+                                     link=f"/t/{name}"))
                 sv["health"] = since(sv.get("health"), h)
             for name, s in st["sites"].items():
                 h = probe(s["backend"])
                 if s.get("health") and s["health"].get("ok") != h["ok"]:
                     events.append(ev("site.up" if h["ok"] else "site.down", {"name": name}, "health",
-                                     level="info" if h["ok"] else "warning", icon="✅" if h["ok"] else "⚠️", link=f"/s/{name}"))
+                                     link=f"/s/{name}"))
                 s["health"] = since(s.get("health"), h)
         save(st)
         if wg_changed or caddy_changed:
@@ -6870,9 +6920,10 @@ def enqueue(items, replace_kind=None, cfg=None):
                 ob["queue"].append({**it, "ts": t, "tries": 0, "err": "", "held": same, "after": after})
                 continue
             key = hashlib.sha256(f"{it['to']}|{it['text']}".encode()).hexdigest()[:16]
-            if any(r[1] == key for r in ob["recent"]):
-                continue                                  # the same text to the same recipient within 10 minutes
-            ob["recent"].append([t, key])
+            if not it.get("test"):                        # a test may be repeated, and must not hold back the real one
+                if any(r[1] == key for r in ob["recent"]):
+                    continue                              # the same text to the same recipient within 10 minutes
+                ob["recent"].append([t, key])
             ob["queue"].append({**it, "ts": t, "tries": 0, "err": ""})
         del ob["queue"][:-500]
         save_outbox(ob)
@@ -6918,25 +6969,32 @@ def times(q):
     return f" ×{q['n']}" if q.get("n", 1) > 1 else ""
 
 
+def header(levels, test=False):
+    """The first line of a message to the admins."""
+    top = "🚨" if "critical" in levels else "⚠️" if "warning" in levels else "🛡"
+    return " · ".join([f"{top} {BRAND}"] + ([T("Потрібна увага")] if "critical" in levels else []) + ([T("проба")] if test else []))
+
+
 def format_batch(batch):
     """A message for one recipient: a header (bold), events with icons and panel links;
     the report and messages to users as separate paragraphs. Returns (text, header length in UTF-16)."""
     adm = [q for q in batch if q["kind"] == "admin"]
     other = [q["text"] + times(q) for q in batch if q["kind"] != "admin"]
-    levels = {q.get("level") for q in adm}
+    test = any(q.get("test") for q in batch)
     head = ""
     lines = []
     if adm:
-        top = "🚨" if "critical" in levels else "⚠️" if "warning" in levels else "🛡"
-        crit = T("Потрібна увага") if "critical" in levels else ""
-        head = f"{top} {BRAND}" + (f" · {crit}" if crit else "")
+        head = header({q.get("level") for q in adm}, test)
         for q in adm:
             icon = q.get("icon") or "•"
             lines.append(f"{icon} {fmt_ts(q['ts'])[11:]}  {q['text']}" + times(q))          # event time right after the icon
             if q.get("url"):
                 lines.append(f"    ↳ {q['url']}")
     parts = ([head + "\n" + "\n".join(lines)] if adm else []) + other
-    if not adm and other:                          # report: its first line in bold
+    if not adm and test:                           # the text for a user, sent to the group as a test
+        head = f"🧪 {BRAND} · {T('проба')}"
+        parts.insert(0, head)
+    elif not adm and batch[0]["kind"] == "report":           # its first line in bold; a message to a user has no header
         head = other[0].split("\n", 1)[0]
     return "\n\n".join(parts), utf16_len(head)
 
@@ -7061,12 +7119,22 @@ def tell_group(msg, icon):
         enqueue([{**group_target(cfg), "kind": "admin", "text": msg, "level": "critical", "icon": icon, "url": ""}])
 
 
+def example(m):
+    """The words of a message in the preview and the test, and the page it links to."""
+    v = {**{w: x[1] for w, x in WORDS.items()}, **EXAMPLES.get(m, {})}
+    v.setdefault("text", "")
+    v["text"] = v["text"] or fill(MSGS[m][2], v)
+    look = LOOK[m]
+    link = look[2] if len(look) > 2 else f"/c/{v['name']}" if EVENTS[MSGS[m][0]][0] == "keys" and look[1] != "info" else ""
+    return v, f"https://{PANEL_HOST}{link}" if link else ""
+
+
 def sample(cfg, m, owner=False):
-    """The text of a message with examples in place of the words."""
-    v = {w: x[1] for w, x in WORDS.items()}
-    v["text"] = fill(MSGS[m][2], v) if MSGS[m][2] != "{text}" else T("(тут буде опис події)")
-    own = cfg.get("texts", {}).get(m, {})
-    return fill((own.get("owner") or MSGS[m][3]) if owner else own.get("admin") or MSGS[m][2], v)
+    """The message as it really looks, with examples for words, marked as a test in its header only."""
+    v, url = example(m)
+    v["date"], v["time"] = fmt_ts(now()).split(" ")
+    item, mine = compose(cfg, m, v, LOOK[m][1], LOOK[m][0], url)
+    return {**item, "test": True, **({"kind": "user", "text": mine, "url": ""} if owner else {})}
 
 
 def clean_text(m, who, v):
@@ -7234,9 +7302,10 @@ def cmd_notify(a):
         if not target:
             die(NO_GROUP)
         text = T("Тестове повідомлення ({0}). Якщо ви це бачите, сповіщення працюють.", fmt_ts(now()))
-        if a.text:
-            text = T("Проба тексту «{0}»:", MSGS[a.text][1]) + "\n" + sample(cfg, a.text, a.owner)
-        enqueue([{**target, "kind": "admin", "text": text, "level": "info", "icon": "🧪", "url": ""}])
+        item = sample(cfg, a.text, a.owner) if a.text else {"kind": "admin", "text": text, "level": "info", "icon": "🧪", "url": ""}
+        if not item["text"]:
+            die(T("Текст «{0}»: для користувача тексту немає", MSGS[a.text][1]))
+        enqueue([{**target, **item}])
         sent = flush_outbox(force=True)
         ob = load_outbox()
         where = (T("у групу ") + (cfg.get("group_name") or "")).strip() if target["group"] else target["to"]
@@ -7309,7 +7378,8 @@ def cmd_notify(a):
            "events": [{"key": e, "in": x[0], "title": x[1], "hint": x[2], "can_own": x[3], "critical": x[4], "group": want(cfg, e, "group"),
                        "owner": x[3] and want(cfg, e, "owner")} for e, x in EVENTS.items()],
            "messages": [{"key": m, "event": x[0], "title": x[1], "admin": x[2], "owner": x[3], "mine": cfg.get("texts", {}).get(m, {}),
-                         "words": msg_words(m), "words_owner": msg_words(m, True)} for m, x in MSGS.items()],
+                         "words": msg_words(m), "words_owner": msg_words(m, True), "example": {**example(m)[0], "link": example(m)[1] or f"https://{PANEL_HOST}/"},
+                         "head": header({LOOK[m][1]}), "icon": LOOK[m][0], "url": example(m)[1]} for m, x in MSGS.items()],
            "words": {w: {"title": x[0], "example": x[1]} for w, x in WORDS.items()}}
     if a.json:
         print(json.dumps(out, ensure_ascii=False))
@@ -7449,7 +7519,13 @@ def cmd_log_text(a):
 
 
 def cmd_event(a):
-    text = a.text[:300].replace("\n", " ")
+    text, words = a.text[:300].replace("\n", " "), {}
+    if a.msg:                               # a message with its own words: {"name": ..., "ip": ...}
+        try:
+            words = {k: " ".join(str(x).split())[:100] for k, x in json.loads(a.words or "{}").items() if k in msg_words(a.msg) and k != "text"}
+        except (ValueError, AttributeError):
+            die(T("Невідоме значення: {0}", "--words"))
+        text = fill(MSGS[a.msg][2], words)
     about = {a.about} if a.about and OBJ_RE.match("/" + a.about) else set()
     ip = actor()[2]
     if ip:                                  # the key, location or device the panel is open from
@@ -7459,7 +7535,10 @@ def cmd_event(a):
     _run["objs"], _run["cmd"] = tuple(about), ""
     if a.quiet:
         return record(text, a.cat, a.level or "info", _run["objs"])
-    tell({"log": "log.in", "bad": "bad.try"}.get(a.kind, "adm.set"), {"text": text}, a.cat, level=a.level, icon=(a.icon or "")[:8] or None)
+    if a.msg:
+        tell(a.msg, words, a.cat, level=a.level)
+    else:
+        tell("adm.set", {"text": text}, a.cat, level=a.level, icon=(a.icon or "")[:8] or None)
     flush_outbox()
 
 
@@ -8889,7 +8968,8 @@ def main():
     p.add_argument("--icon", help=T("значок (емодзі)"))
     p.add_argument("--about", help=T("про що подія: c/ключ, l/локація, users/користувач"))
     p.add_argument("--quiet", action="store_true", help=T("лише в журнал, без сповіщення"))
-    p.add_argument("--kind", choices=("log", "bad", "adm"), default="adm", help=T("вхід, невдалий вхід або зміна захисту"))
+    p.add_argument("--msg", choices=[m for m in MSGS if MSGS[m][0] in ("log", "bad")], help=T("вхід або невдалий вхід: повідомлення зі своїми словами"))
+    p.add_argument("--words", metavar="JSON", help=T("слова цього повідомлення"))
     p.set_defaults(f=cmd_event)
     sp.add_parser("render", help=T("перегенерувати конфіги WireGuard, Caddy і TCP-сервісів")).set_defaults(
         f=lambda a: apply(load(), force_tcp=True) or print(T("Конфіги перегенеровано")))
