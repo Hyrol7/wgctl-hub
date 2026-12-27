@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.22.1
+
+- The quick search window no longer shows at the bottom of every page: 1.22.0 gave its class to the connection line of a service.
+  A closed window now stays hidden whatever styles it gets.
+
 ## 1.22.0
 
 - **Sites** are tables, one for every place they run at: a location, a device with a key, the VPS itself, the internet. A row shows the

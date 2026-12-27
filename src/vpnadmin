@@ -44,7 +44,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.22.0"
+VERSION = "1.22.1"
 
 
 def _load_config():
@@ -4764,7 +4764,7 @@ class H(http.server.BaseHTTPRequestHandler):
         ready = "" if tcp["ready"] else (T("<div class=\"note warn\">Сервіс ще не працює: виконайте один раз на VPS <span class=\"mono\">sudo wgctl tcp setup</span>.</div>"))
         body = ready + self.group(
             T("Робота"), T("Як підключитися і чи відповідає ціль."),
-            self.card(T("Як підключитися"), T("З пристрою, який має доступ, при ввімкненому VPN."), f'<div class="cmd"><span class="mono">{e(how)}</span>{copy}</div>'),
+            self.card(T("Як підключитися"), T("З пристрою, який має доступ, при ввімкненому VPN."), f'<div class="how"><span class="mono">{e(how)}</span>{copy}</div>'),
             self.availability(f"/t/{name}", name)) + self.group(
             T("Доступ"), T("Які ключі можуть підключатися."),
             self.card(T("Хто має доступ"), auto, f'<div class="lines">{rows}</div>' if rows else f'<p class="muted">{T("Поки ніхто.")}</p>', self.go("#who", T("Змінити")) if cands else ""),
