@@ -431,6 +431,9 @@ def test_overview_attention_and_map_links(panel):
     for k in hub.state()["clients"]:
         assert re.findall(rf'data-flow="c/{k}" data-i="(\d)"', main) == ["0", "1"] * 2, "to the hub and from it, on the map and on its phone version"
         assert f'data-k="c/{k}"' in main
+    card = re.search(r'<g class="dm lc ok">.*?This VPS.*?</g>', main).group(0)
+    assert re.search(r'<a href="/s/wiki"[^>]*data-s="not responding', card)
+    assert '<circle class="dt bad"' in card and re.search(r'<text class="mi bad"[^>]*>wiki<', main), "red on the card and named beside it"
     assert re.search(r'<div class="pb bad">.*?Site wiki does not respond.*?href="/s/wiki"', main)
 
 

@@ -8,7 +8,10 @@
   notifications and recovery codes. Several sites down in one place are one line; advice is listed apart.
 - A phone gets a simpler map instead of a list; the list opens under it.
 - The menu says "failure", not "attention", when a site does not respond.
-- **Network map**: a lane per direction (to the hub, from the hub), wider and quicker with more traffic. Pointing at the
+- **Devices on the map**: the colour and the sign say the role (admin, server, client), a pulsing ring says the state: green
+  online, orange needs attention, red a problem. A device that is not connected is pale and has no ring.
+- **Locations on the map** are cards: the name and a mark per site or service, each a link; what does not answer is named beside the card.
+- **Network map**: a lane per direction (to the hub, from the hub): a pale band with dashes running the way the data goes, wider and quicker with more traffic. Pointing at the
   hub, a location or a device shows its live speed, the last minute and the total.
 - **The name of the hub** is set in Settings → Name and language, or with `wgctl config --brand "My VPN"`. It is in the menu,
   on the browser tab, on the sign-in page, on the SSO home page and in notifications.

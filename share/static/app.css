@@ -258,21 +258,25 @@ a.k:hover{border-color:color-mix(in srgb,var(--ink) 30%,var(--line));transform:t
 /* network map (server-rendered SVG) */
 .map svg{width:100%;height:auto;display:block}
 .ring{fill:none;stroke:var(--line);stroke-width:2}.ring.outer{stroke-dasharray:2 7;stroke-width:2.5}
-.spoke{stroke-width:3;stroke:var(--off)}.spoke.ok{stroke:color-mix(in srgb,var(--ok) 45%,transparent)}
+.spoke{stroke-width:2.5;transition:opacity .4s;stroke:var(--off)}.spoke.ok{stroke:color-mix(in srgb,var(--ok) 45%,transparent)}
 .spoke.warn{stroke:color-mix(in srgb,var(--warn) 50%,transparent)}.spoke.bad{stroke:color-mix(in srgb,var(--bad) 45%,transparent)}
 .spoke.off{stroke-dasharray:4 8}
-.tether{stroke:var(--line);stroke-width:1.5}
 .pl{fill:var(--card);stroke-width:4;stroke:var(--idle)}.pl.ok{stroke:var(--ok)}.pl.warn{stroke:var(--warn)}.pl.bad{stroke:var(--bad)}
 .pl.off{stroke:var(--off);stroke-dasharray:5 6}
 .dt{fill:var(--idle)}.dt.ok{fill:var(--ok)}.dt.warn{fill:var(--warn)}.dt.bad{fill:var(--bad)}.dt.off{fill:var(--off)}.dt.idle{fill:var(--idle)}
-.halo{opacity:.18}.dv{stroke:var(--card);stroke-width:3}
-.dv.r-admin{stroke:var(--violet)}.dv.r-server{stroke:var(--c2)}.dv.r-client{stroke:var(--card)}
-.pt{font:600 15px var(--font-sans);fill:var(--ink)}.ps{font:400 12.5px var(--font-sans);fill:var(--soft)}
-.mn{font:600 13.5px var(--font-sans);fill:var(--ink)}.mi{font-weight:400;fill:var(--soft)}
-.dn{font:600 14px var(--font-sans);fill:var(--ink)}.mi.bad{fill:var(--bad)}text.mi{font:400 12.5px var(--font-sans);fill:var(--soft)}.ol{font:500 13px var(--font-sans);fill:var(--soft)}
+/* a device: role colour + glyph; the ring is its state, a problem beats faster; no ring: not connected */
+.r-admin{--rc:light-dark(#9333ea,#a855f7)}.r-server{--rc:light-dark(#0891b2,#22d3ee)}.r-client{--rc:light-dark(#475569,#cbd5e1)}
+.dv{fill:var(--rc)}.dg{fill:none;stroke:var(--card);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.dm.off{opacity:.45}
+.dm.ok{--rs:var(--ok);--rt:2.8s}.dm.warn{--rs:var(--warn);--rt:2s}.dm.bad{--rs:var(--bad);--rt:1.3s}
+.dr,.dw{fill:none;stroke:var(--rs);stroke-width:2.5}.dr.key{stroke-width:6}.dw{transform-box:fill-box;transform-origin:center;animation:beat var(--rt) cubic-bezier(.2,.6,.3,1) infinite}
+.many .dm.ok .dw{display:none}@keyframes beat{0%{transform:scale(1);opacity:.75}75%,to{transform:scale(var(--rz,1.45));opacity:0}}
+.lc{--rz:1.12}.lc .pl{stroke-width:3}.lc .dg{stroke:var(--rs)}.lc.bad .dt{fill:var(--idle)}
+.pt{font:600 15px var(--font-sans);fill:var(--ink)}
+.mi{font-weight:400;fill:var(--soft)}
+.dn{font:600 14px var(--font-sans);fill:var(--ink)}text.mi{font:400 12.5px var(--font-sans);fill:var(--soft)}text.mi.bad{fill:var(--bad)}text.mi.warn{fill:var(--warn)}.ol{font:500 13px var(--font-sans);fill:var(--soft)}
 .hubc{fill:var(--ink)}.hubr{fill:none;stroke:var(--ink);stroke-opacity:.12;stroke-width:8}
 .ht{font:650 15px var(--font-sans);fill:var(--card)}.hs{font:400 12px var(--font-sans);fill:var(--card);opacity:.8}
-.map a:hover .pt,.map a:hover .dn,.map a:hover .mn{fill:var(--info)}
+.map a:hover .pt,.map a:hover .dn{fill:var(--info)}
 .msys{display:none}
 .sy{display:flex;gap:14px;padding:12px 0;border-top:1px solid var(--line);text-decoration:none}.sy:first-child{border:0}
 .sy .dot{flex:none;width:30px;height:30px;border-radius:50%;border:4px solid var(--idle);margin:2px 0 0;position:relative;background:none;box-shadow:none}
@@ -280,7 +284,7 @@ a.k:hover{border-color:color-mix(in srgb,var(--ink) 30%,var(--line));transform:t
 .sy.ok .dot{border-color:var(--ok)}.sy.ok .dot::after{background:var(--ok)}.sy.warn .dot{border-color:var(--warn)}.sy.warn .dot::after{background:var(--warn)}
 .sy.bad .dot{border-color:var(--bad)}.sy.bad .dot::after{background:var(--bad)}
 .sy.off .dot{border-style:dashed;border-color:var(--off)}.sy.off .dot::after{background:var(--off)}
-.sy.r-admin .dot{border-color:var(--violet)}.sy.r-admin .dot::after{background:var(--violet)}.sy.r-server .dot{border-color:var(--c2)}.sy.r-server .dot::after{background:var(--c2)}
+.sy:is(.r-admin,.r-server,.r-client) .dot{border:0;background:var(--rc)}.sy:is(.r-admin,.r-server,.r-client) .dot::after{content:none}
 .sy b{font-size:15px}.sy small{color:var(--soft);margin-left:8px}.mms{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .mm{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;background:var(--hover);border-radius:99px;padding:2px 9px;text-decoration:none}
 .mm::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--idle)}.mm.svc::before{border-radius:2px}.mm.ok::before{background:var(--ok)}.mm.bad::before{background:var(--bad)}
@@ -593,8 +597,10 @@ th.srt::after{content:"↑";margin-left:5px;opacity:0;display:inline-block;trans
 th.srt[aria-sort=ascending]::after{opacity:1}th.srt[aria-sort=descending]::after{opacity:1;transform:rotate(180deg)}
 /* map: the pointed place stands out, traffic runs along its link */
 .nd{transition:opacity var(--t)}.map svg:has(.nd:is(:hover,:focus-within)) .nd:not(:hover,:focus-within){opacity:.35}
-.flow{stroke:var(--c1);stroke-width:2.4;stroke-linecap:round;stroke-dasharray:1 17;opacity:0;pointer-events:none;transition:opacity .4s,stroke-width .6s}.flow.f1{stroke:var(--c2)}
-.flow.on{opacity:1;animation:flow 1.4s linear infinite}@keyframes flow{to{stroke-dashoffset:-18}}
+/* a lane: a pale band as wide as the traffic, bright dashes run along it the way the data goes */
+.flow{stroke:var(--c1);stroke-width:2.5;stroke-linecap:round;opacity:0;pointer-events:none;transition:opacity .4s,stroke-width .6s}.flow.f1{stroke:var(--c2)}
+.tube{stroke-opacity:.2}.run{stroke-dasharray:18 58}.flow.on{opacity:1}.flow.on .run{animation:flow 2.4s linear infinite}@keyframes flow{to{stroke-dashoffset:-76}}
+.nd:has(.flow.on) .spoke{opacity:0}
 .map{position:relative}.hub a:hover .hubr{stroke-opacity:.24}
 .map-tip{position:absolute;z-index:5;left:0;top:0;width:220px;padding:12px 14px;border-radius:var(--r);background:var(--card);border:1px solid var(--line);box-shadow:0 10px 30px rgb(0 0 0/.14);font-size:13px;pointer-events:none;opacity:0;visibility:hidden;transition:opacity var(--t),visibility var(--t)}
 .map-tip.on{opacity:1;visibility:visible}.map-tip b{display:block;font-size:14.5px}.map-tip span,.map-tip small{display:block;color:var(--soft)}
@@ -617,9 +623,9 @@ a.chip{text-decoration:none}a.chip:hover{text-decoration:underline}#attention{sc
 .pb code{display:block;width:fit-content;max-width:100%;margin-top:6px;padding:5px 9px;border-radius:7px;background:var(--hover);font:12.5px/1.5 var(--mono)}
 .pb-h{margin:14px 0 0;padding-top:18px;border-top:1px solid var(--line);font-size:14px;font-weight:600;color:var(--soft)}
 .map-card summary,.more-pb>summary{cursor:pointer;padding:12px 0;font-weight:500;font-size:14px;border-top:1px solid var(--line)}
-.hit{fill:transparent}.ps.bad{fill:var(--bad)}.msys svg{display:block;width:100%;max-width:480px;margin:0 auto}.msys text{paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round}.msys .ht{stroke:none}
+.hit{fill:transparent}.msys .pt{font-size:13px}.msys text.mi{font-size:10.5px}.msys svg{display:block;width:100%;max-width:480px;margin:0 auto}.msys text{paint-order:stroke;stroke:var(--card);stroke-width:4px;stroke-linejoin:round}.msys .ht{stroke:none}
 .calm{display:grid;justify-items:center;align-content:center;gap:4px;padding:18px 0 22px;text-align:center;color:var(--soft);font-size:14px}.calm .ic{width:34px;height:34px;color:var(--ok)}.calm b{color:var(--ink);font-size:16px}
-@media (max-width:760px){.vit{padding:12px}.vit b.lv{white-space:normal;line-height:1.35;font-size:13px}.sy .lv{display:block}}
+@media (max-width:760px){.vit{padding:12px}.vit b.lv{white-space:normal;line-height:1.35;font-size:13px}.sy .lv{display:block;margin:0}.msys .mm{min-height:32px;padding:2px 12px}}
 @media (max-width:1100px){.vits{grid-template-columns:1fr 1fr}.pb{grid-template-columns:22px minmax(0,1fr) auto}.pb>div+div{grid-column:2}.pb .btn{grid-row:1;grid-column:3}}
 @media (max-width:640px){.pb{grid-template-columns:22px minmax(0,1fr)}.pb .btn{grid-row:auto;grid-column:2;justify-self:start;margin-top:8px}}
 /* charts and the last minute of traffic */

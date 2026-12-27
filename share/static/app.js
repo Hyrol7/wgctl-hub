@@ -177,8 +177,8 @@ var spark=function(box,q){var top=Math.max.apply(0,q.map(function(p){return Math
 $$('path',box).forEach(function(p,i){p.setAttribute('d',q.map(function(v,j){return (j?'L':'M')+((MIN-q.length+j)*300/(MIN-1)).toFixed(1)+' '+(32-30*v[i]/top).toFixed(1)}).join(''))})};
 var lanes=function(tick){$$('.flow').forEach(function(l){var s=live===1&&speed(l.getAttribute('data-flow')),v=s?s[+l.getAttribute('data-i')]:0;
 if(v>=1000)l._n=3;else if(tick||!s)l._n=s?(l._n||0)-1:0;l.classList.toggle('on',l._n>0);if(v<1000)return;
-var k=Math.min(4,Math.log(v/1000)/Math.LN10);l.style.strokeWidth=(2.4+1.4*k).toFixed(1);
-if(!calm.matches&&l.getAnimations)l.getAnimations().forEach(function(a){if(a.animationName==='flow')a.updatePlaybackRate(.8+.5*k)})})};
+var k=Math.min(4,Math.log(v/1000)/Math.LN10);l.style.strokeWidth=(2.5+(l.closest('.msys')?.8:1.4)*k).toFixed(1);
+if(!calm.matches&&l.getAnimations)l.lastChild.getAnimations().forEach(function(a){if(a.animationName==='flow')a.updatePlaybackRate(.8+.5*k)})})};
 var now=function(tick){lanes(tick===true);$$('[data-now]').forEach(function(b){spark(b,H['*']||[])});tip()};
 d.addEventListener('wg:tick',function(){Object.keys(P).concat('*').forEach(function(k){var q=H[k]||(H[k]=[]);q.push(speed(k)||[0,0]);if(q.length>MIN)q.shift()});now(true)});
 d.addEventListener('wg:live',now);
