@@ -5,6 +5,8 @@
 - Network map: servers stand on the inner orbit, between the locations; the outer one is for admin and client devices. Servers that do
   not fit there stay outside.
 - The "Turn on" button of a PC is blue.
+- Access page: the headings of the columns stand level (name, description, then place, "public" and SSO), columns have one width, and the
+  buttons that switched a whole row or column are gone.
 
 ## 1.24.0
 

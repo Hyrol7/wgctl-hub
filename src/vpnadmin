@@ -3572,20 +3572,24 @@ class H(http.server.BaseHTTPRequestHandler):
         it at a time, as a list of switches under the places the sites run in."""
         rows = [x for _, part in groups for x in part]
         rshow, cshow = self.access_filter(rows, cols, q)
-        flip = lambda kind, n: (f'<button type="button" class="flip only-js" data-flip="{kind}" title="{e(T("Перемкнути все: {0}", n))}" '
-                                f'aria-label="{e(T("Перемкнути все: {0}", n))}">{icon("check")}</button>')
+        # the lines of every heading stand level: the name, a room for the description if any site has one, then the rest
+        notes = [str(c["x"].get("note") or "") for c in cols]
+        room = 2 if any(len(n) > 22 for n in notes) else 1 if any(notes) else 0
         head = []
         for col in cols:
             x, href, sso = col["x"], {"s": "/s/", "t": "/t/", "a": "/apps/"}[col["t"]] + col["name"], col["x"].get("sso")
-            sub = T("застосунок") if col["t"] == "a" else "TCP" if col["t"] == "t" else T("публічний") if x.get("public") else col["place"]
+            note = str(x.get("note") or "")
+            marks = [T("публічний")] if x.get("public") else []
             if tab == "keys" and col["t"] == "s" and sso:
-                sub += ", SSO"
+                marks.append("SSO")
+            facts = [T("застосунок") if col["t"] == "a" else "TCP" if col["t"] == "t" else col["place"], ", ".join(marks)]
             # a change of who may sign in to an application restarts Authelia: the bar with the changes says so
             app = col["t"] == "a" or bool(col.get("apps"))
             head.append(f'<th class="col" data-n="{e(col["name"])}" data-place="{e(col["place"])}"{" data-app" if app else ""}{" data-sso" if sso else ""}{self.hid(cshow, col["name"])}>'
-                        f'<a href="{e(href)}">{e(x["name"])}</a><small>{e(sub)}</small>'
-                        + "".join(f'<small><a href="/apps/{e(a["id"])}">+ {e(a["name"])}</a></small>' for a in col.get("apps") or [])
-                        + ("" if tab == "users" or x.get("public") else flip("col", x["name"])) + "</th>")
+                        f'<a href="{e(href)}" title="{e(x["name"])}">{e(x["name"])}</a>'
+                        + (f'<small class="nt n{room}" title="{e(note)}">{e(note)}</small>' if room else "")
+                        + "".join(f'<small title="{e(v)}">{e(v)}</small>' for v in facts if v)
+                        + "".join(f'<small><a href="/apps/{e(a["id"])}">+ {e(a["name"])}</a></small>' for a in col.get("apps") or []) + "</th>")
         bodies = []
         for title, part in groups:
             if not part:
@@ -3600,7 +3604,6 @@ class H(http.server.BaseHTTPRequestHandler):
                           + (T("пристрій у локації {0}", e(p["loc"])) if p.get("loc") else T("уся мережа") if loc else e(ROLE_NAME.get(p.get("role"), "")))
                           + (T(", усі сайти") if p.get("sites") == "*" else "")
                           + (T(", вимкнено") if not loc and p["status"] == "disabled" else "") + "</small>")
-                    rh = f'<div class="rhw"><div>{rh}</div>{flip("row", name)}</div>'
                 else:
                     name, rh = row["name"], row["head"]
                     attr = (" data-star" if row["who"] == "*" else " data-group" if row["u"] is None else f' data-prof="{e(",".join(profile_groups(row["u"])))}"')
@@ -3835,13 +3838,13 @@ class H(http.server.BaseHTTPRequestHandler):
         notes, forms = self.app_hints(d, cs)
         panels = (
             f'<form method="post" action="/access/apply" class="acc-form"{hid(tab if tab != "check" else "")}>{cs}<input type="hidden" name="cells" value="1"><input type="hidden" name="tab" value="{tab}"><input type="hidden" name="q" value="{e(q)}">'
-            f'<div id="p-keys"{hid("keys")}>{self.keys_panel(d, q)}<p class="hint">{T("Клітинка дає або забирає доступ, кнопка біля назви перемикає весь рядок чи стовпець. «Авто» дано автоматично: наведіть, щоб побачити чому.")}</p></div>'
+            f'<div id="p-keys"{hid("keys")}>{self.keys_panel(d, q)}<p class="hint">{T("Клітинка дає або забирає доступ. «Авто» дано автоматично: наведіть, щоб побачити чому.")}</p></div>'
             f'<div id="p-users"{hid("users")}>{notes}{self.users_panel(d, q)}'
             f'<p class="hint">{T("У клітинці групи, які отримає сайт. Сіра клітинка означає доступ, отриманий через групу або через «Усі, хто увійшов».")}</p></div>{foot}</form>'
             f'<div id="p-check"{hid("check")}>{self.check_panel(d, qs)}</div>{forms}')
         words = {"open": T("відкрити"), "close": T("закрити"), "none": T("немає"), "profile": T("як у профілі"), "undo": T("Повернути як було"),
                  "fail": T("Не вдалося застосувати: панель не відповіла"), "n": T("Не збережено: {0}", "{0}"), "more": T("і ще {0}", "{0}"), "sso": T("потрібен ще вхід SSO"),
-                 "each": T("групи з профілю кожного"), "nogroup": T("нічого, виберіть групу"), "who": T("Кому"), "all": T("Усі"), "no": T("Жодного")}
+                 "each": T("групи з профілю кожного"), "nogroup": T("нічого, виберіть групу"), "who": T("Кому")}
         bar = (f'<form id="acc-pending" class="savebar only-js" hidden data-csrf="{e(s["csrf"])}" data-w="{e(json.dumps(words, ensure_ascii=False))}">{cs}'
                f'<div class="sb-main"><details><summary><b id="acc-n"></b> <span id="acc-sum"></span></summary><ul class="diff"></ul></details>'
                f'<button class="btn" data-variant="outline" type="button" data-undo>{T("Скасувати")}</button><button class="btn" data-tone="add" type="button" data-apply>{T("Застосувати")}</button></div>'

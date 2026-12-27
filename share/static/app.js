@@ -532,18 +532,10 @@ var r=live.filter(function(x){return x.getAttribute('data-q')===cur[k]})[0]||liv
 var box=el('div','acc-pick'),s=el('select');s.setAttribute('aria-label',W.who);[].slice.call(t.tBodies).forEach(function(b){var g=el('optgroup');g.label=b.getAttribute('data-g');
 rowsOf(b).forEach(function(x){if(x.hidden)return;var o=el('option','',x.getAttribute('data-t'));o.value=x.getAttribute('data-q');g.appendChild(o)});if(g.children.length)s.appendChild(g)});
 s.value=cur[k];s.addEventListener('change',function(){cur[k]=s.value;phone()});box.appendChild(s);
-var ed=function(){return $$('td:not([hidden]) input[name=on]:not(:disabled)',r)};
-if(k==='m-keys'&&ed().length)[[W.all,true],[W.no,false]].forEach(function(p){var b=el('button','btn',p[0]);b.type='button';b.setAttribute('data-variant','outline');b.addEventListener('click',function(){ed().forEach(function(i){i.checked=p[1]});draw()});box.appendChild(b)});
 t.closest('.scroll').before(box);var place=null;
 [].slice.call(r.cells).forEach(function(td,i){if(!i||td.hidden)return;var h=heads(t)[i],c=td.querySelector('.cell'),p=h.getAttribute('data-place'),l=el('span','cl'),why=c.getAttribute('data-why')||c.title||(k==='m-keys'&&h.hasAttribute('data-sso')?W.sso:'');
 l.appendChild(el('b','',h.getAttribute('data-n')));if(why)l.appendChild(el('small','',why));td.prepend(l);if(p!==place){td.prepend(el('span','cp',p));place=p}})})};
 on(small,'change',phone);
-/* a whole row or column of keys: everything on, or everything off when it already is */
-on(d,'click',function(ev){var b=ev.target.closest('.matrix [data-flip]');if(!b)return;var t=b.closest('table'),tds;
-if(b.getAttribute('data-flip')==='row')tds=$$('td',b.closest('tr'));
-else{var ix=b.closest('th').cellIndex;tds=rowsOf(t).filter(function(r){return !r.hidden}).map(function(r){return r.cells[ix]})}
-var cs=tds.filter(function(td){return !td.hidden}).map(function(td){return td.querySelector('input[name=on]:not(:disabled)')}).filter(Boolean);
-var all=cs.every(function(c){return c.checked});cs.forEach(function(c){c.checked=!all});draw()});
 /* the window with the groups of one user on one site */
 on(d,'click',function(ev){var b=ev.target.closest('.ub');if(!b)return;var td=b.closest('td'),tr=td.closest('tr'),s=sel(td),g=WG.box(b.getAttribute('data-l'),id('g-tpl').content.firstElementChild);
 var q=function(x){return g.querySelector(x)},tg=q('.togs'),out=q('code'),ok=q('[data-ok]'),mode=function(){return g.querySelector('input[name=gm]:checked').value},got=function(){return $$('.togs input:checked',g).map(function(i){return i.value})};

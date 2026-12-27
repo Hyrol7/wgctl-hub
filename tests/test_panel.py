@@ -824,3 +824,15 @@ def test_servers_stand_on_the_inner_orbit(panel):
         x, y = map(float, re.search(rf'href="/c/{name}".*?translate\((\d+) (\d+)\)', big).groups())
         return min((0, 1), key=lambda i: abs(((x - ring[i][0]) / ring[i][2]) ** 2 + ((y - ring[i][1]) / ring[i][3]) ** 2 - 1))
     assert orbit("box") == 0 and orbit("phone") == 1
+
+
+def test_access_headings_are_level(panel):
+    panel.hub.run("site", "set", "nas", "--note", "Files of the family")
+    c, _ = logged_in(panel)
+    main = c.req("GET", "/access")[2]
+    head = main[main.index("<thead>"):main.index("</thead>")]
+    cols = re.findall(r'<th class="col".*?</th>', head)
+    assert len(cols) and all(x.count('class="nt n1"') == 1 for x in cols), "every column keeps the room for a description"
+    nas = next(x for x in cols if 'data-n="nas"' in x)
+    assert nas.index(">nas</a>") < nas.index("Files of the family") < nas.index(">Home<")
+    assert "data-flip" not in main
