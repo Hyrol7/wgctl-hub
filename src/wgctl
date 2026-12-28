@@ -1383,6 +1383,9 @@ CF_HEADERS = ("Cf-Connecting-Ip", "Cf-Connecting-Ipv6", "Cf-Ipcountry", "True-Cl
 
 # Headers that would tell an external backend about the VPN behind the hub (the key's address in the tunnel).
 FWD_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip", "Forwarded", "Via")
+# Forwarding headers a visitor could forge to tell a backend a false source address. Caddy sets X-Forwarded-* itself;
+# these it leaves as the visitor sent them, so on an internal site they are removed (an external site drops all of FWD_HEADERS).
+CLIENT_FWD = ("X-Real-Ip", "Forwarded", "Via")
 
 
 # Identity headers that the SSO portal (Authelia and the like) gives the backend after a successful login.
@@ -1472,7 +1475,10 @@ def site_proxy_lines(site, indent, m, strip_cf=False, sso=None, deny="ssodeny", 
     if not paths:
         return proxy_lines(site, indent, strip_cf, sso, m, deny, cookies)
     t = "\t" * indent
-    return ([f"{t}@paths_{m} path {' '.join(paths)}", f"{t}handle @paths_{m} {{"] + proxy_lines(site, indent + 1, strip_cf, sso, m, deny, cookies)
+    # A path with ".." , ";" or "\\" is refused before the allow-list is checked: Caddy keeps such a path as it is, and a
+    # backend (Tomcat and the like) could read "/api/..;/x" as "/x" and so reach a path that --paths does not allow.
+    return ([f"{t}@trav_{m} path_regexp (?i)(\\.\\.|;|%2e%2e|%3b|%5c|\\\\)", f"{t}handle @trav_{m} {{"] + stub_lines("notfound", 404, indent + 1) + [f"{t}}}",
+             f"{t}@paths_{m} path {' '.join(paths)}", f"{t}handle @paths_{m} {{"] + proxy_lines(site, indent + 1, strip_cf, sso, m, deny, cookies)
             + [f"{t}}}", f"{t}handle {{"] + stub_lines("notfound", 404, indent + 1) + [f"{t}}}"])
 
 
@@ -1515,6 +1521,8 @@ def proxy_lines(site, indent, strip_cf=False, sso=None, m="x", deny="ssodeny", c
     t = "\t" * indent
     b = site["backend"]
     sub = [f"{t}\theader_up -{h}" for h in CF_HEADERS] if strip_cf else []
+    if strip_cf and not site.get("external"):          # an external site drops the whole set below
+        sub += [f"{t}\theader_up -{h}" for h in CLIENT_FWD]
     if not named:                       # nobody has confirmed who this is: a backend that knows SSO must not take the visitor's word
         sub += [f"{t}\theader_up -{h}" for h in (*SSO_HEADERS, SSO_ALIASES)]
     sub += cookie_lines(cookies, t + "\t")

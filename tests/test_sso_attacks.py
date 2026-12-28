@@ -99,3 +99,30 @@ def test_two_users_cannot_share_an_email(sso):
     sso.run("sso", "user", "set", "anna", "--email", "eve@example.org")
     assert sso.run("sso", "user", "add", "eve", ok=False).returncode != 0, "the default address of a new user counts too"
     sso.run("sso", "user", "set", "anna", "--email", "eve@example.org")
+
+
+def test_internal_backend_never_sees_a_forged_source_header(sso):
+    """A signed-in key could tell a backend a false source address with X-Real-Ip, Forwarded or Via. Caddy sets
+    X-Forwarded-* itself; these three it would pass on, so on an internal site they are removed."""
+    for name in ("nas", "plain"):
+        block = site(sso, name)
+        for h in ("-X-Real-Ip", "-Forwarded", "-Via"):
+            assert f"header_up {h}" in block, (name, h)
+    # a public site keeps them: there the client is Cloudflare, which sets the real visitor address
+    sso.run("cloudflare", "--zone", "0" * 32)
+    sso.env["WGCTL_CF_FAKE"] = "1"
+    sso.run("site", "set", "plain", "--public", "on")
+    pub = sso.read("/etc/caddy/wgctl.caddy").split("\nplain.example.org {")[1]
+    assert "header_up -Forwarded" not in pub and "header_up -X-Real-Ip" not in pub
+
+
+def test_paths_site_refuses_traversal_and_path_parameters(sso):
+    """--paths is a boundary: only the listed paths reach the backend. A path with '..', ';' or '\\' is refused before
+    the list is checked, because a backend could read /api/..;/x as /x and so leave the allowed paths."""
+    sso.run("site", "set", "nas", "--paths", "/api/*", "--paths", "/health")
+    nas = site(sso, "nas")
+    assert "@trav_nas path_regexp" in nas
+    guard = nas.split("@trav_nas path_regexp ")[1].split("\n")[0]
+    for bad in (r"\.\.", ";", "%2e%2e", "%3b", "%5c", "\\\\"):
+        assert bad in guard, bad
+    assert nas.index("handle @trav_nas {") < nas.index("handle @paths_nas {"), "the guard runs first"

@@ -98,7 +98,7 @@ sudo wgctl site set blog --public off       # removes it; VPN only again
 
 To keep secrets in URLs (webhook paths, tokens in the query) out of `/var/log/caddy/wgctl-access.log` (works for VPN-only and public sites): `sudo wgctl site set blog --log hide-path` logs only the first path segment (`/hook/[hidden]`); `--log off` stops logging the site. `--log-skip /s,/health` skips only these paths (Caddy path patterns, `/static/*` works too; `none` clears). Headers `Authorization` and `Cookie` are never written to the log.
 
-To publish only part of a service, `sudo wgctl site set api --paths "/api/*,/hook/*"`: only these paths (Caddy path patterns) reach the backend, on the public and the VPN path; everything else gets the hub's 404 page and never leaves the VPS. `--paths none` forwards the whole site again. The panel has the same field on the site page.
+To publish only part of a service, `sudo wgctl site set api --paths "/api/*,/hook/*"`: only these paths (Caddy path patterns) reach the backend, on the public and the VPN path; everything else gets the hub's 404 page and never leaves the VPS. `--paths none` forwards the whole site again. On such a site a path with `..`, `;` or a backslash is refused outright (a backend must not be able to read `/api/..;/x` as `/x`), so do not use `--paths` for a service that needs a semicolon in the path. The panel has the same field on the site page.
 
 Everyone on the internet can open a public site, so publish only what is meant to be public and protected by its own login.
 

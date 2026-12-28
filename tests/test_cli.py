@@ -197,7 +197,8 @@ def test_site_paths(hub_en):
     hub_en.run("site", "set", "in-hook", "--paths", "/hook/*", "--paths", "/health")
     pub = public()
     assert "\t@paths_in_hook path /hook/* /health\n\thandle @paths_in_hook {\n\t\treverse_proxy http://127.0.0.1:8787" in pub
-    assert pub.index("handle @paths_in_hook") < pub.index("rewrite * /notfound.html"), "everything else: 404"
+    assert "@trav_in_hook path_regexp" in pub and pub.index("@trav_in_hook") < pub.index("handle @paths_in_hook"), "a path with .. or ; is refused first"
+    assert pub.index("handle @paths_in_hook") < pub.rindex("rewrite * /notfound.html"), "everything else: 404"
     v = vpn()
     assert "@paths_in_hook path /hook/* /health" in v and "header_up -Cf-Connecting-Ip" in v and "notfound.html" in v
     assert "@paths" not in hub_en.read("/etc/caddy/wgctl.caddy").split("handle @site_other {", 1)[1].split("\n\t}", 1)[0]

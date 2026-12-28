@@ -31,6 +31,9 @@
   - A password in `Authorization` no longer signs in to an SSO site; it used to go on to the backend.
   - Fixed: a grant "as in the profile" next to a grant for everyone kept the groups of the wider one.
   - The guides tell how access ends in applications outside the hub.
+- A wider audit of Authelia and Caddy against known server and web attacks (request smuggling, source-address spoofing with `X-Forwarded-For` or `X-Real-IP`, the `..;` path-parameter traversal, open redirect, OIDC `alg=none`, claims and `request_uri` tricks). Two more things hardened:
+  - An internal site no longer passes a visitor's `X-Real-Ip`, `Forwarded` or `Via` header to the backend; Caddy sets the forwarding headers itself. A public site still gets them from Cloudflare.
+  - On a `--paths` site a request whose path contains `..`, `;` or a backslash is refused, because a backend such as Tomcat could read `/api/..;/x` as `/x` and reach a path the list does not allow. A path that truly needs `;` (a matrix parameter) no longer passes such a site.
 - The home page and the pages shown instead of a site have the logo and the icon of the panel, also in the festive look.
 - `--log hide-path` also drops the `Referer` and `Location` headers, which repeated the hidden address in the log.
 - The panel compresses its pages (three to ten times smaller), and several pages and the quick search read the hub's data at once.

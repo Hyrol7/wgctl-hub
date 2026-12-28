@@ -31,6 +31,7 @@ WGCTL_CF_FAKE=1 w cloudflare --aop on >/dev/null
 WGCTL_CF_FAKE=1 w site set hook --paths "/hook/*,/health" >/dev/null
 w site set nas --paths "/api/*" >/dev/null
 grep -q '@paths_hook path /hook/\* /health' "$R/etc/caddy/wgctl.caddy"
+grep -q '@trav_hook path_regexp' "$R/etc/caddy/wgctl.caddy"
 # --sso: forward_auth to the portal on the VPS, on the VPN path and on a public site with --paths
 w site add auth http://127.0.0.1:9091 >/dev/null
 w site set nas --sso on >/dev/null
