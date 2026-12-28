@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.28.0
+
+- SSO users: the panel shows who is signed in right now and which sites they have opened in the last five minutes, and from which key. The page
+  of a person lists the open sessions: since when, the last request, with or without a second factor, remembered on the device or not. "Sign out
+  everywhere" is next to them. In a terminal: `sudo wgctl sso online`. Sessions can be seen when they are kept in Redis
+  (`sudo wgctl sso sessions on`); the sites are shown without it too.
+
 ## 1.27.0
 
 - SSO: the one-time code a person needs to add TOTP or a passkey comes to them in Signal at once. Nobody has to read Authelia's file on the

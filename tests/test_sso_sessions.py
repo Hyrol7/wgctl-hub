@@ -207,3 +207,58 @@ def test_a_new_admin_has_a_second_factor(hub_en):
     add("dave")
     hub_en.run("sso", "user", "set", "dave", "--role", "admin", "--2fa", "off")
     assert mfa()["dave"] is False
+
+
+def keep(r, user, n, **f):
+    """A session as Authelia 4.39 writes it: msgpack around the JSON."""
+    now = int(time.time())
+    body = json.dumps({"CookieDomain": "example.org", "Username": user, "KeepMeLoggedIn": False, "LastActivity": now, "FirstFactorAuthnTimestamp": now - 600,
+                       "SecondFactorAuthnTimestamp": 0, "Elevations": {"User": None}, **f}, separators=(",", ":")).encode()
+    nonce = os.urandom(12)
+    key = hashlib.sha256(SECRET).digest()
+    r.data[b"authelia-session:cookie-%d" % n] = nonce + AESGCM(key).encrypt(nonce, b"\x81\xa2KV\x81\xabUserSession\xc5\x02_" + body + b"\xb4__store:expiration__\xd3", None)
+
+
+def test_who_is_signed_in(wg, redis):
+    now = int(time.time())
+    keep(redis, "anna", 1)
+    keep(redis, "anna", 2, KeepMeLoggedIn=True, LastActivity=now - 86400 * 9, SecondFactorAuthnTimestamp=now - 86400 * 9)
+    keep(redis, "bob", 3, LastActivity=now - 3 * 3600)                   # Authelia ends it at the next request
+    keep(redis, "", 4)
+    redis.data[b"authelia-session:cookie-5"] = os.urandom(200)
+    os.makedirs(os.path.dirname(wg.SSO_CONFIG), exist_ok=True)
+    with open(wg.SSO_CONFIG, "w") as f:
+        f.write("session:\n  expiration: 12h\n  inactivity: 2h\n")
+    live = wg.sessions_live()
+    assert set(live) == {"anna"} and [(x["kept"], x["second"]) for x in live["anna"]] == [(False, False), (True, True)]
+    assert live["anna"][1]["last"] == 0 and live["anna"][0]["last"] >= now
+    assert "cookie" not in json.dumps(live)
+    for word, sec in (("5m", 300), ("'1 hour'", 3600), ('"90"', 90), ("2 days", 172800)):
+        with open(wg.SSO_CONFIG, "w") as f:
+            f.write(f"session:\n  inactivity: {word}\n")
+        assert wg.session_idle() == sec, word
+    redis.srv.close()
+
+
+def test_sites_open_now(wg):
+    import datetime as dt
+    t = wg.now()
+    day = lambda x: dt.datetime.fromtimestamp(x, wg.TZ).date().isoformat()
+    db = wg.hist_db()
+    with db:
+        for site, who, usr, n, denied, last in (("nas", "laptop", "anna", 9, 0, t - 20), ("wiki", "web:UA", "anna", 3, 0, t - 60), ("cams", "laptop", "anna", 2, 2, t - 10),
+                                                ("nas", "phone", "bob", 5, 0, t - 900), ("blog", "phone", "", 5, 0, t - 5)):
+            db.execute("INSERT INTO act VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)", (day(last), site, who, usr, n, denied, last, last))
+    db.close()
+    assert {u: [x["site"] for x in v] for u, v in wg.sites_now().items()} == {"anna": ["nas", "wiki"]}, "neither refusals nor old visits"
+
+
+def test_page_without_redis(panel):
+    panel.hub.run("sso", "user", "add", "anna", "--password-stdin", input="long-enough-password\n")
+    c = Client(panel)
+    c.login()
+    st, _, t, _ = c.req("GET", "/users/anna")
+    assert st == 200 and "sudo wgctl sso sessions on" in t and 'id="now"' in t
+    assert "signed in now" in c.req("GET", "/users")[2]
+    out = json.loads(panel.hub.run("sso", "online", "--json").stdout)
+    assert out == {"visible": False, "redis": False, "users": {}}

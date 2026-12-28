@@ -36,7 +36,7 @@ import threading
 import time
 import tomllib
 
-VERSION = "1.27.0"
+VERSION = "1.28.0"
 
 SOCK = os.environ.get("WGCTL_AGENT_SOCKET", "/run/wgctl/agent.sock")
 WGCTL = shlex.split(os.environ.get("WGCTL_AGENT_WGCTL", "/usr/local/sbin/wgctl"))
@@ -95,6 +95,7 @@ ALLOW = {
     ("sso",): Spec(opts=J),                                   # never --backend: the portal address stays SSH-only
     ("sso", "user", "list"): Spec(opts=J),
     ("sso", "oidc"): Spec(opts=J),
+    ("sso", "online"): Spec(opts=J),
     ("notify", "show"): Spec(opts=J),
     ("notify", "groups"): Spec(opts=J),
     # requests from the home page: the answers; taking them from the spool is for systemd only
@@ -378,7 +379,7 @@ def polled(argv):
     """Plain reads an open page repeats every few seconds: they would bury the changes in the journal."""
     return argv[:1] in (["status"], ["list"], ["log"], ["server"], ["history"], ["visits"], ["activity"]) and argv[-1:] == ["--json"] \
         or argv[:1] == ["history"] or argv == ["config", "--json"] or argv[:2] in (["site", "list"], ["tcp", "list"], ["location", "list"], ["update", "status"], ["location", "device-state"], ["sso", "--json"], ["notify", "show"]) \
-        or argv[:3] in (["sso", "user", "list"], ["sso", "oidc", "--json"])
+        or argv[:3] in (["sso", "user", "list"], ["sso", "oidc", "--json"], ["sso", "online", "--json"])
 
 
 def log(msg):

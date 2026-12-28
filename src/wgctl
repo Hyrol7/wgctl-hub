@@ -38,7 +38,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.27.0"
+VERSION = "1.28.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -3638,6 +3638,29 @@ class Redis:
         return rest
 
 
+def sessions_key():
+    """Decrypts what Authelia keeps in Redis, or None: the secret or the library is not there."""
+    try:
+        with open(authelia_env()["AUTHELIA_SESSION_SECRET_FILE"], "rb") as f:
+            key = hashlib.sha256(f.read().strip()).digest()
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        return AESGCM(key).decrypt
+    except (OSError, ImportError):
+        return None
+
+
+def sessions_all(r):
+    """(key, content) of every session in Redis."""
+    cur = b"0"
+    while True:
+        cur, keys = r("SCAN", cur, "MATCH", SESS_PREFIX + b"*", "COUNT", 500)
+        for k in keys:
+            if (blob := r("GET", k)) is not None:
+                yield k, blob
+        if cur == b"0":
+            return
+
+
 def session_user(decrypt, blob):
     """Whose session it is: '' for a visitor who has not signed in, None if it cannot be read."""
     from cryptography.exceptions import InvalidTag
@@ -3654,14 +3677,7 @@ def session_user(decrypt, blob):
 def sessions_end(name):
     """Ends the sessions of one user. A session that cannot be read is ended too: better one more sign-in than an old session
     left open after a new password. Twice, because a request being served right now writes its session back."""
-    try:
-        with open(authelia_env()["AUTHELIA_SESSION_SECRET_FILE"], "rb") as f:
-            key = hashlib.sha256(f.read().strip()).digest()
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-        decrypt = AESGCM(key).decrypt
-    except (OSError, ImportError):
-        decrypt = None
-    n = 0
+    decrypt, n = sessions_key(), 0
     with Redis() as r:
         for again in (False, True):
             if again:
@@ -3670,16 +3686,92 @@ def sessions_end(name):
                 n += r("DBSIZE")
                 r("FLUSHDB")
                 continue
-            cur = b"0"
-            while True:
-                cur, keys = r("SCAN", cur, "MATCH", SESS_PREFIX + b"*", "COUNT", 500)
-                for k in keys:
-                    blob = r("GET", k)
-                    if blob is not None and session_user(decrypt, blob) in (name, None):
-                        n += r("DEL", k)
-                if cur == b"0":
-                    break
+            for k, blob in sessions_all(r):
+                if session_user(decrypt, blob) in (name, None):
+                    n += r("DEL", k)
     return n
+
+
+def session_idle():
+    """Seconds without requests after which Authelia ends a session that is not remembered. It does so at the next request, so
+    until then the dead session is still in Redis."""
+    try:
+        with open(SSO_CONFIG) as f:
+            m = re.search(r"(?m)^\s+inactivity:\s*['\"]?(\d+)\s*([a-zA-Z]*)", f.read())
+    except OSError:
+        m = None
+    unit = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+    word = (m[2].lower().rstrip("s") or m[2].lower())[:1] if m else ""
+    return int(m[1]) * unit.get(word, 1) if m else 300
+
+
+def sessions_live():
+    """{user: [open sessions]}, or None: they cannot be seen. Neither the cookies nor their hashes leave this function."""
+    decrypt = sessions_key()
+    if decrypt is None:
+        return None
+    from cryptography.exceptions import InvalidTag
+    out, idle = {}, session_idle()
+    try:
+        with Redis() as r:
+            for _, blob in sessions_all(r):
+                try:
+                    text = decrypt(blob[:12], blob[12:], None).decode(errors="replace")
+                    s = json.JSONDecoder().raw_decode(text, text.index('{"'))[0]
+                    who, first, last = s["Username"], int(s["FirstFactorAuthnTimestamp"]), int(s["LastActivity"])
+                except (InvalidTag, ValueError, KeyError, TypeError):
+                    continue
+                kept = bool(s.get("KeepMeLoggedIn"))
+                if who and (kept or now() - last < idle):
+                    # Authelia does not write the last request of a remembered session, so there is none to show
+                    out.setdefault(who, []).append({"since": first, "last": 0 if kept else last, "kept": kept, "second": bool(s.get("SecondFactorAuthnTimestamp"))})
+    except OSError as e:
+        log(f"sessions: {e}")
+        return None
+    for v in out.values():
+        v.sort(key=lambda x: -max(x["since"], x["last"]))
+    return out
+
+
+NOW_SEC = 300            # "right now": requests of the last five minutes
+
+
+def sites_now():
+    """{user: [{"site", "who", "last"}]}: what the SSO users have been opening, from the access log the monitor reads every minute."""
+    if not os.path.exists(HISTORY_DB):
+        return {}
+    t, out = now(), {}
+    db = hist_db()
+    try:
+        for usr, site, who, last in db.execute(
+                "SELECT usr, site, who, MAX(last) FROM act WHERE day >= ? AND usr != '' AND n > denied AND last >= ? GROUP BY usr, site, who ORDER BY 4 DESC, site",
+                (dt.datetime.fromtimestamp(t - NOW_SEC, TZ).date().isoformat(), t - NOW_SEC)):
+            out.setdefault(usr, []).append({"site": site, "who": who, "last": last})
+    finally:
+        db.close()
+    return out
+
+
+def cmd_sso_online(a):
+    """Who is signed in and which sites they have open."""
+    st = load()
+    kept = sessions_on(st)
+    live, sites = sessions_live() if kept else None, sites_now()
+    users = {n: {"sessions": (live or {}).get(n, []), "now": sites.get(n, [])} for n in sorted(sso_users(st)) if n in sites or n in (live or {})}
+    if a.json:
+        # visible: the sessions can be seen; off: they are in the memory of Authelia
+        print(json.dumps({"visible": live is not None, "redis": kept, "users": users}, ensure_ascii=False))
+        return
+    if not kept:
+        print(T("Сесії в пам'яті Authelia, їх не видно. Щоб бачити: sudo wgctl sso sessions on"))
+    elif live is None:
+        print(T("Сесії не вдалося прочитати: перевірте sudo wgctl sso sessions"))
+    if not users:
+        print(T("Зараз нікого немає"))
+        return
+    table([(T("КОРИСТУВАЧ"), T("СЕСІЇ"), T("ОСТАННЯ ДІЯ"), T("САЙТИ ЗАРАЗ"))] + [
+        (n, str(len(u["sessions"])) if live is not None else "-", ago(last) if (last := max([x["last"] for x in u["sessions"] + u["now"]])) else "-",
+         ", ".join(dict.fromkeys(x["site"] for x in u["now"])) or "-") for n, u in users.items()])
 
 
 def authelia_sign_out(st, name, others=True):
@@ -10006,7 +10098,7 @@ def panel_allowed(a):
         return True
     if a.cmd == "sso":                       # users and the home page; the portal address stays SSH-only
         return getattr(a, "backend", None) is None and (
-            a.sso_cmd in (None, "portal", "oidc", "look") or getattr(a, "ucmd", None) in PANEL_SSO_USER)
+            a.sso_cmd in (None, "portal", "oidc", "look", "online") or getattr(a, "ucmd", None) in PANEL_SSO_USER)
     sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "notify": "ncmd", "backup": "bcmd", "access": "acmd", "update": "ucmd", "request": "rcmd"}.get(a.cmd)
     return bool(sub) and getattr(a, sub, None) in PANEL_SUBCMDS.get(a.cmd, ())
 
@@ -10204,6 +10296,9 @@ def main():
     q = ssp.add_parser("sessions", help=T("сесії Authelia в Redis: переживають перезапуск, вихід стосується однієї людини"))
     q.add_argument("state", nargs="?", choices=("on", "off"))
     q.set_defaults(uf=cmd_sso_sessions)
+    q = ssp.add_parser("online", help=T("хто зараз у системі і які сайти відкриває"))
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(uf=cmd_sso_online)
     q = ssp.add_parser("code", help=T("передати людині одноразовий код Authelia (запускає wgctl-code.service)"))
     q.set_defaults(uf=cmd_sso_code)
     q = ssp.add_parser("oidc", help=T("вхід через Authelia (OpenID Connect) для застосунків поза VPN: Cloudflare Access, власні проєкти"))

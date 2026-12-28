@@ -198,6 +198,8 @@ sudo wgctl sso sessions on
 
 The standard Redis service is not needed: wgctl runs an instance of its own, `wgctl-sessions`, without any network and with a socket only the user `authelia` can open. The sessions in it are encrypted with the secret of Authelia and outlive a reboot of the VPS. Everyone signs in again once during the move. Back to the old way: `sudo wgctl sso sessions off`. If `configuration.yml` already has a `redis` of its own, remove it first. Sessions are not part of a backup: on a new server run `sso sessions on` again.
 
+**Who is signed in now.** The SSO users page shows who is signed in and which sites they opened in the last 5 minutes; the page of a person also lists the open sessions: when they signed in, the last request, whether there was a second factor. In a terminal: `sudo wgctl sso online`. Sessions can be seen only when they are in Redis; the sites come from Caddy's log, so a site with its log turned off (`--log off`) does not appear. For a session remembered on a device Authelia does not write the time of the last request.
+
 ## Good to know
 
 - Do not use `networks` in Authelia rules: for public sites the portal sees the Cloudflare address, not the visitor's.
