@@ -705,10 +705,10 @@ def test_second_factor_per_user(hub_en):
     assert 'groups: ["admin", "2fa"]' in y and 'groups: ["user", "2fa"]' in y
     oidc = hub_en.read("/etc/authelia/oidc.yml")
     assert "group:2fa" in oidc and "group:admin" not in oidc
-    # later changes touch the users file only; a new admin starts without a second factor
+    # later changes touch the users file only; a new admin has the second factor from the start
     hub_en.run("sso", "user", "set", "anna", "--2fa", "off")
     hub_en.run("sso", "user", "add", "carl", "--role", "admin")
-    assert sso_mfa(hub_en) == {"anna": False, "bob": True, "carl": False}
+    assert sso_mfa(hub_en) == {"anna": False, "bob": True, "carl": True}
     assert 'groups: ["admin"]' in hub_en.read("/etc/authelia/users.yml") and hub_en.read("/etc/authelia/oidc.yml") == oidc
     assert hub_en.run("sso", "user", "set", "carl", "--groups", "2fa", ok=False).returncode != 0
 

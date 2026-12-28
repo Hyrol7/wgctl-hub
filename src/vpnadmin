@@ -5561,18 +5561,38 @@ class H(http.server.BaseHTTPRequestHandler):
         return self.card(T("Вхід заблоковано"), T("Забагато неправильних паролів поспіль. Authelia не пускає цю людину навіть із правильним.") + " " + till
                          + " " + T("Якщо пароль вводила не вона, його підбирають: подивіться «Останні входи»."), "", self.bform(s, "unblock", T("Розблокувати"), "btn"), "blk")
 
-    def user_form(self, s, f, known=()):
+    def password_card(self, s, u, closes):
+        i, chip = u.get("invite"), ""
+        if u.get("pending"):
+            chip = f' <span class="pill warn">{T("чекає на пароль")}</span>'
+            text = T("Людина ще не задала пароль.") + " "
+        else:
+            text = T("Людина може задати новий сама за посиланням, або задайте його тут.") + " " + (closes if not i else "")
+        if i:
+            text += (T("Посилання надіслано в Signal, діє до {0}.", fmt_ts(i["until"])) if i["sent"] else T("Посилання створено, діє до {0}. Воно показувалося один раз.", fmt_ts(i["until"])))
+        elif u.get("pending"):
+            text += T("Посилання вже не діє: створіть нове.")
+        acts = "" if u["disabled"] else self.go("#invite", T("Нове посилання") if i or u.get("pending") else T("Надіслати посилання"), "info")
+        return self.card(T("Пароль") + chip, text, "", f'<div class="mms">{acts}{self.go("#password", T("Задати пароль самому") if u.get("pending") else T("Змінити пароль"))}</div>')
+
+    def user_form(self, s, f, known=(), home=True):
         g = lambda k: e(str(f.get(k, "")))
         hint = f' placeholder="{e(", ".join(x for x in known if x not in SSO_ROLE_NAMES) or "family")}"'
         role = f.get("role") if f.get("role") in SSO_ROLE_NAMES else "user"
+        byhand = f.get("how") == "password" or not home       # the link opens on the home page
         return (f'<form method="post" action="/users">{self.csrf(s)}<input type="hidden" name="act" value="add"><div class="g2">'
                 f'<div><label class="f" for="ud">{W_SHOWN}</label><input type="text" id="ud" name="display" maxlength="80" value="{g("display")}"></div>'
                 f'<div><label class="f" for="un">{T("Логін")}</label><input type="text" id="un" name="name" required maxlength="32" pattern="[a-z0-9][a-z0-9_\\-]*" autocapitalize="none" autocomplete="off" spellcheck="false" value="{g("name")}"></div></div>'
                 f'<div class="g2"><div><label class="f" for="ue">{W_EMAIL}</label><input type="email" id="ue" name="email" maxlength="120" value="{g("email")}"></div>{self.phone_field(g("phone"))}</div>{self.term_field(g("expires"))}'
                 + self.group_fields(role, [x for x in re.split(r"[\s,]+", str(f.get("groups", ""))) if x], hint)
-                + f'<label class="f" for="up">{T("Пароль (порожньо — згенерувати)")}</label><input type="password" id="up" name="password" minlength="10" maxlength="256" autocomplete="new-password">'
+                + f'<fieldset class="pwh"><legend class="f">{T("Як людина отримає вхід")}</legend><div class="togs">'
+                f'<label class="tog"><input type="radio" name="how" value="invite"{"" if byhand else " checked"}><span>{T("Надіслати запрошення")}</span></label>'
+                f'<label class="tog"><input type="radio" name="how" value="password"{" checked" if byhand else ""}><span>{T("Задати пароль")}</span></label></div>'
+                f'<p class="hint if-invite">{T("Хаб надішле в Signal посилання, за яким людина сама задасть пароль. Без номера посилання покажеться вам, щоб скопіювати.")}</p>'
+                f'<div class="if-password"><label class="f" for="up">{T("Пароль (порожньо — згенерувати)")}</label><input type="password" id="up" name="password" minlength="10" maxlength="256" autocomplete="new-password">'
+                f'<p class="hint">{T("Згенерований пароль покажеться один раз.")}</p></div></fieldset>'
                 f'<label class="check"><input type="checkbox" name="mfa" value="1"{" checked" if f.get("mfa") else ""}>{T("Вимагати другий фактор: код із застосунку або ключ входу")}</label>'
-                f'<p class="hint">{T("Згенерований пароль покажеться один раз. Сайти відкриваються користувачу в «Доступах».")}</p>'
+                f'<p class="hint">{T("Сайти відкриваються користувачу в «Доступах».")}</p>'
                 f'<div class="row"><button class="btn" data-tone="add">{T("Додати користувача")}</button></div></form>')
 
     def page_users(self, s, method, f):
@@ -5588,7 +5608,9 @@ class H(http.server.BaseHTTPRequestHandler):
                             opt("email", f.get("email", "")), opt("phone", f.get("phone", "")), opt("role", role), opt("groups", f.get("groups", ""))]
                     if f.get("expires"):
                         args.append(opt("expires", f["expires"]))
-                    pw = str(f.get("password", ""))
+                    pw = str(f.get("password", "")) if f.get("how") != "invite" else ""
+                    if f.get("how") == "invite":
+                        args.append("--invite")
                     rc, out, err = wg_in(args + ["--password-stdin"], pw + "\n") if pw else wg(*args)
                     if rc == 0:
                         self.flash(s, "ok keep", out.strip().replace("\n", " ") or T("Готово"))
@@ -5620,7 +5642,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 (self.user_table(groups[flt]) if groups[flt] else T("<p class=muted>Нічого не знайдено.</p>"))
         else:
             lst = T("<p class=muted>Користувачів ще немає.</p>")
-        return self.layout(s, T("Користувачі SSO"), hero, f"<section>{lst}</section>" + self.modal("add", T("Новий користувач"), self.user_form(s, {}, sso.get("groups") or [])), "users")
+        return self.layout(s, T("Користувачі SSO"), hero, f"<section>{lst}</section>" + self.modal("add", T("Новий користувач"), self.user_form(s, {}, sso.get("groups") or [], sso.get("portal"))), "users")
 
     def page_user(self, s, name, method, f):
         largs = self.log_args({"obj": f"users/{name}", "src": "sso"}, 1, 6)
@@ -5651,6 +5673,9 @@ class H(http.server.BaseHTTPRequestHandler):
                          T("Користувача {0} вимкнено. Він не зможе ввійти на сайти з SSO.", name) if a == "disable" else T("Користувача {0} увімкнено. Він знову може входити.", name))
             elif a == "unblock":
                 self.act(s, ["sso", "user", "unblock", name], "")
+            elif a == "invite":
+                rc, out, err = wg("sso", "user", "invite", name)
+                self.flash(s, "ok keep" if rc == 0 else "bad", out.strip().replace("\n", " ") if rc == 0 else err)
             elif a == "signout":
                 self.act(s, ["sso", "user", "sign-out", name], "")
             elif a == "mfa_on":
@@ -5728,7 +5753,10 @@ class H(http.server.BaseHTTPRequestHandler):
                       f'<div class="mms"><a class="btn" data-variant="outline" data-size="sm" href="/log?obj=users/{name}">{T("Журнал користувача")}</a>{self.go("#signout", T("Вийти скрізь"))}</div>'),
             self.modal("signout", T("Вийти скрізь"), form("signout", f'<p>{T("Наприклад, коли людина лишила вхід на чужому пристрої. Пароль не зміниться.")} {closes}</p>'
                                                           f'<div class="row"><button class="btn" data-tone="warn">{T("Вийти скрізь")}</button></div>')),
-            self.card(T("Пароль"), T("Задайте свій або згенеруйте новий: він покажеться один раз.") + " " + closes, "", self.go("#password", T("Змінити пароль"))),
+            self.password_card(s, u, closes),
+            self.modal("invite", T("Посилання для пароля"), form("invite", f'<p>{T("Людина сама задасть пароль за одноразовим посиланням, воно діє добу. Попереднє посилання перестане працювати, а теперішній пароль діятиме, доки не задано новий.")}</p>'
+                                                                           f'<p>{T("Посилання піде в Signal на {0}.", e(u["phone_to"])) if u["phone_to"] else T("Номера Signal немає, тож посилання покажеться вам один раз, щоб скопіювати.")}</p>'
+                                                                           f'<div class="row"><button class="btn" data-tone="info">{T("Створити посилання")}</button></div>')),
             self.modal("password", T("Змінити пароль"), form("password", f'<label class="f" for="up">{T("Новий пароль (порожньо — згенерувати)")}</label><input type="password" id="up" name="password" minlength="10" maxlength="256" autocomplete="new-password">'
                                                              f'<div class="row"><button class="btn" data-tone="warn">{T("Змінити пароль")}</button></div>')),
             *mfa) + self.group(

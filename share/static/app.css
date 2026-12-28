@@ -743,3 +743,5 @@ input[role=switch]:checked{background:var(--ok)}input[role=switch]:checked::afte
 .rqd td small{display:block;margin-top:2px}.rqd td:last-child{max-width:340px;color:var(--soft);overflow-wrap:anywhere}
 @media (max-width:640px){.rq{grid-template-columns:1fr}.rq .acts{justify-content:stretch}.rq .acts>*{flex:1}.rq .acts .btn{width:100%;min-height:42px}.rqd :is(th,td):last-child{display:none}}
 div:has(>#uph){margin-bottom:12px}
+.pwh>.hint{margin-top:8px}.pwh .if-password{display:none;margin-top:14px}.pwh:has([value=password]:checked) .if-password{display:block}.pwh:has([value=password]:checked) .if-invite{display:none}form>.pwh{margin-top:16px}form>.pwh+.check{margin-top:14px}
+div:has(>#uex)+fieldset{margin-top:16px}

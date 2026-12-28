@@ -6,6 +6,9 @@
   VPS any more. An SSO user has a Signal number of their own; without one the number of their key is used, and without any number, or when
   Signal does not work, the code is on the person's page in the panel for the five minutes it is valid. It never gets into the group, the log
   or the journal.
+- SSO: a new user can get an invitation instead of a password: a one-time link in Signal (or shown once to the admin), where the person sets
+  the password. It works for 24 hours. A forgotten password is recovered the same way (`wgctl sso user invite`).
+- Home page: everybody can change their own password. All their sessions end after that.
 - SSO: the sessions of Authelia can live in Redis on the hub (`sudo wgctl sso sessions on`). A restart of Authelia then signs nobody out, and a
   new password, a reset second factor or a removed user ends only the sessions of that person. "Sign out everywhere" on the user's page.
   Redis is an instance of its own without any network, open to Authelia only. Without Redis everything works as before.

@@ -18,6 +18,7 @@ import fnmatch
 import functools
 import glob
 import hashlib
+import hmac
 import html
 import io
 import ipaddress
@@ -138,6 +139,9 @@ SESS_SOCK = P("/run/wgctl-sessions/redis.sock")
 SSO_CODES = P("/run/wgctl-codes.json")                             # who has a code now; in memory only, root-only
 ASK_DIR = P("/var/lib/private/wgctl-ask")            # requests from the home page, left there by wgctl-ask
 ASK_SOCK = "/run/wgctl-ask.sock"
+PASS_DIR = P("/run/private/wgctl-ask")               # new passwords from the home page and from one-time links; in memory
+ANSWER_DIR = P("/run/wgctl-answers")                 # one word for wgctl-ask about each of them
+JOIN_DIR = P("/var/lib/wgctl/join")                  # the page of every live one-time link
 TEST_TLS = os.environ.get("WGCTL_TEST_TLS")          # e.g. "internal" in tests
 
 DOMAIN = cfg("network", "domain", "example.com")
@@ -627,7 +631,8 @@ WORDS = {
     "old": (T("попередня адреса"), HUB_IP[:-1] + "50"), "time": (T("час"), "14:05"), "date": (T("дата"), "2026-01-28"),
     "how": (T("чим підтверджено вхід"), T("ключ «{0}»", "Touch ID")), "span": (T("на скільки заблоковано"), T("{0} хв", 15)), "tries": (T("невдалих спроб"), "5"),
     "who": (T("хто просить"), T("Олена")), "note": (T("коментар людини або відповідь адміністратора"), T("«Потрібні фото для звіту»")), "term": (T("на який час"), T("до {0}", "2026-01-31")),
-    "code": (T("одноразовий код"), "K7MWQ2HX"),
+    "code": (T("одноразовий код"), "K7MWQ2HX"), "login": (T("логін людини"), "olena"),
+    "join": (T("одноразове посилання"), f"https://{DOMAIN}/join/..."),
     "hub": (T("назва хаба"), BRAND), "link": (T("посилання на сторінку в панелі"), f"https://{PANEL_HOST}/"),
 }
 _K = ("{name}", "{ip}")
@@ -708,6 +713,11 @@ MSGS = {
     "sso.code": ("sso", T("Код для 2FA"), T("{0} змінює спосіб входу в SSO: створено одноразовий код", "{who}"),
                  T("{0}: ваш код {1}, діє до {2}. Введіть його на сторінці входу, щоб додати 2FA або ключ входу. Нікому його не кажіть. "
                    "Якщо це робите не ви, повідомте адміністратора.", "{hub}", "{code}", "{until}")),
+    "sso.join": ("sso", T("Посилання для пароля"), T("{0} отримує одноразове посилання, щоб задати пароль для входу", "{who}"),
+                 T("{0}: задайте пароль для входу, ваш логін {1}: {2} Посилання діє один раз, до {3}. Нікому його не пересилайте.",
+                   "{hub}", "{login}", "{join}", "{until}")),
+    "sso.pass": ("sso", T("Пароль змінено"), T("{0} змінює пароль для входу", "{who}"),
+                 T("{0}: ваш пароль для входу змінено. Якщо це зробили не ви, одразу повідомте адміністратора.", "{hub}")),
     "adm.set": ("adm", T("Зміна прав чи захисту"), "{text}", ""),
     "srv.bad": ("srv", T("Проблема на сервері"), "{text}", ""),
     "srv.ok": ("srv", T("Проблема зникла"), "{text}", ""),
@@ -736,7 +746,7 @@ LOOK = {
     "site.tcpdown": ("⚠️", "warning", "/t/nas-ssh"), "site.tcpup": ("✅", "info", "/t/nas-ssh"),
     "log.in": ("🔓", "warning"), "log.first": ("🔓", "critical"),
     "bad.try": ("🔐", "warning"), "bad.second": ("🔐", "critical"), "bad.lock": ("⛔", "critical"),
-    "sso.code": ("🔢", "info", "/users/olena"),
+    "sso.code": ("🔢", "info", "/users/olena"), "sso.join": ("✉️", "info", "/users/olena"), "sso.pass": ("🔑", "info", "/users/olena"),
     "adm.set": ("👑", "critical", "/c/macbook"), "srv.bad": ("🔐", "warning", "/server"), "srv.ok": ("✅", "info"),
     "bak.bad": ("💾", "critical", "/server"), "bak.ok": ("✅", "info"), "act.do": ("🔑", "info"),
 }
@@ -751,7 +761,7 @@ EXAMPLES = {
     "loc.down": {"name": T("Офіс")}, "loc.up": {"name": T("Офіс")}, "site.down": {"name": "files"}, "site.up": {"name": "files"},
     "site.tcpdown": {"name": "nas-ssh"}, "site.tcpup": {"name": "nas-ssh"},
     **{m: {"name": "macbook"} for m in ("log.in", "log.first", "bad.try", "bad.second", "bad.lock")},
-    "sso.code": {"until": "14:10"},
+    "sso.code": {"until": "14:10"}, "sso.join": {"until": "2026-01-29 14:05"},
     "adm.set": {"text": T("{0} доступ до панелі: {1}", T("Надано"), "macbook")},
     "srv.bad": {"text": T("Сертифікат *.{0} закінчиться через {1} дн", DOMAIN, 14)},
     "srv.ok": {"text": T("VPS: в нормі ({0})", T("сертифікат"))},
@@ -761,7 +771,7 @@ EXAMPLES = {
 }
 WORD_RE = re.compile(r"\{(\w+)\}")
 TEXT_MAX = 700
-SECRET_WORDS = {"code"}                  # only for the person themselves: never in the group, the journal or the log
+SECRET_WORDS = {"code", "join"}                  # only for the person themselves: never in the group, the journal or the log
 
 
 def fill(tpl, v):
@@ -1292,7 +1302,9 @@ h1{font-size:23px;line-height:1.25;font-weight:650;letter-spacing:-.015em;margin
 .go{display:inline-flex;align-items:center;min-height:44px;max-width:100%;margin-top:20px;padding:9px 18px;border-radius:9px;background:var(--ink);color:var(--card);font-weight:550;font-size:14.5px;text-decoration:none;overflow-wrap:anywhere}.go:hover{opacity:.86}.go:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 .two{background:none;color:var(--ink);box-shadow:inset 0 0 0 1px var(--line);margin-left:8px}@media (max-width:480px){.go{display:flex;justify-content:center}.two{margin:10px 0 0}}.wide{display:flex;justify-content:center;margin:10px 0 0}
 form{margin:18px 0 0;text-align:left}label{display:block;font-weight:600;font-size:14px;margin-bottom:6px}textarea{display:block;width:100%;min-height:96px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
-textarea:focus-visible{outline:2px solid var(--ink);outline-offset:1px}form .go{width:100%;justify-content:center;border:0;cursor:pointer;font-family:inherit}
+input{display:block;width:100%;min-height:44px;margin:5px 0 14px;padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font:inherit;font-weight:400}input[readonly]{color:var(--soft)}
+.err{display:none;margin:16px 0 0;padding:9px 12px;border-radius:9px;background:color-mix(in srgb,var(--bad) 10%,var(--card));color:var(--bad);text-align:left}.err:target{display:block}
+textarea:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-offset:1px}form .go{width:100%;justify-content:center;border:0;cursor:pointer;font-family:inherit}
 .art{display:block;width:100%;height:auto;margin:16px 0 0}.art *{transform-box:fill-box;transform-origin:center}
 .f{fill:var(--ink)}.c{fill:var(--card)}.o{fill:none;stroke:var(--ink);stroke-width:5;stroke-linecap:round;stroke-linejoin:round}.l{fill:none;stroke:var(--line);stroke-width:3;stroke-linecap:round}
 """
@@ -1344,7 +1356,7 @@ def page_icon():
     return '<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,' + base64.b64encode(svg.encode()).decode() + '">'
 
 
-def stub_html(title, text, art="", home=False, ask="", form=""):
+def stub_html(title, text, art="", home=False, ask="", form="", head=""):
     """A page the hub shows instead of a site. Everything is inside it: any address of the site answers with this file."""
     css, pic = STUB_ART.get(art, ("", ""))
     pic = pic and f'<svg class="art" viewBox="0 0 320 130" aria-hidden="true">{pic}</svg>\n'
@@ -1360,12 +1372,34 @@ def stub_html(title, text, art="", home=False, ask="", form=""):
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="light dark">
 <title>{title} · {html.escape(BRAND)}</title>
-{page_icon()}
+{page_icon()}{head}
 <style>{STUB_CSS}{css}</style></head><body><main>
 <p class="k"><i>{PORTAL_LOGO}</i>{html.escape(BRAND)}</p>
 {pic}<h1>{title}</h1><p>{text}</p>{form}{link}
 </main></body></html>
 """
+
+
+def pass_fields():
+    """The two fields of a new password."""
+    one = lambda name, words: (f'<label>{words}<input type="password" name="{name}" required minlength="10" maxlength="256" autocomplete="new-password"></label>')
+    return one("new", T("Новий пароль")) + one("again", T("Ще раз"))
+
+
+def pass_errors(prefix, *names):
+    """Shown by the address the form comes back to: the pages of the hub have no scripts."""
+    words = {"short": T("Паролі мають бути однакові й не коротші за 10 символів."), "busy": T("Не вдалося зберегти пароль. Спробуйте ще раз за хвилину."),
+             "wrong": T("Теперішній пароль неправильний. Пароль не змінено."), "later": T("Забагато спроб. Спробуйте за 15 хвилин.")}
+    return "".join(f'<p class="err" id="{prefix}{n}" role="alert">{words[n]}</p>' for n in names)
+
+
+def join_html(st, name, until):
+    """The page of a one-time link."""
+    e = html.escape
+    login = f'<label>{T("Ваш логін")}<input readonly name="username" autocomplete="username" value="{e(name)}"></label>'
+    form = (f'{pass_errors("", "short", "busy")}<form method="post">{login}{pass_fields()}'
+            f'<p>{T("Щонайменше 10 символів. Посилання діє один раз, до {0}.", f"{day_words(until)} {fmt_ts(until)[11:]}")}</p><button class="go">{T("Зберегти й увійти")}</button></form>')
+    return stub_html(T("Вітаємо, {0}", e(sso_users(st)[name].get("display") or name)), T("Задайте пароль, щоб входити на сайти {0}.", e(BRAND)), form=form)
 
 
 def write_stubs(st):
@@ -1375,6 +1409,8 @@ def write_stubs(st):
     for name, (title, text) in STUBS.items():
         write_file(f"{STUB_DIR}/{name}.html", stub_html(title, text, STUB_PICTURE.get(name, ""), portal_on(st) and name in STUB_PICTURE), 0o644)
     own = {"ask.html": stub_html(T("Доступ до {0}", "%SITE%"), T("Запит побачить адміністратор. Коли він відповість, відповідь буде на головній {0}.", DOMAIN), "", True, form=ASK_FORM)}
+    own["pass-yes.html"] = stub_html(T("Пароль збережено"), T("Увійдіть із новим паролем."), "", True, head='\n<meta http-equiv="refresh" content="3;url=/">')
+    own["pass-old.html"] = stub_html(T("Посилання вже не діє"), T("Воно працює один раз і лише добу. Попросіть адміністратора надіслати нове."), "lock", True)
     for site in st["sites"] if portal_on(st) else ():
         for kind in ("noaccess", "ssodeny"):
             page = deny_stub(st, kind, site)
@@ -1670,6 +1706,10 @@ def render_caddy(st):
               f"{DOMAIN} {{", f"\tbind {PUBLIC_IP}"] + pub_tls + caddy_log_lines(1) + [""]
         L += ["\theader {", f"\t\tContent-Security-Policy \"{PORTAL_CSP}\"", "\t\tX-Frame-Options DENY", "\t\tX-Content-Type-Options nosniff",
               "\t\tReferrer-Policy same-origin", "\t}", "\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}"]
+        # a one-time link: its visitor cannot sign in yet. The address is the secret, so it is never logged; what the portal
+        # would say about a visitor is removed
+        L += font_lines() + ["\t@join path /join/*", "\tlog_skip @join", "\thandle @join {"] + [f"\t\trequest_header -{h}" for h in (*SSO_HEADERS, SSO_ALIASES)] + [
+              "\t\trequest_body {", "\t\t\tmax_size 6KB", "\t\t}", f"\t\treverse_proxy unix/{ASK_SOCK}", "\t}"]
         L += ["\troute {"] + sso_auth_lines(sso_backend(st), "\t\t", "home") + [
             # only "/" serves a page, and always the signed-in user's own: /u/<other>.html is never reachable
             "\t\t@home path /", "\t\thandle @home {", "\t\t\trewrite * /u/{http.request.header.Remote-User}.html",
@@ -1715,6 +1755,7 @@ def caddy_log_owner():
 
 def apply_caddy(st):
     write_stubs(st)
+    write_joins(st)
     write_portal(st)
     write_sso_users(st)
     new = render_caddy(st)
@@ -2302,6 +2343,7 @@ def cmd_config(a):
             BRAND = name
             st = load()
             write_stubs(st)                     # pages that carry the name
+            write_joins(st)
             write_portal(st)
         log(T("EVENT:info Назва хаба: {0}", name))
     if a.ranges is not None:
@@ -3164,17 +3206,198 @@ def cmd_sso_user_add(a):
         if a.name in users:
             die(T("Користувач {0} вже є", a.name))
         pw, generated = read_password(a)
+        token = None
         users[a.name] = {"display": clean_note(a.display or a.name), "email": check_email(st, a.name, clean_email(a.email)),
                          "role": parse_role(a.role or "user"), "groups": parse_groups(a.groups),
                          "phone": parse_phone(a.phone or ""), "hash": hash_password(pw), "disabled": False, "created": now(), "expires": parse_date(a.expires)}
         if choice_2fa(st) and users[a.name]["role"] == "admin":
             users[a.name]["mfa"] = True                    # an admin never starts with a password alone
+        if a.invite:                                       # until then the password is a random one that nobody has seen
+            users[a.name]["pending"] = True
+            token = new_invite(st, a.name)
         save(st)
         apply(st, wg=False)
     log(T("EVENT:security Додано користувача SSO {0}", a.name))
     print(T("Користувача {0} додано.", a.name))
-    if generated:
+    if token:
+        print(give_invite(st, a.name, token))
+    elif generated:
         print(T("Пароль (показується один раз): {0}", pw))
+
+
+# ---- a password that only its owner knows ----
+# https://DOMAIN/join/<token>: the page where a person sets the password themselves, first time or after they forgot it. The state keeps
+# only the hash of the token; the link works once, for JOIN_SEC, and a new one cancels the one before. The page is public (its visitor
+# cannot sign in yet), so wgctl-ask serves it and leaves the hash of the new password in memory for `wgctl request take`.
+JOIN_SEC = 24 * 3600
+PASS_TRIES, PASS_SPAN = 5, 900                       # present passwords one person may try in so many seconds
+PASS_HASH = re.compile(r"\$pbkdf2-sha512\$310000\$[A-Za-z0-9./]{22}\$[A-Za-z0-9./]{86}")
+
+
+def invite_of(u):
+    """The live link of this user: {"mark", "until", "sent"}, or None."""
+    i = u.get("invite")
+    return i if i and i["until"] > now() and not u.get("disabled") else None
+
+
+def write_joins(st):
+    """The pages of the live links; the others go. The directory cannot be listed by the program that serves them."""
+    want = {f"{i['mark']}.html": (n, i["until"]) for n, u in sso_users(st).items() if (i := invite_of(u))} if portal_on(st) else {}
+    if not want and not os.path.isdir(JOIN_DIR):
+        return
+    os.makedirs(JOIN_DIR, exist_ok=True)
+    os.chmod(JOIN_DIR, 0o711)
+    for f in os.listdir(JOIN_DIR):
+        if f not in want:
+            os.remove(f"{JOIN_DIR}/{f}")
+    for f, (n, until) in want.items():
+        write_file(f"{JOIN_DIR}/{f}", join_html(st, n, until), 0o644)
+        os.utime(f"{JOIN_DIR}/{f}", (until, until))          # wgctl-ask reads from it when the link ends
+
+
+def new_invite(st, name):
+    """A new link; the caller saves, applies and then gives it to the person."""
+    if not portal_on(st):
+        die(T("Посилання відкривається на головній {0}: спершу увімкніть її (wgctl sso portal on)", DOMAIN))
+    if get_user(st, name).get("disabled"):
+        die(T("Користувач {0} вимкнений: спершу увімкніть вхід", name))
+    import secrets
+    token = secrets.token_urlsafe(32)
+    sso_users(st)[name]["invite"] = {"mark": hashlib.sha256(token.encode()).hexdigest(), "until": now() + JOIN_SEC, "sent": False}
+    return token
+
+
+def give_invite(st, name, token):
+    """To the person in Signal, or else printed once for the admin. Returns what to print."""
+    i = sso_users(st)[name]["invite"]
+    till = f"{day_words(i['until'])} {fmt_ts(i['until'])[11:]}"
+    v = {"login": name, "join": f"https://{DOMAIN}/join/{token}", "until": till}
+    if send_secret(st, name, "sso.join", v, i["until"]):
+        with Lock():
+            st = load()
+            u = sso_users(st).get(name) or {}
+            if (u.get("invite") or {}).get("mark") == i["mark"]:
+                u["invite"]["sent"] = True
+                save(st)
+        out = T("Посилання, щоб задати пароль, надіслано {0} в Signal. Воно діє до {1}.", name, till)
+    else:
+        out = T("Передайте {0} це посилання, щоб задати пароль. Воно показується один раз і діє до {1}: {2}", name, till, v["join"])
+    if name in sso_users(st):
+        tell_secret(st, name, "sso.join", v)
+    return out
+
+
+def cmd_sso_user_invite(a):
+    with Lock():
+        st = load()
+        managed(st)
+        token = new_invite(st, a.name)
+        save(st)
+        write_joins(st)
+    log(T("EVENT:security Створено посилання для пароля користувача SSO {0}", a.name))
+    print(give_invite(st, a.name, token))
+
+
+def set_password(u, hashed):
+    u["hash"] = hashed
+    u.pop("invite", None)
+    u.pop("pending", None)
+
+
+def right_password(st, name, pw):
+    """Is it the present password? True, False, or None: cannot tell now."""
+    m = re.fullmatch(r"\$pbkdf2-sha512\$([0-9]{1,8})\$([A-Za-z0-9./]+)\$([A-Za-z0-9./]+)", sso_users(st)[name]["hash"])
+    if m:
+        raw = lambda s: base64.b64decode(s.replace(".", "+") + "=" * (-len(s) % 4))
+        want = raw(m.group(3))
+        return hmac.compare_digest(hashlib.pbkdf2_hmac("sha512", pw.encode(), raw(m.group(2)), int(m.group(1)), len(want)), want)
+    # another kind of hash, brought from an older users file: Authelia itself says
+    q = urllib.request.Request(f"{sso_backend(st)}/api/firstfactor", json.dumps({"username": name, "password": pw, "keepMeLoggedIn": False}).encode(), {
+        "Content-Type": "application/json", "X-Forwarded-Proto": "https", "X-Forwarded-Host": f"{sso_portal_site(st) or 'auth'}.{DOMAIN}"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(q, timeout=8) as r:
+            return json.loads(r.read(4096)).get("status") == "OK"
+    except urllib.error.HTTPError as ex:
+        return False if ex.code == 401 else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def take_password(q):
+    """One new password from wgctl-ask: (answer, login or None). It faces the internet, so nothing it says is taken on trust: a link must
+    be live, and the present password right."""
+    if not isinstance(q, dict) or not isinstance(q.get("hash"), str) or not PASS_HASH.fullmatch(q["hash"]):
+        return "busy", None
+    if q.get("kind") == "join" and isinstance(q.get("token"), str):
+        with Lock():
+            st, mark = load(), hashlib.sha256(q["token"].encode()).hexdigest()
+            name = next((n for n, u in sso_users(st).items() if (i := invite_of(u)) and hmac.compare_digest(i["mark"], mark)), None)
+            if not name or not portal_on(st):
+                return "old", None
+            first = bool(sso_users(st)[name].get("pending"))
+            set_password(sso_users(st)[name], q["hash"])
+            save(st)
+            apply(st, wg=False)
+    elif q.get("kind") == "password" and isinstance(q.get("user"), str) and isinstance(q.get("old"), str) and 0 < len(q["old"]) <= 256:
+        name, first = q["user"], False
+        with Lock():
+            st = load()
+            u = sso_users(st).get(name)
+            if not u or u.get("disabled") or not portal_on(st) or not (st.get("sso") or {}).get("managed"):
+                return "busy", None
+            tries = [t for t in u.get("pass_tries") or [] if now() - t < PASS_SPAN]
+            if len(tries) >= PASS_TRIES:
+                return "later", None
+            u["pass_tries"] = tries + [now()]                # right or wrong: every one counts
+            save(st)
+        right = right_password(st, name, q["old"])
+        if not right:
+            if right is False:
+                record(T("{0} не вдалося змінити пароль: теперішній пароль неправильний", u.get("display") or name), "security", "warning", [f"users/{name}"], src="sso", who=name)
+            return "busy" if right is None else "wrong", None
+        with Lock():
+            was, st = u["hash"], load()
+            u = sso_users(st).get(name)
+            if not u or u.get("disabled") or u["hash"] != was:
+                return "busy", None
+            set_password(u, q["hash"])
+            save(st)
+            apply(st, wg=False)
+    else:
+        return "busy", None
+    who = sso_users(st)[name].get("display") or name
+    record(T("{0} задає пароль за посиланням", who) if q["kind"] == "join" else T("{0} змінює пароль на головній", who), "security", "info", [f"users/{name}"], src="sso", who=name)
+    if not first:                                            # a new person has no sessions to end
+        try:
+            authelia_sign_out(st, name)
+        except SystemExit:
+            pass                                             # the password is new; the reason is in the journal
+        tell("sso.pass", {"who": who, "hub": BRAND}, "security", level="info", link=f"/users/{name}", user=name)
+    return "yes", name
+
+
+def passwords_take():
+    """New passwords from the spool in memory. The answer to each goes back to the page that waits for it."""
+    if not os.path.isdir(PASS_DIR) or not os.listdir(PASS_DIR):
+        return 0
+    os.makedirs(ANSWER_DIR, exist_ok=True)
+    os.chmod(ANSWER_DIR, 0o711)
+    for f in os.listdir(ANSWER_DIR):
+        if time.time() - os.lstat(f"{ANSWER_DIR}/{f}").st_mtime > 60:
+            os.remove(f"{ANSWER_DIR}/{f}")
+    with Lock():
+        got = asks_spool(PASS_DIR)
+    n = 0
+    for q in got:
+        num, said = q.get("id") if isinstance(q, dict) else None, "busy"
+        try:
+            said, name = take_password(q)
+            n += bool(name)
+        except (Exception, SystemExit) as ex:
+            log(f"new password: {type(ex).__name__}")        # not its text: it could quote what was sent
+        if isinstance(num, str) and re.fullmatch(r"[0-9a-f]{32}", num):
+            write_file(f"{ANSWER_DIR}/{num}", said, 0o644)
+    return n
 
 
 def clean_email(v):
@@ -3296,7 +3519,7 @@ def cmd_sso_user_set(a):
             u.pop("disabled_reason", None)
         if a.password_stdin or a.new_password:
             pw, generated = read_password(a)
-            u["hash"] = hash_password(pw)
+            set_password(u, hash_password(pw))
             msgs.append(T("новий пароль"))
         if a.mfa is not None and onoff(a.mfa) != needs_2fa(st, u):
             old = copy.deepcopy(st)
@@ -3625,6 +3848,24 @@ def live_codes():
     return {n: {k: x[k] for k in ("until", "sent", "code") if k in x} for n, x in load_codes().items() if x["until"] > now()}
 
 
+def send_secret(st, who, m, v, until):
+    """Something only this person may see, to their own number, at once and only while it is valid. True: Signal took it."""
+    cfg, phone = notify_cfg(), sso_phone(st, who)
+    if not (phone and cfg.get("sender") and cfg.get("users", True) and want(cfg, MSGS[m][0], "owner")):
+        return False
+    day, hour = fmt_ts(now()).split(" ")
+    mine = compose(cfg, m, {**v, "who": sso_users(st)[who].get("display") or who, "hub": BRAND, "text": "", "time": hour, "date": day}, *LOOK[m][1::-1], "")[1]
+    enqueue([{"to": phone, "group": False, "kind": "user", "text": mine, "level": "info", "icon": "", "url": "", "until": until}])
+    flush_outbox()
+    return not any(q.get("text") == mine for q in load_outbox()["queue"])
+
+
+def tell_secret(st, who, m, v):
+    """The same for the group and the journal, without the secret."""
+    tell(m, {**{k: x for k, x in v.items() if k not in SECRET_WORDS}, "who": sso_users(st)[who].get("display") or who, "hub": BRAND}, "security",
+         level="info", link=f"/users/{who}")
+
+
 def codes_take():
     """The code from Authelia's file -> its owner. Returns the login, or None: nothing new."""
     with CodeLock():
@@ -3641,18 +3882,10 @@ def codes_take():
         who = next((n for n, u in sso_users(st).items() if (u.get("email") or f"{n}@{DOMAIN}").lower() == email and not u.get("disabled")), None)
         if not who:
             return None
-        cfg, phone, m = notify_cfg(), sso_phone(st, who), "sso.code"
-        v = {"who": sso_users(st)[who].get("display") or who, "code": code, "until": fmt_ts(until)[11:], "hub": BRAND, "text": ""}
-        day, v["time"] = fmt_ts(now()).split(" ")
-        mine = compose(cfg, m, {**v, "date": day}, *LOOK[m][1::-1], "")[1]
-        sent = False
-        if phone and cfg.get("sender") and cfg.get("users", True) and want(cfg, "sso", "owner"):
-            enqueue([{"to": phone, "group": False, "kind": "user", "text": mine, "level": "info", "icon": "", "url": "", "until": until}])
-            flush_outbox()
-            sent = not any(q.get("text") == mine for q in load_outbox()["queue"])
+        m, v = "sso.code", {"code": code, "until": fmt_ts(until)[11:]}
+        sent = send_secret(st, who, m, v, until)
         write_file(SSO_CODES, json.dumps({**old, who: {"mark": mark, "until": until, "sent": sent, **({} if sent else {"code": code})}}), 0o600)
-    del v["code"], v["text"]
-    tell(m, v, "security", level="info", link=f"/users/{who}")
+    tell_secret(st, who, m, v)
     return who
 
 
@@ -3678,6 +3911,7 @@ def user_view(st, n):
     return {"name": n, "display": u.get("display") or n, "email": u.get("email", ""), "phone": u.get("phone", ""), "phone_to": sso_phone(st, n), "groups": u.get("groups", []),
             "role": user_role(u), "mfa": needs_2fa(st, u),
             "disabled": bool(u.get("disabled")), "created": u.get("created", 0),
+            "pending": bool(u.get("pending")), "invite": {"until": i["until"], "sent": bool(i.get("sent"))} if (i := invite_of(u)) else None,
             "expires": u.get("expires"), "expired": bool(u.get("disabled")) and u.get("disabled_reason") == "expired",
             "keys": sorted(k for k, c in st["clients"].items() if n in key_owners(c) and c["status"] != "revoked"),
             "sites": [x["name"] for x in portal_sites(st, n)]}
@@ -4024,8 +4258,9 @@ details{grid-column:1/-1;border-top:1px dashed var(--line);margin-top:8px;paddin
 .do{display:contents}.do>details{border:0;margin:0;padding:0;grid-column:auto}.do>details[open]{grid-column:1/-1;flex:1 1 100%}
 .do>details[open]>summary{margin-bottom:10px}
 form{display:grid;gap:10px;max-width:520px;padding:14px;border-radius:11px;background:var(--hover);text-align:left}form p{color:var(--soft);font-size:13.5px}
-label{display:grid;gap:5px;font-weight:550;font-size:13.5px}select,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:9px;padding:8px 11px;width:100%}
-textarea{min-height:64px;resize:vertical;font-weight:400}form .btn{justify-self:start}
+label{display:grid;gap:5px;font-weight:550;font-size:13.5px}select,textarea,input:not([type=hidden]){font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:9px;padding:8px 11px;width:100%}
+textarea{min-height:64px;resize:vertical;font-weight:400}input{min-height:42px}.pass{margin-top:14px;max-width:420px}
+.err{display:none;margin-top:12px;padding:9px 12px;border-radius:9px;background:color-mix(in srgb,var(--bad) 10%,var(--card));color:var(--bad);font-size:14px}.err:target{display:block}form .btn{justify-self:start}
 .empty{margin-top:16px;padding:28px;border:1px dashed var(--line);border-radius:13px;background:var(--card);color:var(--soft);text-align:center}
 @media (max-width:640px){.who{display:none}h1{font-size:24px}.bar{padding:10px 14px}main{padding:22px 14px 40px}.grid{grid-template-columns:1fr}.box{padding:15px 15px 16px}.btn{min-height:42px}
 .row{grid-template-columns:1fr}.acts{justify-content:stretch}.acts>details,.note .do>details{flex:1}.acts summary.btn,.note summary.btn{width:100%}.row>.badge{justify-self:start}form .btn{width:100%}}
@@ -4192,6 +4427,15 @@ def portal_requests(st, user, e):
     return (f'<section class="box" id="requests"><h2>{e(T("Мої запити"))}</h2><p>{e(T("Відповіді зберігаються 30 днів."))}</p><div class="rows">{rows}</div></section>') if rows else ""
 
 
+def portal_password(st, e):
+    if not (st.get("sso") or {}).get("managed"):
+        return ""
+    return (f'<section class="box" id="password"><h2>{e(T("Мій пароль"))}</h2><p>{e(T("Після зміни вхід на всіх пристроях закриється, і ви увійдете з новим паролем."))}</p>'
+            f'{pass_errors("pass-", "wrong", "short", "later", "busy")}<form class="pass" method="post" action="/ask"><input type="hidden" name="kind" value="password">'
+            f'<label>{e(T("Теперішній пароль"))}<input type="password" name="old" required maxlength="256" autocomplete="current-password"></label>{pass_fields()}'
+            f'<button class="btn info">{e(T("Змінити пароль"))}</button></form></section>')
+
+
 def portal_html(st, user):
     import html as _h
     e = _h.escape
@@ -4212,7 +4456,7 @@ def portal_html(st, user):
             body += f'<section class="box"><h2>{e(title)}</h2><p>{e(hint)}</p><div class="grid">{"".join(part)}</div></section>'
     if not sites:
         body += f'<p class="empty">{e(T("Вам ще не відкрито жодного сайту."))}</p>'
-    body += portal_devices(st, user, e) + portal_requests(st, user, e)
+    body += portal_devices(st, user, e) + portal_requests(st, user, e) + portal_password(st, e)
     auth = f"https://{sso_portal_site(st) or 'auth'}.{DOMAIN}"
     day = festive_day(st)
     css, top, end = (PORTAL_CSS + FESTIVE_CSS, FESTIVE_TOP, FESTIVE_END) if day else (PORTAL_CSS, "", "")
@@ -8213,7 +8457,7 @@ def cmd_notify(a):
     out = {**cfg, "signal_cli": bool(b or SIGNAL_FAKE), "ready": bool(cfg.get("sender") and (b or SIGNAL_FAKE)),
            "queue": len(ob["queue"]), "last_sent": ob.get("last_sent", 0), "last_error": ob.get("last_error", ""),
            "sent_total": ob.get("sent_total", 0),
-           "pending": [{"ts": q["ts"], "to": q["to"], "kind": q["kind"], "text": T("одноразовий код") if q.get("until") else q["text"][:120], "err": q["err"]}
+           "pending": [{"ts": q["ts"], "to": q["to"], "kind": q["kind"], "text": T("одноразовий код або посилання") if q.get("until") else q["text"][:120], "err": q["err"]}
                        for q in ob["queue"][-20:]],
            "quiet": {**QUIET_DEFAULT, **cfg.get("quiet", {})}, "merge": cfg.get("merge", True), "report_at": cfg.get("report_at", REPORT_AT),
            "waiting": sum(q.get("after", 0) > now() for q in ob["queue"]), "groups": EVENT_GROUPS,
@@ -9439,11 +9683,11 @@ def ask_add(st, q, t):
               None if kind == "site" else name, link="/requests", owner=False)
 
 
-def asks_spool():
+def asks_spool(path=ASK_DIR):
     """Everything in the spool, oldest first; it is emptied. Its files belong to a program that faces the internet: no links are
     followed, nothing but small ordinary files is read, nothing outside the directory is touched."""
     try:
-        d = os.open(ASK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        d = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except (FileNotFoundError, NotADirectoryError):
         return []
     out = []
@@ -9475,6 +9719,7 @@ def asks_spool():
 
 def asks_take():
     """The spool -> st["requests"], the home pages and the messages. Returns how many were accepted."""
+    passwords_take()
     if not os.path.isdir(ASK_DIR) or not os.listdir(ASK_DIR):
         return 0
     events = []
@@ -9685,7 +9930,7 @@ PANEL_CMDS = {"status", "addresses", "activity", "list", "show", "move", "rename
 PANEL_SUBCMDS = {"update": {"status", "check", "pre", "start", "rollback"}, "location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf", "device-wake", "device-state", "wake-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "list"},
              "notify": {"show", "set", "apply", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "access": {"apply"}, "request": {"list", "approve", "refuse"}}
-PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa", "sign-out", "unblock"}
+PANEL_SSO_USER = {"list", "import", "invite", "add", "set", "rm", "reset-2fa", "sign-out", "unblock"}
 
 
 def from_panel():
@@ -9862,7 +10107,11 @@ def main():
     q.add_argument("--groups", help=T("додаткові групи через кому"))
     q.add_argument("--expires", help=T("термін дії РРРР-ММ-ДД"))
     q.add_argument("--password-stdin", action="store_true")
+    q.add_argument("--invite", action="store_true", help=T("без пароля: людина задасть його сама за одноразовим посиланням"))
     q.set_defaults(uf=cmd_sso_user_add)
+    q = us.add_parser("invite", help=T("одноразове посилання, за яким людина сама задає пароль (також забутий)"))
+    q.add_argument("name")
+    q.set_defaults(uf=cmd_sso_user_invite)
     q = us.add_parser("set", help=T("змінити"))
     q.add_argument("name")
     q.add_argument("--display")

@@ -127,6 +127,12 @@ jobs:
           test "$code" = 303
           test "$(systemctl show -p Result --value wgctl-ask-take.service)" = success
           test -z "$(sudo ls -A /var/lib/private/wgctl-ask)"       # wgctl has taken it
+          # a new password goes through memory only, and wgctl answers the page (here: no such user)
+          to=$(sudo -u caddy curl -sS -o /dev/null -w '%{redirect_url}' --max-time 30 --unix-socket /run/wgctl-ask.sock -H 'Host: example.org' \
+               -H 'Origin: https://example.org' -H 'Remote-User: anna' -d 'kind=password&old=x&new=long-enough-1&again=long-enough-1' http://hub/ask)
+          case "$to" in *'#pass-busy') ;; *) echo "answer: $to"; exit 1;; esac
+          sudo ls -la /run/wgctl-answers /run/private/wgctl-ask
+          test -n "$(sudo ls -A /run/wgctl-answers)" && test -z "$(sudo ls -A /run/private/wgctl-ask)"
           sudo systemd-analyze security --no-pager wgctl-ask.service | tail -1
           sudo systemd-analyze security --threshold=20 wgctl-ask.service
       - name: A one-time code of Authelia is taken as soon as it is written

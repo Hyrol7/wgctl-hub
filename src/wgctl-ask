@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""wgctl-ask: takes requests ("open this site for me", "extend my key", "my device is lost") from the home page.
+"""wgctl-ask: takes requests ("open this site for me", "extend my key", "my device is lost") and new passwords from the home page.
 
 The home page is public, so this is the smallest possible program behind it, apart from the panel and from wgctl-agent:
 
@@ -8,11 +8,15 @@ The home page is public, so this is the smallest possible program behind it, apa
 
 It runs as its own unprivileged user without network, may write only its spool, and cannot run wgctl or reach the
 agent. Whatever happens to it, all it can do is leave a request, and an admin answers every request by hand.
+A new password goes the same way, through a spool in memory: wgctl takes it only with a live one-time link
+(/join/<token>, open without signing in) or with the present password of the person the portal has named.
 Only Caddy can open the socket (user caddy, 0600), and Caddy sets Remote-User only from the portal's answer.
 
     wgctl-ask            serve (systemd passes the socket; without systemd it binds WGCTL_ASK_SOCKET itself)
     wgctl-ask --version
 """
+import base64
+import hashlib
 import http.server
 import json
 import os
@@ -29,6 +33,12 @@ VERSION = "1.27.0"
 SOCK = os.environ.get("WGCTL_ASK_SOCKET", "/run/wgctl-ask.sock")
 SPOOL = os.environ.get("WGCTL_ASK_SPOOL") or os.environ.get("STATE_DIRECTORY", "/var/lib/wgctl-ask")
 PAGE = os.environ.get("WGCTL_ASK_PAGE", "/var/lib/wgctl/stub/ask.html")       # written by wgctl
+PASS_SPOOL = os.environ.get("WGCTL_ASK_PASS_SPOOL") or os.environ.get("RUNTIME_DIRECTORY", "/run/wgctl-ask")   # in memory only
+ANSWERS = os.environ.get("WGCTL_ASK_ANSWERS", "/run/wgctl-answers")           # what wgctl said about a password: one word
+JOIN = os.environ.get("WGCTL_ASK_JOIN", "/var/lib/wgctl/join")                # one page per live link, named by the hash of its token
+PASS_WAIT = float(os.environ.get("WGCTL_ASK_PASS_WAIT", "20"))
+PASS_MIN, PASS_MAX = 10, 256
+ROUNDS = 310000                 # as wgctl hashes passwords itself
 MAX_BODY = 6000                 # bytes of a form
 MAX_NOTE = 300                  # characters of a comment
 MAX_WAITING = 100               # files in the spool: more means that nobody takes them
@@ -37,20 +47,54 @@ WAIT = float(os.environ.get("WGCTL_ASK_WAIT", "6"))      # seconds to wait until
 USER_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 NAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9_-]{0,29}[a-z0-9])?")
 KINDS = ("site", "extend", "lost")
+TOKEN_RE = re.compile(r"/join/([A-Za-z0-9_-]{43})")
 _slots = threading.BoundedSemaphore(MAX_CONN)
 
 
-def put(item):
+def hash_password(pw):
+    """PBKDF2-SHA512 as Authelia reads it, so that a new password itself never leaves this program."""
+    b64 = lambda b: base64.b64encode(b).decode().rstrip("=").replace("+", ".")
+    salt = os.urandom(16)
+    return f"$pbkdf2-sha512${ROUNDS}${b64(salt)}${b64(hashlib.pbkdf2_hmac('sha512', pw.encode(), salt, ROUNDS))}"
+
+
+def put(item, spool=SPOOL):
     """Leave a request for wgctl. A name with a dot is not complete yet. Returns its path, or None: the spool is full."""
-    if len(os.listdir(SPOOL)) >= MAX_WAITING:
+    if len(os.listdir(spool)) >= MAX_WAITING:
         return None
     name = f"{time.time_ns()}-{secrets.token_hex(4)}.json"
-    tmp, path = os.path.join(SPOOL, "." + name), os.path.join(SPOOL, name)
+    tmp, path = os.path.join(spool, "." + name), os.path.join(spool, name)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with open(fd, "w", encoding="utf-8") as f:
         json.dump(item, f)
     os.rename(tmp, path)
     return path
+
+
+def password(item):
+    """A new password for wgctl. Returns its one-word answer; "busy": it has not answered in time."""
+    num = secrets.token_hex(16)
+    path = put({**item, "id": num}, PASS_SPOOL)
+    if not path:
+        return "busy"
+    end = time.monotonic() + PASS_WAIT
+    while time.monotonic() < end:
+        try:
+            with open(os.path.join(ANSWERS, num), encoding="ascii") as f:
+                return f.read(20)
+        except FileNotFoundError:
+            time.sleep(.1)
+    try:
+        os.unlink(path)                          # nobody has taken it: it must not wait there
+    except FileNotFoundError:
+        pass
+    return "busy"
+
+
+def new_password(one):
+    """The hash of the new password, or None: too short, too long, or the two fields differ."""
+    pw = one.get("new", "")
+    return hash_password(pw) if PASS_MIN <= len(pw) <= PASS_MAX and pw == one.get("again") else None
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -94,12 +138,12 @@ class H(http.server.BaseHTTPRequestHandler):
             _slots.release()
 
     def do_GET(self):
-        self.guarded(self.form)
+        self.guarded(self.join if self.path.startswith("/join") else self.form)
 
     do_HEAD = do_GET
 
     def do_POST(self):
-        self.guarded(self.take)
+        self.guarded(self.joined if self.path.startswith("/join") else self.take)
 
     def form(self):
         """The page where the visitor says what the site is needed for."""
@@ -111,10 +155,52 @@ class H(http.server.BaseHTTPRequestHandler):
             page = f.read()
         self.answer(200, page.replace("%SITE%", site).encode(), "text/html; charset=utf-8")      # letters, digits, "-", "_"
 
-    def take(self):
-        user, host = self.user(), self.headers.get("Host", "")
-        if not user:
-            return self.answer(403, b"Forbidden")
+    def page(self, code, name):
+        with open(os.path.join(os.path.dirname(PAGE), name), "rb") as f:
+            self.answer(code, f.read(), "text/html; charset=utf-8")
+
+    def invited(self):
+        """(token, its page) of a live one-time link, else None. Knowing the token is all the proof there is."""
+        m = TOKEN_RE.fullmatch(self.path)
+        path = m and os.path.join(JOIN, hashlib.sha256(m.group(1).encode()).hexdigest() + ".html")
+        try:
+            return (m.group(1), path) if m and os.stat(path).st_mtime > time.time() else None       # the time it ends
+        except FileNotFoundError:
+            return None
+
+    def join(self):
+        got = self.invited()
+        if not got:
+            return self.page(410, "pass-old.html")
+        with open(got[1], "rb") as f:
+            self.answer(200, f.read(), "text/html; charset=utf-8")
+
+    def joined(self):
+        got = self.invited()
+        if not got:                                  # before the body is read and before anything is computed
+            return self.page(410, "pass-old.html")
+        one = self.sent()
+        if one is None:
+            return
+        new = new_password(one)
+        said = password({"kind": "join", "token": got[0], "hash": new}) if new else "short"
+        if said == "yes":
+            return self.page(200, "pass-yes.html")
+        if said == "old":
+            return self.page(410, "pass-old.html")
+        self.answer(303, to=f"/join/{got[0]}#{'short' if said == 'short' else 'busy'}")
+
+    def change(self, user, one):
+        """The person's own new password. wgctl checks the present one."""
+        new, old = new_password(one), one.get("old", "")
+        said = "short" if not new else password({"kind": "password", "user": user, "old": old, "hash": new}) if 0 < len(old) <= PASS_MAX else "wrong"
+        if said == "yes":
+            return self.page(200, "pass-yes.html")
+        self.answer(303, to=f"/#pass-{said if said in ('short', 'wrong', 'later') else 'busy'}")
+
+    def sent(self):
+        """The fields of the form, or None: refused, and the answer is sent."""
+        host = self.headers.get("Host", "")
         # only a form of this very page: another site cannot make a signed-in visitor's browser ask for something
         if self.headers.get("Origin") != f"https://{host}" and self.headers.get("Sec-Fetch-Site") != "same-origin":
             return self.answer(403, b"Forbidden")
@@ -122,7 +208,17 @@ class H(http.server.BaseHTTPRequestHandler):
         if not size.isdecimal() or int(size) > MAX_BODY:
             return self.answer(413, b"Too large")
         f = urllib.parse.parse_qs(self.rfile.read(int(size)).decode(), max_num_fields=8)
-        one = {k: v[0] for k, v in f.items()}
+        return {k: v[0] for k, v in f.items()}
+
+    def take(self):
+        user = self.user()
+        if not user:
+            return self.answer(403, b"Forbidden")
+        one = self.sent()
+        if one is None:
+            return
+        if one.get("kind") == "password":
+            return self.change(user, one)
         kind, name, days = one.get("kind"), one.get("name", ""), one.get("days", "0")
         note = " ".join("".join(c if c.isprintable() else " " for c in one.get("note", "")).split())[:MAX_NOTE]
         if kind not in KINDS or not NAME_RE.fullmatch(name) or not re.fullmatch(r"[0-9]{1,3}", days):
