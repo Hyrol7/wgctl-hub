@@ -215,3 +215,41 @@ def test_systemd_watches_the_directory_that_wgctl_empties():
     unit = open(f"{REPO}/systemd/wgctl-ask.path", encoding="utf-8").read()
     assert "DirectoryNotEmpty=/run/wgctl-ask\n" in unit and "DirectoryNotEmpty=/var/lib/private/wgctl-ask\n" in unit
     assert 'PASS_DIR = P("/run/wgctl-ask")' in open(f"{REPO}/src/wgctl", encoding="utf-8").read()
+
+
+def test_password_of_an_imported_user_is_checked_by_authelia(web):
+    """Another kind of hash (argon2) is not computed by wgctl: Authelia at its own address says whether the password is right."""
+    import http.server
+    asked = []
+
+    class Authelia(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            asked.append((self.path, q["username"], self.headers["X-Forwarded-Host"]))
+            ok = q["password"] == OLD
+            body = b'{"status":"OK"}' if ok else b'{"status":"KO"}'
+            self.send_response(200 if ok else 401)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Authelia)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    path = web.hub.root / "etc/wgctl/state.json"
+    st = json.loads(path.read_text())
+    st["sso"]["backend"] = f"127.0.0.1:{srv.server_port}"
+    st["sso"]["users"]["taras"]["hash"] = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaA"
+    path.write_text(json.dumps(st))
+    assert web("/ask", twice(NEW, kind="password", old="not the one at all"), "taras")[2].endswith("#pass-wrong")
+    assert web("/ask", twice(NEW, kind="password", old=OLD), "taras")[0] == 200 and right(web.hub, "taras", NEW)
+    assert asked[0] == ("/api/firstfactor", "taras", "auth.example.org")
+    srv.shutdown()
+
+
+def test_link_does_not_come_back_with_the_account(web):
+    path = link(web.hub.run("sso", "user", "invite", "taras").stdout)
+    web.hub.run("sso", "user", "set", "taras", "--disabled", "on")
+    web.hub.run("sso", "user", "set", "taras", "--disabled", "off")
+    assert web(path)[0] == 410 and web(path, twice(NEW))[0] == 410

@@ -3312,7 +3312,7 @@ def right_password(st, name, pw):
         want = raw(m.group(3))
         return hmac.compare_digest(hashlib.pbkdf2_hmac("sha512", pw.encode(), raw(m.group(2)), int(m.group(1)), len(want)), want)
     # another kind of hash, brought from an older users file: Authelia itself says
-    q = urllib.request.Request(f"{sso_backend(st)}/api/firstfactor", json.dumps({"username": name, "password": pw, "keepMeLoggedIn": False}).encode(), {
+    q = urllib.request.Request(f"http://{sso_backend(st)}/api/firstfactor", json.dumps({"username": name, "password": pw, "keepMeLoggedIn": False}).encode(), {
         "Content-Type": "application/json", "X-Forwarded-Proto": "https", "X-Forwarded-Host": f"{sso_portal_site(st) or 'auth'}.{DOMAIN}"})
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(q, timeout=8) as r:
@@ -3512,6 +3512,8 @@ def cmd_sso_user_set(a):
                     msgs.append(T("увімкнено"))
         if a.disabled is not None:
             u["disabled"] = onoff(a.disabled)
+            if u["disabled"]:
+                u.pop("invite", None)              # a link given before must not work again when sign-in is allowed again
             if not u["disabled"] and u.get("expires") and u["expires"] < today().isoformat():
                 die(T("Термін облікового запису {0} минув {1}. Спершу: wgctl sso user set {0} --expires РРРР-ММ-ДД|none", a.name, u["expires"]))
             msgs.append(T("вимкнено") if u["disabled"] else T("увімкнено"))
@@ -9945,6 +9947,7 @@ def accounts_over(st):
                     out.append(ev("exp.acclast", v, "warn", link=f"/users/{n}"))
                 continue
             u["disabled"], u["disabled_reason"] = True, "expired"
+            u.pop("invite", None)
             gone.append(n)
             out.append(ev("exp.accend", v, "access", link=f"/users/{n}", user=n))
         elif not u.get("expiry_warned"):
