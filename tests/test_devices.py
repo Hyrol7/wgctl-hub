@@ -245,3 +245,25 @@ def test_lists_have_filters_and_search(panel):
     found = c.req("GET", "/log?q=NAS-ssh")[2].split('class="table logt"')[1]
     assert "nas-ssh" in found and "phone" not in found.split("</section>")[0]
     assert 'value="&lt;b&gt;"' in c.req("GET", "/log?q=%3Cb%3E")[2]
+
+
+def test_panel_access_from_the_list_of_devices(panel):
+    """The table of a location: no button before the address check, then a way to open the panel and to close it at once."""
+    h, c = panel.hub, Client(panel)
+    c.login()
+    if "home" not in h.state()["locations"]:
+        home(h)
+    add(h)
+    row = lambda: c.req("GET", "/l/home")[2].split('<table class="table dvs">')[1].split("</table>")[0]
+    assert "/l/home/laptop#admin" not in row()
+    visit(h)
+    tok = c.csrf(c.req("GET", "/l/home")[2])
+    c.req("POST", "/l/home/laptop", {"csrf": tok, "act": "check"})
+    assert "/l/home/laptop#admin" in row() and 'value="admin_off"' not in row()
+    c.req("POST", "/l/home/laptop", {"csrf": tok, "act": "admin_on"})
+    assert not h.state()["locations"]["home"]["devices"]["laptop"]["admin"], "opening needs a code"
+    c.req("POST", "/l/home/laptop", {"csrf": tok, "act": "admin_on", "code": panel.code()})
+    assert 'value="admin_off"' in row() and "/l/home/laptop#admin" not in row()
+    st, to, _, _ = c.req("POST", "/l/home/laptop", {"csrf": tok, "act": "admin_off", "back": "1"})
+    assert (st, to) == (303, "/l/home#devices")
+    assert not h.state()["locations"]["home"]["devices"]["laptop"]["admin"]

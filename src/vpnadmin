@@ -4597,7 +4597,7 @@ class H(http.server.BaseHTTPRequestHandler):
             """The PC's state and the button that wakes it. While it is waking up the page asks often (data-poll)."""
             w = d.get("wake")
             if not w or not w["ip"]:
-                return f'<span class="pw"><a class="ln-a" href="/l/{l["name"]}/{d["name"]}#wake">{T("Увімкнення")}</a></span>' if d["verified"] else '<span class="pw"></span>'
+                return f'<a class="ln-a" href="/l/{l["name"]}/{d["name"]}#wake">{T("Налаштувати")}</a>'
             cls, word = self.wake_words(w)
             btn = "" if w["up"] or w["waiting"] else (
                 f'<form method="post" action="/l/{l["name"]}/{d["name"]}">{self.csrf(s)}<input type="hidden" name="act" value="wake"><input type="hidden" name="back" value="1">'
@@ -4606,11 +4606,24 @@ class H(http.server.BaseHTTPRequestHandler):
         for d in l.get("devices") or []:
             if (d.get("wake") or {}).get("waiting"):
                 d["wake"] = self.wake_now(l["name"], d["name"]) or d["wake"]
+        def panel(d):
+            """May the device open this panel. Opening asks for a code, so it is a window on the device's page."""
+            page = f'/l/{l["name"]}/{d["name"]}'
+            if d["admin"]:
+                return (f'<span class="pw"><span class="pill warn">{T("відкрита")}</span><form method="post" action="{page}">{self.csrf(s)}<input type="hidden" name="act" value="admin_off"><input type="hidden" name="back" value="1">'
+                        f'<button class="btn" data-tone="bad" data-size="sm">{T("Закрити")}</button></form></span>')
+            if l["panel"]:
+                return f'<span class="muted">{T("відкрита всій мережі")}</span>'
+            if not d["verified"]:
+                return f'<span class="muted">{T("після перевірки адреси")}</span>'
+            return f'<a class="btn" data-variant="outline" data-size="sm" href="{page}#admin">{T("Відкрити")}</a>'
+        heads = "".join(f"<th>{x}</th>" for x in (T("Пристрій"), T("Адреса"), T("Панель wgctl"), T("Живлення")))
         rows = "".join(
-            f'<div class="ln dv"><span class="when">{icon("devices")} <a href="/l/{l["name"]}/{d["name"]}">{e(d["title"])}</a></span>'
-            f'<span class="muted"><span class="mono">{e(d["ip"])}</span> · {e(d["name"])}{e(" · " + d["note"] if d["note"] else "")}</span>'
-            f'<span class="pill {self.dev_state(d)[0]}">{e(self.dev_state(d)[1])}</span>{power(d)}</div>' for d in l.get("devices") or [])
-        lst = f'<div class="lines">{rows}</div>' if rows else f'<p class="muted">{T("Пристроїв ще немає. Уся мережа локації для хаба виглядає як один роутер.")}</p>'
+            f'<tr><td><a href="/l/{l["name"]}/{d["name"]}"><b>{e(d["title"])}</b></a><small>{e(d["name"])}{e(" · " + d["note"] if d["note"] else "")}</small></td>'
+            f'<td><span class="mono">{e(d["ip"])}</span><small><span class="pill {"ok" if d["verified"] else "warn"}">{T("упізнано") if d["verified"] else T("не перевірено")}</span></small></td>'
+            f'<td data-l="{T("Панель wgctl")}">{panel(d)}</td><td data-l="{T("Живлення")}">{power(d)}</td></tr>' for d in l.get("devices") or [])
+        lst = (f'<table class="table dvs"><thead><tr>{heads}</tr></thead><tbody>{rows}</tbody></table>' if rows else
+               f'<p class="muted">{T("Пристроїв ще немає. Уся мережа локації для хаба виглядає як один роутер.")}</p>')
         btn = f'<a class="btn" data-tone="add" data-size="sm" href="#add-device">{icon("plus")}{T("Додати пристрій")}</a>'
         if not l["networks"]:
             btn, form = "", ""
@@ -4679,6 +4692,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 else:
                     self.act(s, run("device-set", "--admin", "on" if a == "admin_on" else "off"),
                              T("Пристрій {0} тепер адмін. Він може відкривати панель.", dev) if a == "admin_on" else T("Пристрій {0} більше не адмін. Доступ до панелі забрано.", dev))
+                    if a == "admin_off" and f.get("back"):
+                        raise Redirect(f"/l/{loc}#devices")
             raise Redirect(base)
         l, d = self.find_device(loc, dev)
         if not d:

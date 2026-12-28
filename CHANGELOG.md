@@ -2,7 +2,8 @@
 
 ## 1.27.0
 
-- In progress.
+- Location page: the devices of the network are in an even table, and each one shows whether it may open the panel. Access is opened (with a code, after the address check) and closed right there.
+- Waking a PC can be set up from the table also before its address is checked.
 
 ## 1.26.0
 
