@@ -7,7 +7,7 @@ After=wgctl-ask.socket
 [Service]
 ExecStart=/usr/local/sbin/wgctl-ask
 # This is behind a public page: its own user that exists only while it runs, no network, nothing to write except
-# its spools (/var/lib/private/wgctl-ask; new passwords in memory: /run/private/wgctl-ask), no way to wgctl or its agent. wgctl-ask.path runs `wgctl request take`.
+# its spools (/var/lib/private/wgctl-ask; new passwords in memory: /run/wgctl-ask), no way to wgctl or its agent. wgctl-ask.path runs `wgctl request take`.
 DynamicUser=yes
 StateDirectory=wgctl-ask
 StateDirectoryMode=0700

@@ -398,13 +398,13 @@ def test_apps_oidc(panel):
     c, tok = logged_in(panel)
     panel.hub.run("site", "add", "auth", "http://127.0.0.1:9091")
     c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "role": "admin", "password": "correct horse battery"})
-    st, _, t, _ = c.req("GET", "/settings?full=1")
+    st, _, t, _ = c.req("GET", "/apps")
     assert st == 200 and 'value="oidc_on"' in t and 'action="/apps"' in t
     c.req("POST", "/apps", {"csrf": tok, "act": "oidc_on", "code": "000000"})
     assert not panel.hub.state()["sso"].get("oidc", {}).get("enabled")
     c.req("POST", "/apps", {"csrf": tok, "act": "oidc_on", "code": panel.code()})
     assert panel.hub.state()["sso"]["oidc"]["enabled"]
-    st, _, t, _ = c.req("GET", "/settings?full=1")
+    st, _, t, _ = c.req("GET", "/apps")
     assert "https://auth.example.org/jwks.json" in t and 'name="kind"' in t
     c.req("POST", "/apps", {"csrf": tok, "act": "add", "id": "cf", "kind": "cloudflare", "team": "myteam"})
     st, _, t, _ = c.req("GET", "/apps/cf")
@@ -423,17 +423,17 @@ def test_apps_oidc(panel):
     assert panel.hub.state()["sso"]["oidc"]["clients"]["grafana"]["hash"] == old
     c.req("POST", "/apps/grafana", {"csrf": tok, "act": "secret", "code": panel.code()})
     assert panel.hub.state()["sso"]["oidc"]["clients"]["grafana"]["hash"] != old
-    st, _, t, _ = c.req("GET", "/settings?full=1")
+    st, _, t, _ = c.req("GET", "/apps")
     assert "Grafana" in t and "Cloudflare Access" in t
     c.req("POST", "/apps/grafana", {"csrf": tok, "act": "delete", "code": panel.code()})
     assert "grafana" not in panel.hub.state()["sso"]["oidc"]["clients"]
 
 
 def test_old_addresses_redirect(panel):
-    """Old addresses keep working: the log is a page again, server and OIDC apps are in the settings."""
+    """Old addresses keep working: the log is a page again, the server is in the settings."""
     c, tok = logged_in(panel)
     for old, new in (("/?client=phone&cat=security", "/log?client=phone&cat=security"),
-                     ("/server", "/settings#vps"), ("/apps", "/settings#sso"), ("/new", "/keys/new"),
+                     ("/server", "/settings#vps"), ("/new", "/keys/new"),
                      ("/?f=server", "/keys?f=server"), ("/c/phone/conf", "/c/phone")):
         st, loc, _, _ = c.req("GET", old)
         assert (st, loc) == (303, new), old

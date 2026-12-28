@@ -41,7 +41,7 @@ def web(hub_en, tmp_path):
     """The home page with wgctl-ask in front of a real wgctl, which takes what is left for it as its .path unit does."""
     setup(hub_en)
     r, sock = hub_en.root, str(tmp_path / "ask.sock")
-    dirs = {"SPOOL": r / "var/lib/private/wgctl-ask", "PASS_SPOOL": r / "run/private/wgctl-ask", "ANSWERS": r / "run/wgctl-answers"}
+    dirs = {"SPOOL": r / "var/lib/private/wgctl-ask", "PASS_SPOOL": r / "run/wgctl-ask", "ANSWERS": r / "run/wgctl-answers"}
     for d in dirs.values():
         d.mkdir(parents=True, exist_ok=True)
     env = {f"WGCTL_ASK_{k}": str(v) for k, v in dirs.items()}
@@ -208,3 +208,10 @@ def test_caddy_opens_only_the_link(hub_en):
     for h in ("Remote-User", "Remote-Groups", "Remote-Name", "Remote-Email"):
         assert f"request_header -{h}" in join
     assert text.count("log_skip @join") == 1
+
+
+def test_systemd_watches_the_directory_that_wgctl_empties():
+    """The RuntimeDirectory of a dynamic user is in /run itself; only its state directory is under private/."""
+    unit = open(f"{REPO}/systemd/wgctl-ask.path", encoding="utf-8").read()
+    assert "DirectoryNotEmpty=/run/wgctl-ask\n" in unit and "DirectoryNotEmpty=/var/lib/private/wgctl-ask\n" in unit
+    assert 'PASS_DIR = P("/run/wgctl-ask")' in open(f"{REPO}/src/wgctl", encoding="utf-8").read()

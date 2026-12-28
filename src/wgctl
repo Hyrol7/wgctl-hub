@@ -139,7 +139,7 @@ SESS_SOCK = P("/run/wgctl-sessions/redis.sock")
 SSO_CODES = P("/run/wgctl-codes.json")                             # who has a code now; in memory only, root-only
 ASK_DIR = P("/var/lib/private/wgctl-ask")            # requests from the home page, left there by wgctl-ask
 ASK_SOCK = "/run/wgctl-ask.sock"
-PASS_DIR = P("/run/private/wgctl-ask")               # new passwords from the home page and from one-time links; in memory
+PASS_DIR = P("/run/wgctl-ask")                       # new passwords from the home page and from one-time links; in memory
 ANSWER_DIR = P("/run/wgctl-answers")                 # one word for wgctl-ask about each of them
 JOIN_DIR = P("/var/lib/wgctl/join")                  # the page of every live one-time link
 TEST_TLS = os.environ.get("WGCTL_TEST_TLS")          # e.g. "internal" in tests
@@ -3914,7 +3914,7 @@ def user_view(st, n):
             "pending": bool(u.get("pending")), "invite": {"until": i["until"], "sent": bool(i.get("sent"))} if (i := invite_of(u)) else None,
             "expires": u.get("expires"), "expired": bool(u.get("disabled")) and u.get("disabled_reason") == "expired",
             "keys": sorted(k for k, c in st["clients"].items() if n in key_owners(c) and c["status"] != "revoked"),
-            "sites": [x["name"] for x in portal_sites(st, n)]}
+            "sites": [x["name"] for x in portal_sites(st, n)], "apps": [{k: x[k] for k in ("id", "name", "host")} for x in portal_apps(st, n)]}
 
 
 def last_signins():
@@ -4447,14 +4447,18 @@ def portal_html(st, user):
         return (f'<a class="card{" v" if x["vpn"] else ""}" href="https://{x["host"]}"><span class="ltr" aria-hidden="true">{e(x["name"][:1].upper())}</span>'
                 f'<b>{e(x["name"])}</b><span class="host">{e(x["note"] or x["host"])}</span>'
                 + (f'<span class="badges">{"".join(tags)}</span>' if tags else "") + "</a>")
+    def app(x):
+        return (f'<a class="card{" v" if x["vpn"] else ""}" href="{e(x["url"])}" rel="noopener"><span class="ltr" aria-hidden="true">{e(x["name"][:1].upper())}</span>'
+                f'<b>{e(x["name"])}</b><span class="host">{e(x["host"])}</span></a>')
     sites = portal_sites(st, user)
+    apps = [x for x in portal_apps(st, user) if x["host"] not in {s["host"] for s in sites}]       # its site has a card already
     body = portal_notes(st, user, e)
     for vpn, title, hint in ((False, T("Відкриваються звідусіль"), T("Досить увійти, VPN не потрібен.")),
                              (True, T("Через VPN"), T("Спершу підключіть свій ключ WireGuard."))):
-        part = [card(x) for x in sites if x["vpn"] == vpn]
+        part = [c for _, c in sorted([(x["name"].lower(), card(x)) for x in sites if x["vpn"] == vpn] + [(x["name"].lower(), app(x)) for x in apps if x["vpn"] == vpn])]
         if part:
             body += f'<section class="box"><h2>{e(title)}</h2><p>{e(hint)}</p><div class="grid">{"".join(part)}</div></section>'
-    if not sites:
+    if not sites and not apps:
         body += f'<p class="empty">{e(T("Вам ще не відкрито жодного сайту."))}</p>'
     body += portal_devices(st, user, e) + portal_requests(st, user, e) + portal_password(st, e)
     auth = f"https://{sso_portal_site(st) or 'auth'}.{DOMAIN}"
@@ -4632,6 +4636,54 @@ def oidc_who(st, c):
         else:
             subj.append(base)
     return subj, refused, everyone
+
+
+APP_URL = re.compile(r"https://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::\d{1,5})?(?:/[A-Za-z0-9._~!$&()*+,;=:@%/?-]*)?")
+
+
+def app_url(c):
+    """Where the application opens: the address given, or else the host it comes back to. Empty: Cloudflare Access, which is
+    not a page, and one that lives on somebody's own computer."""
+    if c.get("url") is not None:
+        return c["url"]
+    for r in c["redirects"]:
+        m = re.match(r"https://([^/?#]+)", r)
+        if m and not c.get("cloudflare") and m.group(1).split(":")[0] not in ("localhost", "127.0.0.1"):
+            return f"https://{m.group(1)}/"
+    return ""
+
+
+def parse_app_url(v):
+    v = (v or "").strip()
+    if v in ("", "none"):
+        return ""
+    return v if len(v) <= 300 and APP_URL.fullmatch(v) else die(T("Адреса застосунку: https://ім'я/шлях, або none"))
+
+
+def app_allows(st, c, user):
+    """May this user sign in to the application? The same answer as the policy given to Authelia."""
+    u = sso_users(st).get(user)
+    if not u or u.get("disabled"):
+        return False
+    if c.get("site"):
+        s = oidc_linked(st, c)
+        return grant_for(st, s, user) is not None if s else user_role(u) == "admin"
+    allow = c.get("allow") or []
+    return not allow or user in allow or any(f"group:{g}" in allow for g in user_groups(u))
+
+
+def portal_apps(st, user):
+    """Applications on the user's page: those they may sign in to and that have an address."""
+    if not oidc_on(st):
+        return []
+    out = []
+    for cid, c in oidc_clients(st).items():
+        url = app_url(c)
+        if url and app_allows(st, c, user):
+            host = re.match(r"https://([^/?#:]+)", url).group(1).lower()
+            own = st["sites"].get(host[:-len(DOMAIN) - 1]) if host.endswith("." + DOMAIN) else None
+            out.append({"id": cid, "name": c.get("name") or cid, "url": url, "host": host, "vpn": bool(own) and not own.get("public")})
+    return sorted(out, key=lambda x: x["name"].lower())
 
 
 def oidc_policy(st, c):
@@ -5034,7 +5086,8 @@ def oidc_client_view(st, cid):
     s = oidc_linked(st, c)
     grants = site_grants(s) if s else {}
     hosts = {urlsplit(x).hostname for x in c["redirects"]}
-    return {"id": cid, "name": c.get("name") or cid, "redirects": c["redirects"], "public": bool(c.get("public")),
+    return {"id": cid, "name": c.get("name") or cid, "url": app_url(c), "url_own": c.get("url") is not None,
+            "who": [n for n in sorted(sso_users(st)) if app_allows(st, c, n)], "redirects": c["redirects"], "public": bool(c.get("public")),
             "site": c.get("site") or "", "everyone": oidc_who(st, c)[2],
             # an SSO site at the same address: most likely the site of this application
             "suggest": "" if c.get("site") else next((n for n, x in sorted(st["sites"].items())
@@ -5140,6 +5193,8 @@ def cmd_oidc_client_add(a):
             oidc_link(st, c, a.site)
         if a.cloudflare:
             c["cloudflare"] = True
+        if a.url:
+            c["url"] = parse_app_url(a.url)
         if secret:
             c["hash"] = hash_password(secret)
             c["auth_method"] = a.auth_method or OIDC_AUTH_METHODS[0]
@@ -5171,6 +5226,12 @@ def cmd_oidc_client_set(a):
         if a.title is not None:
             c["name"] = clean_note(a.title) or a.id
             msgs.append(T("назва"))
+        if a.url is not None:
+            if a.url == "auto":
+                c.pop("url", None)
+            else:
+                c["url"] = parse_app_url(a.url)
+            msgs.append(T("адреса: {0}", app_url(c) or "-"))
         if a.redirect:
             c["redirects"] = parse_redirects(",".join(a.redirect))
             msgs.append(T("адреси повернення"))
@@ -10157,6 +10218,7 @@ def main():
         q = oc.add_parser(verb, help=T("додати; секрет покажеться один раз") if verb == "add" else T("змінити"))
         q.add_argument("id")
         q.add_argument("--name", dest="title", help=T("назва для показу"))
+        q.add_argument("--url", help=T("адреса, за якою застосунок відкривається з головної; none — не показувати, auto — з адреси повернення"))
         q.add_argument("--redirect", action="append", metavar="URL",
                        help=T("адреса повернення застосунку (https://...); кілька через кому або кількома прапорцями"))
         q.add_argument("--cloudflare", metavar=T("КОМАНДА"),

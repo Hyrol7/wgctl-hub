@@ -897,6 +897,8 @@ def opt(name, value):
 # words with an apostrophe, for f-strings in single quotes
 W_NAME, W_SHOWN, W_MORE_GROUPS, W_EMAIL = T("Ім'я"), T("Ім'я для показу"), T("Ще групи (через кому, необов'язково)"), T("Email (необов'язково)")
 W_UNTIL = T("Діє до (необов'язково)")
+W_APP_URL = T("Адреса застосунку (необов'язково)")
+W_SCOPES = T("Scopes: openid profile email groups. PKCE (S256) обов'язковий. Застосунок отримує логін (preferred_username), ім'я, email і групи.")
 W_SITE_AS, W_SVC_AS = T("Сайт відкриватиметься як ім'я.{0}", DOMAIN), T("Підключення: ім'я.{0}:порт", DOMAIN)
 
 SSO_ROLE_NAMES = ("admin", "user", "viewer")
@@ -1575,8 +1577,6 @@ class H(http.server.BaseHTTPRequestHandler):
             elif path == "/access/apply" and method == "POST":
                 return self.access_apply(s, f)
             elif path == "/apps":
-                if method != "POST":
-                    raise Redirect("/settings#sso")
                 body = self.page_apps(s, method, f)
             elif ma:
                 body = self.page_app(s, ma.group(1), method, f)
@@ -1651,7 +1651,7 @@ class H(http.server.BaseHTTPRequestHandler):
     NAV = (T("Мережа"), ("home", "/", "layout-dashboard", T("Огляд")), ("locations", "/locations", "router", T("Локації")),
            ("keys", "/keys", "key", T("Ключі WG")),
            T("Доступ"), ("sites", "/sites", "world", T("Сайти")), ("services", "/services", "plug-connected", T("Сервіси")),
-           ("users", "/users", "users", T("Користувачі SSO")), ("access", "/access", "lock-access", T("Доступи")),
+           ("users", "/users", "users", T("Користувачі SSO")), ("apps", "/apps", "apps", T("Застосунки")), ("access", "/access", "lock-access", T("Доступи")),
            ("requests", "/requests", "inbox", T("Запити")),
            T("Система"), ("activity", "/activity", "chart-bar", T("Активність")), ("log", "/log", "history", T("Журнал")), ("settings", "/settings", "settings", T("Налаштування")))
     # the bar at the bottom of a phone; the rest is in the menu
@@ -3967,14 +3967,15 @@ class H(http.server.BaseHTTPRequestHandler):
         out += [{"t": t, "u": u, "k": T("налаштування")} for u, t in self.SETTINGS_TABS]
         out.append({"t": T("Видати ключ"), "u": "/keys#new", "k": T("дія")})
         out.append({"t": T("Оновлення wgctl"), "u": "/update", "k": T("налаштування")})
-        prefetch(("list",), ("site", "list"), ("location", "list"), ("tcp", "list"), ("sso", "user", "list"))
+        prefetch(("list",), ("site", "list"), ("location", "list"), ("tcp", "list"), ("sso", "user", "list"), ("sso", "oidc"))
         for args, conv in ((("list",), lambda x: [{"t": c["name"], "u": f"/c/{c['name']}", "k": T("ключ"), "d": c.get("note") or ""}
                                                 for c in x if c["status"] != "revoked"]),
                            (("site", "list"), lambda x: [{"t": c["name"], "u": f"/s/{c['name']}", "k": T("сайт"), "d": c.get("host", "")} for c in x]),
                            (("location", "list"), lambda x: [{"t": c.get("title") or c["name"], "u": f"/l/{c['name']}", "k": T("локація")} for c in x]
                             + [{"t": v["title"], "u": f"/l/{c['name']}/{v['name']}", "k": T("пристрій локації")} for c in x for v in c.get("devices") or []]),
                            (("tcp", "list"), lambda x: [{"t": c["name"], "u": f"/t/{c['name']}", "k": T("сервіс")} for c in x["services"]]),
-                           (("sso", "user", "list"), lambda x: [{"t": c["display"], "u": f"/users/{c['name']}", "k": T("користувач"), "d": c["name"]} for c in x])):
+                           (("sso", "user", "list"), lambda x: [{"t": c["display"], "u": f"/users/{c['name']}", "k": T("користувач"), "d": c["name"]} for c in x]),
+                           (("sso", "oidc"), lambda x: [{"t": c["name"], "u": f"/apps/{c['id']}", "k": T("застосунок"), "d": c["id"]} for c in x["clients"]])):
             try:
                 out += conv(wgj(*args))
             except (RuntimeError, ValueError, KeyError, TypeError):
@@ -5633,7 +5634,7 @@ class H(http.server.BaseHTTPRequestHandler):
         facts = [(T("{0} з {1}", len(users) - len(groups["off"]), len(users)), T("можуть входити")), (len(groups["week"]), T("входили за 7 днів")),
                  (len(groups["mfa"]), T("з другим фактором")), (len({k for u in users for k in u["keys"]}), T("ключів призначено"))] if own and users else None
         hero = self.hero(T("Користувачі SSO"), lead, (f'<a class="btn" data-tone="add" href="#add">{icon("plus")}{T("Додати користувача")}</a>' if own else "") +
-                         T("<a class=\"btn\" data-variant=\"outline\" href=\"/settings#sso\">Застосунки (OIDC)</a>"), facts)
+                         f'<a class="btn" data-variant="outline" href="/apps">{T("Застосунки")}</a>', facts)
         if not own:
             return self.layout(s, T("Користувачі SSO"), hero, T("<section><div class=\"panel\"><p>Щоб створювати користувачів і змінювати паролі тут, перенесіть наявних користувачів Authelia під керування панелі. Їхні паролі й другий фактор збережуться.</p><form method=\"post\" class=\"row\">{0}<button class=\"btn\" data-tone=\"info\" name=\"act\" value=\"import\">Перенести користувачів</button></form></div></section>", self.csrf(s)), "users")
         if users:
@@ -5745,6 +5746,7 @@ class H(http.server.BaseHTTPRequestHandler):
         other = lambda c: [o for o in c.get("owners", []) if o != name]
         ktogs = "".join(f'<label class="tog"><input type="checkbox" name="key" value="{e(c["name"])}"{" checked" if c["name"] in u["keys"] else ""}>'
                         f'<span>{e(c["name"])}' + (T(" · зараз {0}", e(", ".join(other(c)))) if other(c) else "") + "</span></label>" for c in clients)
+        alinks = "".join(f'<a class="mm all" href="/apps/{e(x["id"])}">{e(x["name"])}</a>' for x in u["apps"])
         href, extra = e("/access?" + urllib.parse.urlencode({"tab": "users", "q": name})), [g for g in u["groups"] if g not in SSO_ROLE_NAMES]
         remove = T("Видалити користувача")
         body = self.group(
@@ -5765,6 +5767,8 @@ class H(http.server.BaseHTTPRequestHandler):
                       (f'<div class="table-container"><table class="table" data-sort><thead><tr><th>{T("Сайт")}</th><th>{T("Групи")}</th>'
                        f'<th>{T("Призначення")}</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>') if rows else
                       f'<p class="muted">{T("Немає жодного сайту з SSO, куди він може зайти.")}</p>', self.go(href, T("Змінити"))),
+            self.card(T("Застосунки"), T("Сервіси поза VPN, куди ця людина входить тим самим логіном."),
+                      f'<div class="mms">{alinks}</div>') if u["apps"] else "",
             self.card(T("Ключі WG"), T("Пристрої цієї людини: їхні сайти видно на її головній сторінці."), f'<div class="lines">{klines}</div>' if klines else f'<p class="muted">{T("Жодного.")}</p>',
                       self.go("#keys", T("Змінити")) if ktogs else ""),
             self.modal("keys", T("Ключі WG"), f'<form method="post">{cs}<input type="hidden" name="act" value="keys"><input type="hidden" name="cand" value="{",".join(c["name"] for c in clients)}">'
@@ -5848,10 +5852,11 @@ class H(http.server.BaseHTTPRequestHandler):
             elif a == "add":
                 cid = str(f.get("id", "")).strip().lower()
                 if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", cid):
-                    self.flash(s, "bad", T("ID застосунку: малі латинські літери, цифри, _ і -"))
-                    raise Redirect("/settings#sso")
+                    return self.app_refused(s, T("ID застосунку: малі латинські літери, цифри, _ і -"), f)
                 kind = f.get("kind")
                 args = ["sso", "oidc", "client", "add", cid, opt("name", f.get("name", "") or cid), self.allow_arg(f)]
+                if str(f.get("url", "")).strip():
+                    args.append(opt("url", str(f["url"]).strip()))
                 if kind == "cloudflare":
                     args.append(opt("cloudflare", str(f.get("team", "")).strip()))
                 elif kind == "public":
@@ -5861,9 +5866,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 if rc == 0:
                     self.flash(s, "ok keep", " ".join(x.strip() for x in out.strip().splitlines()[:3]))
                     raise Redirect(f"/apps/{cid}")
-                self.flash(s, "bad", err or T("Помилка"))
-            raise Redirect("/settings#sso")
-        raise Redirect("/settings#sso")
+                return self.app_refused(s, err, f)
+            raise Redirect("/settings#sso" if a in ("look", "look_reset") else "/apps")
+        return self.apps_list(s)
 
     def look_part(self, s):
         """The sign-in page of Authelia: the theme and the logo are all it lets change."""
@@ -5884,44 +5889,94 @@ class H(http.server.BaseHTTPRequestHandler):
                 + T("<p class=\"small muted\">Кольори, розташування й тексти сторінки входу Authelia змінювати не дає. {0}</p>", again(sso))
                 + f'<div class="row"><button class="btn" name="act" value="look">{T("Зберегти")}</button>{reset}{go}</div></form></div></section>')
 
-    def apps_parts(self, s):
-        """OIDC applications: a part of Settings → SSO. Every form posts to /apps."""
+    def app_refused(self, s, err, f):
+        hero = self.hero(T("Новий застосунок"), T("Сервіс поза VPN зі входом через SSO."), crumb=f'<a href="/apps">{T("Застосунки")}</a>')
+        return self.layout(s, T("Новий застосунок"), hero, self.refused(s, err, self.app_form(s, wgj("sso"), f)), "apps")
+
+    def app_who(self, c):
+        """Whom an application lets in, as chips."""
+        if c["site"]:
+            return f'<a class="mm all" href="/s/{e(c["site"])}">{T("як до сайту {0}", e(c["site"]))}</a>'
+        if not c["allow"]:
+            return f'<span class="mm all">{T("усі користувачі")}</span>'
+        chip = lambda w: f'<span class="mm all">{e(T("група {0}", w[6:]))}</span>' if w.startswith("group:") else f'<a class="mm all" href="/users/{e(w)}">{e(w)}</a>'
+        return "".join(chip(w) for w in c["allow"][:4]) + (f'<a class="mm all" href="/apps/{e(c["id"])}">{T("ще {0}", len(c["allow"]) - 4)}</a>' if len(c["allow"]) > 4 else "")
+
+    def app_kind(self, c):
+        return "Cloudflare" if c["cloudflare"] else T("без секрету") if c["public"] else T("із секретом")
+
+    def app_form(self, s, sso, f):
+        """A new application; after a refusal with what was written."""
+        g, kind = (lambda k: e(str(f.get(k, "")))), f.get("kind")
+        pick = lambda v, name, about: (f'<label class="kind"><input type="radio" name="kind" value="{v}"{" checked" if v == (kind or "secret") else ""}>'
+                                       f'<span><b>{name}</b><small>{about}</small></span></label>')
+        allow = f.get("allow", [])
+        return (f'<form method="post" action="/apps" class="apf">{self.csrf(s)}<input type="hidden" name="act" value="add">'
+                f'<div class="g2"><div><label class="f" for="an">{T("Назва")}</label><input type="text" id="an" name="name" maxlength="80" value="{g("name")}"></div>'
+                f'<div><label class="f" for="ai">ID (client_id)</label><input type="text" id="ai" name="id" required maxlength="32" pattern="[a-z0-9][a-z0-9_\\-]*" autocapitalize="none" autocomplete="off" spellcheck="false" value="{g("id")}"></div></div>'
+                f'<fieldset><legend class="f">{T("Тип")}</legend><div class="kinds r3">'
+                + pick("secret", T("Із сервером"), T("зберігає секрет на своєму сервері")) + pick("public", T("Без сервера"), T("сайт у браузері або мобільний, без секрету"))
+                + pick("cloudflare", "Cloudflare", T("вхід для Cloudflare Access")) + "</div></fieldset>"
+                f'<div class="if-cf"><label class="f" for="at">{T("Команда Cloudflare Zero Trust")}</label><input type="text" id="at" name="team" maxlength="63" placeholder="myteam" autocapitalize="none" spellcheck="false" value="{g("team")}"></div>'
+                f'<div class="if-app"><label class="f" for="ar">{T("Адреси повернення (redirect URI), кожна з нового рядка")}</label><textarea id="ar" name="redirects" rows="2" maxlength="2000" placeholder="https://app.example.com/oauth/callback">{g("redirects")}</textarea></div>'
+                + self.app_url_field(g("url")) + self.app_site_field(None, sso)
+                + f'<div class="if-list"><label class="f">{T("Власний список")}</label><div class="togs">{self.app_allow_togs({allow} if isinstance(allow, str) else set(allow), sso)}</div><p class="hint">{T("Нічого не позначено: усі користувачі SSO.")}</p></div>'
+                f'<p class="hint">{T("Секрет застосунку покажеться один раз.")} {again(sso)}</p>'
+                f'<div class="row"><button class="btn" data-tone="add">{T("Додати застосунок")}</button></div></form>')
+
+    @staticmethod
+    def app_url_field(v):
+        return (f'<label class="f" for="au">{W_APP_URL}</label><input type="text" id="au" name="url" maxlength="300" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://app.example.com/" value="{v}">'
+                f'<p class="hint">{T("Звідси застосунок відкривається з головної сторінки. Порожньо: адреса сервера, куди він повертає людину.")}</p>')
+
+    def apps_list(self, s):
         prefetch(("sso",), ("sso", "oidc"))
         sso, o = wgj("sso"), wgj("sso", "oidc")
-        cs = self.csrf(s)
-        lead = T("Сайти й застосунки поза VPN (через Cloudflare Access або власний вхід OIDC) пускають користувачів SSO через Authelia: ті самі логіни, ролі й правила другого фактора.")
-        parts = [f'<p class="muted">{lead}</p>']
-        note = f'<p class="small muted">{again(sso)}</p>'
-        if not o["managed"]:
-            parts.append(T("<section><div class=\"panel\"><p>Спершу перенесіть користувачів SSO під керування панелі (розділ «Користувачі»).</p></div></section>"))
-        elif not o["enabled"]:
-            warn = "" if o["portal_site"] else T("<div class=\"note warn\">Немає сайту зі сторінкою входу SSO: OIDC працює через нього.</div>")
-            parts.append(T("<section data-m=\"edit\"><h2>Вимкнено</h2><div class=\"panel\">{0}<p>Після ввімкнення Authelia стане постачальником входу OpenID Connect: ключі підпису створюються самі, застосунки додаються нижче.</p>{1}<form method=\"post\" action=\"/apps\" class=\"row\">{2}{3}<button class=\"btn\" data-tone=\"add\" name=\"act\" value=\"oidc_on\">Увімкнути OIDC</button></form></div></section>", warn, note, cs, self.code_field("oc")))
-        else:
-            if o["portal_site"] and not o["portal_public"]:
-                parts.append(T("<section><div class=\"note warn\">Сторінка входу {0} доступна лише через VPN: застосунки й Cloudflare поза VPN до неї не дістануться. Зробіть сайт {0} публічним.</div></section>", e(o["portal_site"])))
-            cards = "".join(
-                f'<a class="k" href="/apps/{e(c["id"])}"><div class="nm">{e(c["name"])}</div>'
-                f'<div class="lf"><span>{e(c["id"])}</span><span>{e(", ".join(c["allow"]) or T("усі користувачі"))}</span></div>'
-                f'<div class="pills"><span class="pill">{e("Cloudflare Access" if c["cloudflare"] else (T("публічний") if c["public"] else T("з секретом")))}</span>'
-                + "".join(f'<span class="pill">{e(urllib.parse.urlsplit(r).hostname or r)}</span>' for r in c["redirects"][:2]) +
-                '</div></a>' for c in o["clients"])
-            parts.append(f'<section><div class="keys">{cards or T("<p class=muted>Застосунків ще немає.</p>")}</div></section>')
-            parts.append(T("<section><h2>Дані для налаштування застосунку</h2><div class=\"panel\">{0}<p class=\"small muted\">Scopes: openid profile email groups. PKCE (S256) обов'язковий. Застосунок отримує логін (preferred_username), ім'я, email і групи, серед них роль: admin, user або viewer.</p></div></section>", self.endpoints_block(o["endpoints"])))
-            parts.append(f'<p class="only-js"><a class="btn" data-tone="add" href="#add">{icon("plus")}{T("Додати застосунок")}</a></p>')
-            parts.append(T("<section data-m=\"add\" id=\"add\"><h2>Додати застосунок</h2><div class=\"panel\"><form method=\"post\" action=\"/apps\">{0}<input type=\"hidden\" name=\"act\" value=\"add\">\n<div class=\"g2\"><div><label class=\"f\" for=\"ai\">ID (client_id)</label><input type=\"text\" id=\"ai\" name=\"id\" required maxlength=\"32\" pattern=\"[a-z0-9][a-z0-9_\\-]*\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\"></div>\n<div><label class=\"f\" for=\"an\">Назва</label><input type=\"text\" id=\"an\" name=\"name\" maxlength=\"80\"></div>\n<div><label class=\"f\" for=\"ak\">Тип</label><select id=\"ak\" name=\"kind\"><option value=\"cloudflare\">Cloudflare Access (Zero Trust)</option><option value=\"secret\">Застосунок із сервером (секрет)</option><option value=\"public\">Застосунок без сервера: SPA, мобільний (без секрету)</option></select></div>\n<div><label class=\"f\" for=\"at\">Команда Cloudflare Zero Trust (для Cloudflare Access)</label><input type=\"text\" id=\"at\" name=\"team\" maxlength=\"63\" placeholder=\"myteam\" autocapitalize=\"none\" spellcheck=\"false\"></div></div>\n<label class=\"f\" for=\"ar\">Адреси повернення (redirect URI), кожна з нового рядка; для Cloudflare не потрібні</label><textarea id=\"ar\" name=\"redirects\" rows=\"3\" maxlength=\"2000\" placeholder=\"https://app.example.com/oauth/callback\"></textarea>\n{3}<label class=\"f\">Власний список</label><div class=\"togs\">{1}</div><p class=\"small muted\">Нічого не позначено: усі користувачі SSO. Другий фактор питається в тих, кому його ввімкнено в картці користувача.</p>\n<p class=\"small muted\">Секрет застосунку покажеться один раз.</p>{2}\n<div class=\"row\"><button class=\"btn\" data-tone=\"add\">Додати</button></div></form></div></section>", cs, self.app_allow_togs(set(), sso), note, self.app_site_field(None, sso)))
-            parts.append(T("<section data-m=\"edit\"><h2>Вимкнути OIDC</h2><div class=\"panel\"><p class=\"small muted\">Застосунки більше не зможуть входити через Authelia. Налаштування застосунків збережуться.</p><form method=\"post\" action=\"/apps\" class=\"row\">{0}<button class=\"btn\" data-tone=\"bad\" data-variant=\"destructive\" name=\"act\" value=\"oidc_off\" data-confirm=\"{1}\">Вимкнути OIDC</button></form></div></section>", cs, e(T("Вимкнути OIDC для всіх застосунків?"))))
-        return parts
+        title, cs, note, apps = T("Застосунки"), self.csrf(s), again(sso), o["clients"]
+        lead = T("Сервіси поза VPN, які пускають тими самими логінами SSO.")
+        if not o["managed"] or not o["enabled"]:
+            warn = "" if o["portal_site"] else f'<div class="note warn">{T("Немає сайту зі сторінкою входу SSO: вхід у застосунки працює через нього.")}</div>'
+            body = (f'<p>{T("Спершу перенесіть користувачів SSO під керування панелі.")}</p><div class="row"><a class="btn" data-tone="info" href="/users">{T("Користувачі SSO")}</a></div>' if not o["managed"] else
+                    f'<p>{T("Після ввімкнення Authelia стане постачальником входу OpenID Connect: ключі підпису створяться самі, далі можна додавати застосунки.")} {note}</p>'
+                    f'<form method="post" action="/apps" class="row">{cs}{self.code_field("oc")}<button class="btn" data-tone="add" name="act" value="oidc_on">{T("Увімкнути OIDC")}</button></form>')
+            return self.layout(s, title, self.hero(title, lead, chip=T("Вимкнено"), chip_cls="s-idle"), f'<section>{warn}<div class="panel">{body}</div></section>', "apps")
+        acts = (f'<a class="btn" data-tone="add" href="#add">{icon("plus")}{T("Додати застосунок")}</a>'
+                f'<a class="btn" data-variant="outline" href="#connect">{T("Дані для підключення")}</a>')
+        who = {n for c in apps for n in c["who"]}
+        facts = [(len(apps), T("застосунки")), (len(who), T("людей можуть входити")), (sum(bool(c["url"]) for c in apps), T("на головній сторінці")),
+                 (sum(bool(c["site"]) for c in apps), T("доступ як у сайту"))] if apps else None
+        warn = (f'<div class="note warn">{T("Сторінка входу {0} доступна лише через VPN: застосунки й Cloudflare поза VPN до неї не дістануться. Зробіть сайт {0} публічним.", e(o["portal_site"]))}</div>'
+                if o["portal_site"] and not o["portal_public"] else "")
+        flt = self.flt(groups := {"": apps, "site": [c for c in apps if c["site"]], "own": [c for c in apps if not c["site"]], "hidden": [c for c in apps if not c["url"]]})
+        rows = "".join(
+            f'<tr data-href="/apps/{e(c["id"])}"><td><a href="/apps/{e(c["id"])}"><b>{e(c["name"])}</b></a><small class="mono">{e(c["id"])}</small></td>'
+            + (f'<td><a class="mono" href="{e(c["url"])}" target="_blank" rel="noopener">{e(urllib.parse.urlsplit(c["url"]).hostname or c["url"])}</a></td>' if c["url"] else
+               f'<td><span class="muted">{T("не показується")}</span></td>')
+            + f'<td><span class="pill">{self.app_kind(c)}</span></td><td data-s="{len(c["who"])}"><div class="mms">{self.app_who(c)}</div></td><td>{len(c["who"])}</td></tr>' for c in groups[flt])
+        heads = "".join(f"<th>{x}</th>" for x in (T("Застосунок"), T("Адреса"), T("Тип"), T("Хто входить"), T("Людей")))
+        lst = (self.bar(self.flt_links("/apps", flt, [("", T("Усі"), len(apps)), ("site", T("Як у сайту"), len(groups["site"])), ("own", T("Власний список"), len(groups["own"])),
+                                                      ("hidden", T("Не на головній"), len(groups["hidden"]))]), self.find(T("Знайти застосунок"), len(apps)))
+               + f'<div class="panel flush"><div class="table-container"><table class="table locs aps" data-sort><thead><tr>{heads}</tr></thead><tbody>{rows}</tbody></table></div></div>') if apps else \
+            f'<p class="muted">{T("Застосунків ще немає. Додайте перший: наприклад, Gitea, Outline або вхід для Cloudflare Access.")}</p>'
+        off = T("Вимкнути OIDC")
+        body = (f"<section>{warn}{lst}</section>" + self.modal("add", T("Новий застосунок"), self.app_form(s, sso, {}))
+                + self.modal("connect", T("Дані для підключення"), f'<p>{T("Впишіть це в налаштуваннях застосунку. Client ID і секрет у кожного свої.")}</p>{self.endpoints_block(o["endpoints"])}'
+                             f'<p class="hint">{W_SCOPES}</p>')
+                + self.group(T("Керування"), T("Вхід для всіх застосунків одразу."), self.card(off, T("Застосунки більше не зможуть входити через Authelia. Налаштування застосунків збережуться.") + " " + note, "",
+                             f'<form method="post" action="/apps">{cs}<button class="btn" data-tone="bad" data-size="sm" name="act" value="oidc_off" data-confirm="{e(T("Вимкнути OIDC для всіх застосунків?"))}">{off}</button></form>')))
+        return self.layout(s, title, self.hero(title, lead, acts, facts), body, "apps")
 
     def page_app(self, s, cid, method, f):
         o = wgj("sso", "oidc")
         c = next((x for x in o["clients"] if x["id"] == cid), None)
         if not c:
-            return self.layout(s, cid, self.hero(T("Застосунок не знайдено")), "", "settings")
+            return self.layout(s, cid, self.hero(T("Застосунок не знайдено"), crumb=f'<a href="/apps">{T("Застосунки")}</a>'), "", "apps")
         if method == "POST":
             a = f.get("act")
             if a == "save":
                 args = ["sso", "oidc", "client", "set", cid, opt("name", f.get("name", "") or cid), self.allow_arg(f, bool(c["site"]))]
+                if "url" in f:
+                    args.append(opt("url", "none" if f.get("hide") else str(f["url"]).strip() or "auto"))
                 if not c["cloudflare"]:
                     args += self.redirect_args(f.get("redirects"))
                 elif str(f.get("team", "")).strip():
@@ -5940,32 +5995,52 @@ class H(http.server.BaseHTTPRequestHandler):
                     rc, out, err = wg("sso", "oidc", "client", "set", cid, "--new-secret")
                     self.flash(s, "ok keep" if rc == 0 else "bad", (out.strip().replace("\n", " ") if rc == 0 else err) or T("Готово"))
                 elif self.act(s, ["sso", "oidc", "client", "rm", cid], T("Застосунок {0} видалено. Він більше не пускає користувачів.", cid)):
-                    raise Redirect("/settings#sso")
+                    raise Redirect("/apps")
             raise Redirect(f"/apps/{cid}")
-        sso = wgj("sso")
-        cs = self.csrf(s)
-        kind = "Cloudflare Access" if c["cloudflare"] else (T("публічний, без секрету") if c["public"] else T("з секретом ({0})", c["auth_method"]))
-        hero = self.hero(c["name"], T("client_id {0}. Тип: {1}.", c["id"], kind), "",
-                         crumb=f'<a href="/settings">{T("Налаштування")}</a> / <a href="/settings#sso">SSO</a>')
-        team = next((urllib.parse.urlsplit(r).hostname.split(".")[0] for r in c["redirects"] if r.endswith(".cloudflareaccess.com/cdn-cgi/access/callback")), "")
+        sso, cs, ep = wgj("sso"), self.csrf(s), o["endpoints"]
+        names = {u["name"]: u["display"] for u in wgj("sso", "user", "list")}
+        acts = f'<a class="btn" data-variant="outline" href="{e(c["url"])}" target="_blank" rel="noopener">{T("Відкрити")}</a>' if c["url"] else ""
+        hero = self.hero(c["name"], T("client_id {0}.", c["id"]), acts, [
+            (len(c["who"]), T("людей можуть входити")), (T("так") if c["url"] else T("ні"), T("на головній сторінці")), (self.app_kind(c), T("тип"))],
+            crumb=f'<a href="/apps">{T("Застосунки")}</a>')
+        code = lambda k, act, words, tone, text: self.modal(k, words, f'<p>{text}</p><form method="post" class="row">{cs}{self.code_field(k + "-c", True)}<button class="btn" data-tone="{tone}" name="act" value="{act}">{words}</button></form>')
         if c["cloudflare"]:
-            where = T("<label class=\"f\" for=\"at\">Команда Cloudflare Zero Trust</label><input type=\"text\" id=\"at\" name=\"team\" maxlength=\"63\" value=\"{0}\" autocapitalize=\"none\" spellcheck=\"false\">", e(team))
-            howto = T("<section><h2>Налаштування в Cloudflare</h2><div class=\"panel\"><p>Zero Trust → Integrations → Identity providers → Add → OpenID Connect:</p><dl class=\"kv\"><dt>Name</dt><dd>Authelia</dd><dt>App ID</dt><dd class=\"mono\">{0}</dd><dt>Client secret</dt><dd>{1}</dd><dt>Auth URL</dt><dd class=\"mono\">{2}</dd><dt>Token URL</dt><dd class=\"mono\">{3}</dd><dt>Certificate URL</dt><dd class=\"mono\">{4}</dd><dt>PKCE</dt><dd>{5}</dd><dt>OIDC Claims</dt><dd class=\"mono\">preferred_username, groups</dd></dl><p class=\"small muted\">Потім у застосунку Access (Access → Applications) виберіть цей вхід і задайте правила, наприклад група admin чи user із claim groups.</p></div></section>",
-                      e(c["id"]), T("показаний при створенні (або видайте новий нижче)"), e(o["endpoints"].get("authorization", "")),
-                      e(o["endpoints"].get("token", "")), e(o["endpoints"].get("jwks", "")), T("увімкнути"))
+            team = next((urllib.parse.urlsplit(r).hostname.split(".")[0] for r in c["redirects"] if r.endswith(".cloudflareaccess.com/cdn-cgi/access/callback")), "")
+            where = f'<label class="f" for="at">{T("Команда Cloudflare Zero Trust")}</label><input type="text" id="at" name="team" maxlength="63" value="{e(team)}" autocapitalize="none" spellcheck="false">'
+            howto = self.card(T("Налаштування в Cloudflare"), "Zero Trust → Integrations → Identity providers → Add → OpenID Connect", self.pairs((
+                ("Name", "Authelia", 0), ("App ID", c["id"], 1), ("Client secret", T("показаний при створенні"), 0), ("Auth URL", ep.get("authorization", ""), 1), ("Token URL", ep.get("token", ""), 1),
+                ("Certificate URL", ep.get("jwks", ""), 1), ("PKCE", T("увімкнути"), 0), ("OIDC Claims", "preferred_username, groups", 1)))
+                + f'<p class="hint">{T("Потім у застосунку Access (Access → Applications) виберіть цей вхід і задайте правила, наприклад група admin чи user із claim groups.")}</p>')
         else:
-            where = T("<label class=\"f\" for=\"ar\">Адреси повернення (redirect URI), кожна з нового рядка</label><textarea id=\"ar\" name=\"redirects\" rows=\"3\" maxlength=\"2000\">{0}</textarea>", e("\n".join(c["redirects"])))
-            howto = T("<section><h2>Дані для застосунку</h2><div class=\"panel\">{0}<dl class=\"kv\"><dt>client_id</dt><dd class=\"mono\">{1}</dd><dt>Scopes</dt><dd class=\"mono\">openid profile email groups</dd><dt>PKCE</dt><dd>S256</dd></dl></div></section>", self.endpoints_block(o["endpoints"]), e(c["id"]))
-        am = "" if c["public"] else T("<label class=\"f\" for=\"am\">Як застосунок передає секрет</label><select id=\"am\" name=\"auth_method\">{0}</select>", "".join(
-            f'<option value="{m}"{" selected" if m == c["auth_method"] else ""}>{m}</option>' for m in ("client_secret_basic", "client_secret_post")))
-        sec = "" if c["public"] else f'<button class="btn" data-tone="warn" data-variant="outline" name="act" value="secret">{T("Видати новий секрет")}</button>'
-        own = (T("<p class=\"small muted\">Щоб задати власний список, виберіть його й збережіть: спершу застосунок лишить тих, хто має доступ зараз.</p>") if c["site"] else
-               f'<label class="f">{T("Власний список")}</label><div class="togs">{self.app_allow_togs(set(c["allow"]), sso)}</div>'
-               + T("<p class=\"small muted\">Нічого не позначено: усі користувачі SSO.</p>"))
-        body = howto + T("<section data-m=\"edit\"><h2>Налаштування</h2><div class=\"panel\"><form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<label class=\"f\" for=\"an\">Назва</label><input type=\"text\" id=\"an\" name=\"name\" maxlength=\"80\" value=\"{1}\">\n{2}{3}\n{8}{4}<p class=\"small muted\">Другий фактор питається в тих, кому його ввімкнено в картці користувача. {9}</p>\n<div class=\"row\"><button class=\"btn\">Зберегти</button></div></form></div></section>\n<section data-m=\"edit\"><h2>Безпека</h2><div class=\"panel\"><p class=\"small muted\">Новий секрет одразу замінює старий: застосунок перестане входити, доки ви не впишете новий. Потрібен код із застосунку.</p><form method=\"post\" class=\"row\">{0}{5}{6}<button class=\"btn\" data-tone=\"bad\" data-variant=\"destructive\" name=\"act\" value=\"delete\" data-confirm=\"{7}\">Видалити застосунок</button></form></div></section>",
-                         cs, e(c["name"]), where, am, own, self.code_field("ac"), sec,
-                         e(T("Видалити застосунок {0}? Він більше не зможе пускати користувачів.", c["id"])), self.app_site_field(c, sso), again(sso))
-        return self.layout(s, c["name"], hero, body, "settings")
+            where = f'<label class="f" for="ar">{T("Адреси повернення (redirect URI), кожна з нового рядка")}</label><textarea id="ar" name="redirects" rows="3" maxlength="2000">{e(chr(10).join(c["redirects"]))}</textarea>'
+            howto = self.card(T("Дані для застосунку"), T("Впишіть це в налаштуваннях застосунку."), self.pairs((
+                ("Client ID", c["id"], 1), ("Client secret", "" if c["public"] else T("показаний при створенні"), 0), (T("Видавець (issuer)"), ep.get("issuer", ""), 1), ("Discovery", ep.get("discovery", ""), 1),
+                ("Auth URL", ep.get("authorization", ""), 1), ("Token URL", ep.get("token", ""), 1), ("Userinfo", ep.get("userinfo", ""), 1), ("JWKS", ep.get("jwks", ""), 1),
+                ("Scopes", "openid profile email groups", 1), ("PKCE", "S256", 0))))
+        am = "" if c["public"] else (f'<label class="f" for="am">{T("Як застосунок передає секрет")}</label><select id="am" name="auth_method">' + "".join(
+            f'<option value="{m}"{" selected" if m == c["auth_method"] else ""}>{m}</option>' for m in ("client_secret_basic", "client_secret_post")) + "</select>")
+        own = (f'<p class="hint">{T("Щоб задати власний список, виберіть його й збережіть: спершу застосунок лишить тих, хто має доступ зараз.")}</p>' if c["site"] else
+               f'<label class="f">{T("Власний список")}</label><div class="togs">{self.app_allow_togs(set(c["allow"]), sso)}</div><p class="hint">{T("Нічого не позначено: усі користувачі SSO.")}</p>')
+        hide = f'<label class="check"><input type="checkbox" name="hide" value="1"{"" if c["url"] or not c["url_own"] else " checked"}>{T("Не показувати на головній сторінці")}</label>'
+        form = (f'<form method="post">{cs}<input type="hidden" name="act" value="save"><label class="f" for="an">{T("Назва")}</label><input type="text" id="an" name="name" maxlength="80" value="{e(c["name"])}">'
+                + self.app_url_field(e(c["url"] if c["url_own"] else "")) + hide + where + am + self.app_site_field(c, sso) + own
+                + f'<p class="hint">{again(sso)}</p><div class="row"><button class="btn">{T("Зберегти")}</button></div></form>')
+        people = "".join(f'<a class="mm all" href="/users/{e(n)}">{e(names.get(n, n))}</a>' for n in c["who"])
+        fresh, remove = T("Видати новий секрет"), T("Видалити застосунок")
+        body = self.group(T("Доступ"), T("Хто може входити. Другий фактор питається в тих, кому його ввімкнено."), self.card(
+            T("Хто входить"), T("Доступ такий самий, як до сайту {0}. Він змінюється на сторінці «Доступи».", e(c["site"])) if c["site"] else T("Власний список застосунку."),
+            f'<div class="mms">{people}</div>' if people else f'<p class="muted">{T("Нікому не відкрито.")}</p>',
+            self.go("/access?" + e(urllib.parse.urlencode({"tab": "users", "q": c["site"]})), T("Змінити")) if c["site"] else self.go("#edit", T("Змінити"))))
+        body += self.group(T("Підключення"), T("Що вписати в застосунку."), howto, self.card(
+            "Client secret", T("Новий секрет одразу замінює старий: застосунок перестане входити, доки ви не впишете новий."), "", self.go("#secret", fresh)) if not c["public"] else "",
+            code("secret", "secret", fresh, "warn", T("Секрет покажеться один раз. Старий перестане діяти одразу.") + " " + again(sso)) if not c["public"] else "")
+        body += self.group(T("Налаштування"), T("Назва, адреси й список людей."), self.card(T("Дані застосунку"), "", self.pairs((
+            (T("Назва"), c["name"], 0), (T("Адреса"), c["url"] or T("не показується на головній"), 1 if c["url"] else 0), (T("Адреси повернення"), ", ".join(c["redirects"]), 1),
+            (T("Передача секрету"), "" if c["public"] else c["auth_method"], 1), (T("Створено"), fmt_ts(c["created"]) if c["created"] else "", 0))), self.go("#edit", T("Змінити"))),
+            self.modal("edit", T("Дані застосунку"), form),
+            self.card(remove, T("Люди більше не зможуть входити в нього через SSO. Сам застосунок і його дані лишаться."), f'<div class="mms">{self.go("#remove", remove, "bad")}</div>'),
+            code("remove", "delete", remove, "bad", e(T("Видалити застосунок {0}? Він більше не зможе пускати користувачів.", c["id"]))))
+        return self.layout(s, c["name"], hero, body, "apps")
 
     def sso_block(self, s, site, sites):
         """Single sign-on of a site: on or off, what is needed for it to work, its roles and groups in a window."""
@@ -6635,7 +6710,7 @@ class H(http.server.BaseHTTPRequestHandler):
     SETTINGS_PARTS = {"panel": (T("Вхід"), T("Хто, звідки й на який час потрапляє в цю панель.")),
                       "keys": (T("Ключі"), T("Правила для всіх ключів WireGuard.")),
                       "notify": (T("Сповіщення"), T("Що хаб надсилає в Signal, кому й коли.")),
-                      "sso": ("SSO", T("Єдиний вхід: сторінки, які бачать користувачі, і застосунки OIDC.")),
+                      "sso": ("SSO", T("Єдиний вхід: сторінки, які бачать користувачі.")),
                       "vps": (T("Сервер"), T("Стан VPS, оновлення й резервні копії.")),
                       "lang": (T("Загальні"), T("Назва хаба й мова."))}
 
@@ -6650,12 +6725,11 @@ class H(http.server.BaseHTTPRequestHandler):
             state, care = self.vps_parts(s)
             b = self.group(T("Стан"), T("Служби й навантаження VPS."), *state) + (self.group(T("Обслуговування"), T("Оновлення та резервні копії."), *care) if care else "")
         elif k == "sso":
-            prefetch(("sso",), ("sso", "oidc"))
             try:
-                look, apps = self.look_part(s), "\n".join(self.apps_parts(s))
+                look = self.look_part(s)
             except (RuntimeError, ValueError, KeyError):
-                look, apps = "", f'<p class="muted">{T("SSO ще не налаштовано.")}</p>'
-            b = self.group(T("Сторінки"), T("Що користувачі бачать до входу й після нього."), self.portal_block(s) + look) + self.group(T("Застосунки"), T("Сервіси поза VPN, які пускають тими самими логінами."), apps)
+                look = f'<p class="muted">{T("SSO ще не налаштовано.")}</p>'
+            b = self.group(T("Сторінки"), T("Що користувачі бачать до входу й після нього."), self.portal_block(s) + look)
         elif k == "notify":
             prefetch(("notify", "show"), ("list",))
             b = self.notify_block(s)
