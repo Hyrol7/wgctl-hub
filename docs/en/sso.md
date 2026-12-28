@@ -69,7 +69,9 @@ sudo wgctl site set nas --sso on
 
 If a public site is behind SSO, the portal must be public too: `sudo wgctl site set auth --public on`.
 
-First sign-in: open the site, sign in with the password, add TOTP or a passkey. Until mail is set up, Authelia writes the one-time code for that to `/var/lib/authelia/notification.txt` (`sudo tail /var/lib/authelia/notification.txt`).
+First sign-in: open the site, sign in with the password, add TOTP or a passkey. Authelia asks for a one-time code for that. The hub sends it to the person in Signal at once: to the number in the SSO profile (`sudo wgctl sso user set anna --phone +380…` or *User details* in the panel), or else to the number of a key of theirs. Without a number, or when Signal does not work, the code is on the user's page in the panel for five minutes. The code itself never gets into the admin group, the journal or the log.
+
+The hub takes the codes from `/var/lib/authelia/notification.txt` (`notifier.filesystem`), and only for users managed by wgctl. If Authelia sends mail, the codes go by mail and the hub does not see them. To check the service: `systemctl status wgctl-code.path`.
 
 ## Users, access and the home page
 

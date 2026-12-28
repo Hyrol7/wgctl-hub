@@ -209,8 +209,9 @@ def test_report_hour(hub_en):
 def test_every_standard_text_knows_its_words(hub_en):
     info = json.loads(hub_en.run("notify", "show", "--json").stdout)
     for m in info["messages"]:
-        for w in re.findall(r"\{(\w+)\}", m["admin"] + m["owner"]):
-            assert w in info["words"] and w in m["words"], (m["key"], w)
+        for text, words in ((m["admin"], m["words"]), (m["owner"], m["words_owner"])):
+            for w in re.findall(r"\{(\w+)\}", text):
+                assert w in info["words"] and w in words, (m["key"], w)
         assert m["title"] and m["event"] in {e["key"] for e in info["events"]}
     hub_en.run("notify", "test", "--to", ADMINS[0], "--text", "off.off", "--owner", ok=False)
     setup_notify(hub_en)

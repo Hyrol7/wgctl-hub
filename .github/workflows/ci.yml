@@ -129,6 +129,19 @@ jobs:
           test -z "$(sudo ls -A /var/lib/private/wgctl-ask)"       # wgctl has taken it
           sudo systemd-analyze security --no-pager wgctl-ask.service | tail -1
           sudo systemd-analyze security --threshold=20 wgctl-ask.service
+      - name: A one-time code of Authelia is taken as soon as it is written
+        run: |
+          set -x
+          systemctl is-enabled wgctl-code.path
+          sudo wgctl sso user list --json | python3 -c 'import json, sys; print([u["name"] for u in json.load(sys.stdin)])'
+          sudo mkdir -p /var/lib/authelia
+          line=----------------------------------------
+          printf 'Recipient: {Anna anna@example.org}\nSubject: Confirm your identity\n\n%s\n\nKH6ZDWAA\n\n%s\n' "$line" "$line" | sudo tee /var/lib/authelia/notification.txt >/dev/null
+          sleep 4
+          sudo journalctl -u wgctl-code.service -b --no-pager -o cat | tail -5
+          test "$(systemctl show -p Result --value wgctl-code.service)" = success
+          sudo journalctl -u wgctl-code.service -b --no-pager -o cat | grep -q 'odes: \|кодів: '
+          systemctl is-active wgctl-code.path
       - name: The panel itself starts in its sandbox and serves the login page
         run: |
           set -x

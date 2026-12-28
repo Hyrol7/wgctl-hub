@@ -742,3 +742,4 @@ input[role=switch]:checked{background:var(--ok)}input[role=switch]:checked::afte
 .ask-code{display:none;margin-top:18px}.ask-code.on{display:block}form:has(input[name=g]:checked) .ask-code.on{display:none}form:has(input[name=g][value=admin]:checked) .ask-code{display:block!important}
 .rqd td small{display:block;margin-top:2px}.rqd td:last-child{max-width:340px;color:var(--soft);overflow-wrap:anywhere}
 @media (max-width:640px){.rq{grid-template-columns:1fr}.rq .acts{justify-content:stretch}.rq .acts>*{flex:1}.rq .acts .btn{width:100%;min-height:42px}.rqd :is(th,td):last-child{display:none}}
+div:has(>#uph){margin-bottom:12px}

@@ -39,7 +39,7 @@ fi
 
 say "Stopping services and timers"
 units=$(systemctl list-units --all --plain --no-legend 'wgctl-*' 2>/dev/null | awk '{print $1}')
-for u in vpnadmin.service wgctl-agent.socket wgctl-agent.service wgctl-ask.socket wgctl-ask.path wgctl-ask.service wgctl-monitor.timer wgctl-geo.timer wgctl-report.timer wgctl-backup.timer $units; do
+for u in vpnadmin.service wgctl-agent.socket wgctl-agent.service wgctl-ask.socket wgctl-ask.path wgctl-ask.service wgctl-code.path wgctl-monitor.timer wgctl-geo.timer wgctl-report.timer wgctl-backup.timer $units; do
   systemctl disable --now "$u" 2>/dev/null || true
 done
 if [ "$PURGE" = 1 ]; then
@@ -52,7 +52,7 @@ say "Removing programs, units and the old sudoers rule"
 rm -f /usr/local/sbin/wgctl /usr/local/sbin/vpnadmin /usr/local/sbin/wgctl-update /usr/local/sbin/wgctl-agent /usr/local/sbin/wgctl-ask
 rm -rf /usr/local/share/wgctl
 rm -f /etc/systemd/system/vpnadmin.service /etc/systemd/system/wgctl-*.service /etc/systemd/system/wgctl-*.timer /etc/systemd/system/wgctl-agent.socket \
-      /etc/systemd/system/wgctl-ask.socket /etc/systemd/system/wgctl-ask.path \
+      /etc/systemd/system/wgctl-ask.socket /etc/systemd/system/wgctl-ask.path /etc/systemd/system/wgctl-code.path \
       /etc/systemd/system/wgctl-tcp@.socket /etc/systemd/system/wgctl-tcp@.service
 rm -f /etc/sudoers.d/vpnadmin /etc/systemd/system/caddy.service.d/cloudflare.conf \
       /etc/systemd/system/caddy.service.d/hardening.conf

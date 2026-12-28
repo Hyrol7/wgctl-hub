@@ -111,6 +111,12 @@ ask_on() {
   systemctl try-restart wgctl-ask.service 2>/dev/null || true
 }
 
+# One-time codes of Authelia (1.27): sent to their owner in Signal, or shown in the panel, as soon as Authelia writes them.
+code_on() {
+  systemctl enable --now wgctl-code.path ||
+    warn "one-time codes for 2FA will come up to a minute late: systemctl status wgctl-code.path"
+}
+
 # the sudo rule of 1.11 and older: removed once the panel uses the agent; sudo is checked before and after
 SUDOERS=/etc/sudoers.d/vpnadmin
 drop_sudoers() {
@@ -149,6 +155,7 @@ if [ "$MODE" = upgrade ]; then
   install_files
   agent_on
   ask_on
+  code_on
   wgctl render
   systemctl restart vpnadmin 2>/dev/null || true
   drop_sudoers
@@ -184,6 +191,7 @@ else
 fi
 agent_on
 ask_on
+code_on
 drop_sudoers
 install -d /etc/systemd/system/caddy.service.d
 install -m 0644 "$SRC/templates/caddy-cloudflare.conf" /etc/systemd/system/caddy.service.d/cloudflare.conf

@@ -2,6 +2,10 @@
 
 ## 1.27.0
 
+- SSO: the one-time code a person needs to add TOTP or a passkey comes to them in Signal at once. Nobody has to read Authelia's file on the
+  VPS any more. An SSO user has a Signal number of their own; without one the number of their key is used, and without any number, or when
+  Signal does not work, the code is on the person's page in the panel for the five minutes it is valid. It never gets into the group, the log
+  or the journal.
 - Location page: the devices of the network are in an even table, and each one shows whether it may open the panel. Access is opened (with a code, after the address check) and closed right there.
 - TCP services (SSH, RDP, VNC) can be given to a whole location or to one device in it, not only to keys. A device gets a service only after
   the hub has seen its own address, and loses it when the address changes.

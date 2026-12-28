@@ -1,0 +1,9 @@
+[Unit]
+Description=wgctl: Authelia has written a one-time code
+
+[Path]
+PathChanged=/var/lib/authelia/notification.txt
+Unit=wgctl-code.service
+
+[Install]
+WantedBy=paths.target
