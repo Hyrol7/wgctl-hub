@@ -119,7 +119,7 @@ The Cloudflare token needs one more permission for this: **Zone → SSL and Cert
 
 **Access** in the panel menu shows who may open what. It is the only page where the access of a key, a location or a user is changed; the other pages show it and link here. It has three tabs:
 
-- **Keys and locations**: a table of keys, locations and their devices against sites and TCP services. A click on a cell gives or takes away access. "Auto" is given by itself (a public site is open to everyone, every admin key reaches a service with "SSH for admins"); point at it to see why. A key with "all sites" has a lock in its cells: a click closes just that site, a second click opens it again.
+- **Keys and locations**: a table of keys, locations and their devices against sites and TCP services. A click on a cell gives or takes away access. A device of a location gets a service only after its address is checked. "Auto" is given by itself (a public site is open to everyone, every admin key reaches a service with "SSH for admins"); point at it to see why. A key with "all sites" has a lock in its cells: a click closes just that site, a second click opens it again.
 - **SSO users**: users, SSO groups and "Everyone who signed in" against the sites with SSO. A click on a cell offers *none*, *as in the profile* or *own groups*: one group or several that this site receives. A grey cell means the access comes from a group or from "Everyone who signed in".
 - **Check access**: a user, a device (a key or "from the internet") and a site give the answer step by step: the network, the SSO groups, and whether the key belongs to the user.
 

@@ -3439,7 +3439,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 + self.answer_cell(x.get("health"), True)
                 + f'<td data-s="{x["port"]}"><b class="mono">:{x["port"]}</b><small class="mono brk">{e(x["host"])}</small></td>'
                 f'<td>{e(self.where(x))}<small class="mono">{e(x["target"])}:{x["target_port"]}</small></td>'
-                f'<td data-s="{len(x["allow"])}">{T("ключів: {0}", len(x["allow"])) if x["allow"] else T("ніхто")}' + (f'<small>{e(self.names_line(x["allow"]))}</small>' if x["allow"] else "") + "</td></tr>")
+                f'<td data-s="{len(x["allow"]) + len(x["places"])}">' + (", ".join(([T("ключів: {0}", len(x["allow"]))] if x["allow"] else []) + ([T("з локацій: {0}", len(x["places"]))] if x["places"] else [])) or T("ніхто"))
+                + (f'<small>{e(self.names_line(x["allow"] + x["places"]))}</small>' if x["allow"] or x["places"] else "") + "</td></tr>")
         heads = "".join(f"<th>{x}</th>" for x in (T("Сервіс"), T("Стан"), T("Як підключитися"), T("Де працює"), T("Хто має доступ")))
         return (f'<div class="panel flush"><div class="table-container"><table class="table locs vs" data-sort><thead><tr>{heads}</tr></thead>'
                 f'<tbody>{"".join(rows)}</tbody></table></div></div>')
@@ -3468,7 +3469,7 @@ class H(http.server.BaseHTTPRequestHandler):
             groups[k] = [x for x in items if x["kind"] == k]
             names.append((k, v[0]))
         flt = self.flt(groups)
-        facts = self.speed_facts(items) + [(len({k for x in items for k in x["allow"]}), T("ключів мають доступ"))] if items else None
+        facts = self.speed_facts(items) + [(len({k for x in items for k in x["allow"] + x["places"]}), T("мають доступ"))] if items else None
         hero = self.hero(T("Сервіси"), T("SSH, віддалений робочий стіл та інші TCP-сервіси. Кожен має власний порт на хабі."),
                          f'<a class="btn" data-tone="add" href="#add-tcp">{icon("plus")}{T("Додати сервіс")}</a>', facts,
                          chip=T("Не відповідають: {0}", len(down)) if down else "", chip_href="/services?f=down", chip_cls="s-bad")
@@ -3558,7 +3559,10 @@ class H(http.server.BaseHTTPRequestHandler):
         p, x = row["p"], col["x"]
         if col["t"] == "t":
             if row["kind"] == "loc":
-                return "na", False, T("TCP-сервіси відкриваються лише ключам")
+                on = p["name"] in (x.get("places") or [])
+                if p.get("loc") and not p.get("verified") and not on:
+                    return "na", False, T("Спершу перевірте адресу пристрою на його сторінці")
+                return "edit", on, ""
             if x.get("admins") and p.get("role") == "admin":
                 return "auto", True, T("Ключ з роллю адмін: доступ для всіх адмінів дається автоматично")
             return "edit", p["name"] in (x.get("own") or []), ""
@@ -4527,6 +4531,7 @@ class H(http.server.BaseHTTPRequestHandler):
             pact = ""
         rights = self.group(
             T("Доступи"), T("Що дозволено пристроям цієї мережі, у яких немає власного ключа."),
+            self.svc_card(l, name, T("SSH, RDP та інші сервіси хаба для кожного пристрою за роутером. Потрібен NAT на роутері, як і для сайтів.")),
             self.card(T("Сайти, які відкриває вся мережа"), T("Будь-який пристрій за роутером, без власного ключа. Потрібен NAT на роутері, див. документацію, розділ «Локації»."),
                       may, self.go("#sites", T("Змінити"))),
             self.card(T("Ця панель"), T("Чи може вся мережа локації відкривати сторінку входу в панель. Для входу все одно потрібні логін, пароль і код або ключ входу."), pan, pact),
@@ -4590,6 +4595,11 @@ class H(http.server.BaseHTTPRequestHandler):
             return wgj("location", "device-state", loc, dev)
         except (RuntimeError, ValueError):
             return None
+
+    def svc_card(self, x, who, about):
+        """The services a location or its device may use; given on the Access page."""
+        svc = "".join(f'<a class="mm all" href="/t/{v["name"]}">{e(v["name"])}:{v["port"]}</a>' for v in x.get("services") or [])
+        return self.card(T("Сервіси"), about, f'<div class="mms">{svc}</div>' if svc else f'<p class="muted">{T("Жодного.")}</p>', self.go("/access?" + urllib.parse.urlencode({"q": who}), T("Змінити")))
 
     def devices_section(self, s, l):
         """Location page: devices the hub knows by their pinned address, and a form to add one."""
@@ -4734,6 +4744,7 @@ class H(http.server.BaseHTTPRequestHandler):
         parts.append(self.group(
             T("Доступи"), T("Що цей пристрій може відкривати."),
             self.card(T("Сайти пристрою"), T("Лише ці сайти, незалежно від сайтів локації. Діє, коли хаб бачить власну адресу пристрою."), may, self.go("#sites", T("Змінити"))),
+            self.svc_card(d, f"{loc}/{dev}", T("SSH, RDP та інші сервіси хаба. Діє, коли адресу пристрою перевірено.")),
             self.card(T("Ця панель"), about, pill, act),
             self.modal("sites", T("Сайти пристрою"), f'<form method="post">{cs}<input type="hidden" name="act" value="sites">{self.toggles(wgj("site", "list"), cur, d.get("except"))}'
                        f'<div class="row"><button class="btn">{T("Зберегти доступ")}</button></div></form>'),
@@ -5059,7 +5070,7 @@ class H(http.server.BaseHTTPRequestHandler):
                     args.append(opt("note", f["note"]))
                 rc, _, err = wg(*args)
                 if rc == 0:
-                    said = T("Сайт {0} додано. Тепер дайте до нього доступ ключам.", sname)
+                    said = T("Сайт {0} додано. Тепер дайте до нього доступ у «Доступах».", sname)
                     extra = ([opt("paths", str(f["paths"]).strip())] if str(f.get("paths", "")).strip() else []) + \
                         (["--sso", "on"] if f.get("sso") and not ext else []) + \
                         (["--home", "off"] if f.get("tech") else [])
@@ -5112,7 +5123,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.flash(s, "bad", T("Перевірте ім'я, адресу цілі (напр. 192.168.1.20) і порт"))
                 raise Redirect("/services#add-tcp")
             args = ["tcp", "add", sname, f"{ip}:{port}"] + ([opt("note", f["note"])] if f.get("note") else [])
-            if self.act(s, args, T("Сервіс {0} додано. Тепер дайте до нього доступ ключам.", sname)):
+            if self.act(s, args, T("Сервіс {0} додано. Тепер дайте до нього доступ у «Доступах».", sname)):
                 raise Redirect(f"/t/{sname}")
             raise Redirect("/services#add-tcp")
         tcp = self.tcp_list()
@@ -5121,17 +5132,7 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.layout(s, name, self.hero(T("Сервіс не знайдено")), "", "services")
         if method == "POST":
             a = f.get("act")
-            if a == "access":
-                want = f.get("who", [])
-                want = {want} if isinstance(want, str) else set(want)
-                cand = [w for w in f.get("cand", "").split(",") if KEY_RE.match(w)]
-                add = sorted(w for w in cand if w in want and w not in sv["allow"])
-                rem = sorted(w for w in cand if w not in want and w in sv["allow"])
-                if add:
-                    self.act(s, ["tcp", "allow", name] + add, T("Доступ до {0} надано. Тепер його мають: {1}", name, ', '.join(add)))
-                if rem:
-                    self.act(s, ["tcp", "deny", name] + rem, T("Доступ до {0} забрано. Більше не мають: {1}", name, ', '.join(rem)))
-            elif a == "save":
+            if a == "save":
                 tgt = f"{str(f.get('target', '')).strip()}:{str(f.get('tport', '')).strip()}"
                 self.act(s, ["tcp", "set", name, opt("target", tgt), opt("note", f.get("note", ""))],
                          self.changed(T("Сервіс {0}", name), (T("ціль"), f"{sv['target']}:{sv['target_port']}", tgt), (T("примітка"), sv.get("note"), f.get("note"))))
@@ -5144,33 +5145,32 @@ class H(http.server.BaseHTTPRequestHandler):
         clients = [c for c in wgj("list") if c["status"] != "revoked"]
         kind, up = SVC_KINDS.get(sv["kind"], SVC_KINDS["tcp"])[0], self.uptime(name)
         facts = [(T("{0} мс", h["ms"]) if h.get("ok") else "-", T("відповідь зараз")), (up, T("працював за 30 днів")),
-                 (sum(c["name"] in sv["allow"] or bool(sv.get("admins")) and c.get("role") == "admin" for c in clients), T("ключів мають доступ")), (port, T("порт на хабі"))]
+                 (sum(c["name"] in sv["allow"] or bool(sv.get("admins")) and c.get("role") == "admin" for c in clients) + len(sv["places"]), T("мають доступ")), (port, T("порт на хабі"))]
         hero = self.hero(sv["name"], T("{0}, розміщено: {1}. Працює лише через VPN.", e(kind), e(self.where(sv))) + (f' {e(sv["note"])}.' if sv.get("note") else ""), "", facts,
                          crumb=f'<a href="/services">{T("Сервіси")}</a>', chip=words, chip_cls=f"s-{cls}")
         how = svc_howto(sv)
         cmd = how if sv["kind"] == "ssh" else f'{sv["host"]}:{port}'
         copy = f'<button type="button" class="btn only-js" data-size="sm" data-variant="outline" data-copy="{e(cmd)}" data-done="{T("Скопійовано")}">{T("Копіювати")}</button>'
-        # who may connect: admins are shown where they always may, but not to be changed
-        rows, togs, cands = "", "", []
-        for c in clients:
-            n, off = c["name"], T(" (вимкнений)") if c["status"] != "active" else ""
-            fixed = bool(sv.get("admins")) and c.get("role") == "admin"
-            if n in sv["allow"] or fixed:
-                rows += (f'<div class="ln"><a class="when" href="/c/{n}">{e(n)}</a><span class="muted">{e(ROLE_NAME.get(c.get("role"), ""))}{off}</span>'
-                         + (f'<span class="pill">{T("завжди")}</span>' if fixed else "") + "</div>")
-            if not fixed:
-                cands.append(n)
-                togs += f'<label class="tog"><input type="checkbox" name="who" value="{n}"{" checked" if n in sv["allow"] else ""}><span>{e(n)}{off}</span></label>'
+        # who may connect; it is changed on the Access page
+        ln = lambda ic, href, words, sub, more="": (f'<div class="ln"><a class="when" href="{e(href)}">{icon(ic)}{e(words)}</a><span class="muted">{e(sub)}</span>{more}</div>')
+        rows = "".join(ln("key", f'/c/{c["name"]}', c["name"], ROLE_NAME.get(c.get("role"), "") + (T(" (вимкнений)") if c["status"] != "active" else ""),
+                          f'<span class="pill">{T("завжди")}</span>' if sv.get("admins") and c.get("role") == "admin" else "")
+                       for c in clients if c["name"] in sv["allow"])
+        for l in wgj("location", "list") if sv["places"] else []:
+            if l["name"] in sv["places"]:
+                rows += ln("router", f'/l/{l["name"]}', l["title"], T("уся мережа локації"))
+            for x in l["devices"]:
+                if f'{l["name"]}/{x["name"]}' in sv["places"]:
+                    rows += ln("devices", f'/l/{l["name"]}/{x["name"]}', x["title"], T("пристрій у локації {0}", l["title"]) + ("" if x["verified"] else T(", адресу не перевірено")))
         auto = (T("Усі ключі з роллю адмін мають доступ автоматично{0}.", T(" (SSH для адмінів ключа {0})", e(sv["auto"])) if sv.get("auto") else "") if sv.get("admins") else "")
         ready = "" if tcp["ready"] else (T("<div class=\"note warn\">Сервіс ще не працює: виконайте один раз на VPS <span class=\"mono\">sudo wgctl tcp setup</span>.</div>"))
         body = ready + self.group(
             T("Робота"), T("Як підключитися і чи відповідає ціль."),
             self.card(T("Як підключитися"), T("З пристрою, який має доступ, при ввімкненому VPN."), f'<div class="how"><span class="mono">{e(how)}</span>{copy}</div>'),
             self.availability(f"/t/{name}", name)) + self.group(
-            T("Доступ"), T("Які ключі можуть підключатися."),
-            self.card(T("Хто має доступ"), auto, f'<div class="lines">{rows}</div>' if rows else f'<p class="muted">{T("Поки ніхто.")}</p>', self.go("#who", T("Змінити")) if cands else ""),
-            self.modal("who", T("Хто має доступ"), f'<form method="post">{cs}<input type="hidden" name="act" value="access"><input type="hidden" name="cand" value="{",".join(cands)}">'
-                       + (f'<p class="hint">{auto}</p>' if auto else "") + f'<div class="togs">{togs}</div><div class="row"><button class="btn">{T("Зберегти доступ")}</button></div></form>') if cands else "") + self.group(
+            T("Доступ"), T("Хто може підключатися. Змінюється на сторінці «Доступи»."),
+            self.card(T("Хто має доступ"), auto, f'<div class="lines">{rows}</div>' if rows else f'<p class="muted">{T("Поки ніхто.")}</p>',
+                      self.go("/access?q=" + name, T("Змінити")))) + self.group(
             T("Сервіс"), T("Куди хаб передає з'єднання."),
             self.card(T("Адреса й опис"), "", self.pairs(((T("Ціль"), f'{sv["target"]}:{sv["target_port"]}', 1), (T("Розміщено"), self.where(sv), 0), (T("Тип"), kind, 0),
                                                          (T("Опис"), sv.get("note") or T("немає"), 0), (T("Ціль бачить підключення від"), HUB_IP, 1))), self.go("#edit", T("Змінити"))),

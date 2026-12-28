@@ -145,8 +145,6 @@ ALLOW = {
     ("tcp", "set"): Spec(NAME, {"--target": V, "--note": V}),
     ("tcp", "rm"): Spec(NAME),
     ("tcp", "restore"): Spec(NAME),
-    ("tcp", "allow"): Spec((2, 33)),
-    ("tcp", "deny"): Spec((2, 33)),
     # SSO users and OIDC applications
     ("sso", "look"): Spec(opts={"--theme": V, "--logo": V, "--reset": B}, stdin="--logo"),
     ("sso", "portal", "on"): Spec(),

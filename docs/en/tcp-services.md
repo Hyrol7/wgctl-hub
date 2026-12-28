@@ -1,6 +1,6 @@
 # TCP services: SSH, RDP, VNC and others
 
-Not everything is a web site. A **TCP service** maps a port on the hub to a host:port behind a location, for chosen keys only:
+Not everything is a web site. A **TCP service** maps a port on the hub to a host:port behind a location, for chosen keys, locations or their devices only:
 
 ```
 laptop ──► 10.77.0.1:2201 ──(systemd-socket-proxyd)──► 192.168.1.20:22
@@ -34,6 +34,23 @@ ssh -p 2201 user@nas-ssh.example.org        # the name resolves to 10.77.0.1 lik
 For RDP connect to `laptop-rdp.example.org:2389`.
 
 Other commands: `wgctl tcp set NAME --target 192.168.1.21:22`, `wgctl tcp deny NAME KEY…`, `wgctl tcp rm NAME`, `wgctl tcp restore NAME` (bring back a deleted one within 10 min). A disabled or revoked key loses access immediately.
+
+### Access for a location or its device
+
+A service can be given not only to a key but also to the whole network of a location or to one device in it:
+
+```bash
+sudo wgctl tcp allow nas-ssh office           # every device behind the router of office
+sudo wgctl tcp allow nas-ssh office/laptop    # only this device
+sudo wgctl tcp deny nas-ssh office
+```
+
+In the panel the cells of the locations on the Access page do the same.
+
+- Access for a location covers the devices that the hub sees under the address of the router (the NAT rule in [locations](locations.md)). A device added to the location separately has rights of its own: give the service to the device itself.
+- A device gets a service only after its address is checked. If the address changes, access closes until the next check.
+- Everyone who joins the network of a location gets what the location has. For SSH and RDP it is safer to give access to a key or to one device.
+- The router of the location where the service runs has to allow the port of the target (see [Router](#router)).
 
 ## SSH to servers for admins
 
