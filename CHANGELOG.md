@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.27.0
+
+- In progress.
+
 ## 1.26.0
 
 - Network map: the two traffic lanes of a link run closer together and grow less with the speed.

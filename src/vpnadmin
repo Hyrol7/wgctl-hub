@@ -44,7 +44,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.26.0"
+VERSION = "1.27.0"
 
 
 def _load_config():
