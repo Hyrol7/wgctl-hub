@@ -48,7 +48,7 @@ def test_key_matrix_shows_rights_and_automatic_cells(panel):
     assert "Public site: open to everyone" in t and "key|laptop|s|blog" not in t, "a public site is automatic"
     assert "key|mac|s|ext" not in t and "An external site is not part of" in t
     assert "A key with the admin role" in t and "key|phone|t|pi-ssh" not in t and "key|laptop|t|pi-ssh" in t
-    assert "loc|home|s|nas" in t and "loc|home|t|" not in t, "locations get sites, not TCP services"
+    assert "loc|home|s|nas" in t and "loc|home|t|pi-ssh" in t, "locations get sites and TCP services"
     # search: rows are filtered, the rest stays on the page (hidden) so the form still sends it
     st, _, t, _ = c.req("GET", "/access?q=lapt")
     assert re.search(r'<tr data-q="laptop[^"]*" data-t="laptop">', t) and re.search(r'<tr data-q="mac[^"]*" data-t="mac" hidden>', t)

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.27.0
+
+- Location page: the devices of the network are in an even table, and each one shows whether it may open the panel. Access is opened (with a code, after the address check) and closed right there.
+- TCP services (SSH, RDP, VNC) can be given to a whole location or to one device in it, not only to keys. A device gets a service only after
+  the hub has seen its own address, and loses it when the address changes.
+- Access to a service is changed only on the Access page; the page of the service shows who has it. The pages of a location and of a device
+  list their services.
+- Waking a PC can be set up from the table also before its address is checked.
+
 ## 1.26.0
 
 - Network map: the two traffic lanes of a link run closer together and grow less with the speed.

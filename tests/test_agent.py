@@ -28,7 +28,7 @@ check = A["check"]
     ["revoke", "pc", "-y"], ["rename", "pc", "laptop"], ["disable", "pc", "--reason", "suspicious"],
     ["location", "set", "home", "--sites=nas", "--panel", "on"], ["location", "conf", "home", "--format", "mikrotik"],
     ["site", "set", "nas", "--paths=/api/*", "--paths=/hook/*", "--public", "on"], ["site", "grant", "nas", "anna", "--role=user"],
-    ["site", "revoke", "nas", "group:ops"], ["tcp", "allow", "ssh", "pc", "phone"], ["sso", "--json"],
+    ["site", "revoke", "nas", "group:ops"], ["sso", "--json"],
     ["sso", "user", "list", "--json"], ["sso", "oidc", "--json"], ["sso", "portal", "on"],
     ["sso", "oidc", "client", "add", "grafana", "--name=Grafana", "--redirect=https://a/cb", "--redirect=https://b/cb"],
     ["config", "--panel-idle", "30", "--panel-max", "7"], ["notify", "set", "--connect", "on", "--group=none"],
@@ -48,7 +48,7 @@ def test_stdin_where_the_command_reads_it(argv, stdin):
 @pytest.mark.parametrize("argv", [
     # SSH-only: changes the server beyond VPN state, or needs a terminal
     ["init", "--yes", "--domain", "x.org"], ["render"], ["monitor"], ["panel", "off"], ["cloudflare", "--zone", "0" * 32],
-    ["cloudflare", "--aop", "off"], ["tcp", "setup", "-y"], ["ssh", "setup", "-y"], ["ssh", "allow", "1.2.3.4"],
+    ["cloudflare", "--aop", "off"], ["tcp", "setup", "-y"], ["tcp", "allow", "ssh", "pc"], ["ssh", "setup", "-y"], ["ssh", "allow", "1.2.3.4"],
     ["backup", "init"], ["backup", "restore", "/tmp/x", "--apply", "-y"], ["backup", "verify"], ["location", "adopt", "x"],
     ["geo", "update"], ["notify", "clear"], ["notify", "flush"], ["report"], ["sso", "--backend", "127.0.0.1:9999"],
     ["sso", "--backend=127.0.0.1:9999"], ["sso", "user", "import", "--force"],

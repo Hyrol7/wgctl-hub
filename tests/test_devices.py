@@ -245,3 +245,83 @@ def test_lists_have_filters_and_search(panel):
     found = c.req("GET", "/log?q=NAS-ssh")[2].split('class="table logt"')[1]
     assert "nas-ssh" in found and "phone" not in found.split("</section>")[0]
     assert 'value="&lt;b&gt;"' in c.req("GET", "/log?q=%3Cb%3E")[2]
+
+
+def test_panel_access_from_the_list_of_devices(panel):
+    """The table of a location: no button before the address check, then a way to open the panel and to close it at once."""
+    h, c = panel.hub, Client(panel)
+    c.login()
+    if "home" not in h.state()["locations"]:
+        home(h)
+    add(h)
+    row = lambda: c.req("GET", "/l/home")[2].split('<table class="table dvs">')[1].split("</table>")[0]
+    assert "/l/home/laptop#admin" not in row()
+    visit(h)
+    tok = c.csrf(c.req("GET", "/l/home")[2])
+    c.req("POST", "/l/home/laptop", {"csrf": tok, "act": "check"})
+    assert "/l/home/laptop#admin" in row() and 'value="admin_off"' not in row()
+    c.req("POST", "/l/home/laptop", {"csrf": tok, "act": "admin_on"})
+    assert not h.state()["locations"]["home"]["devices"]["laptop"]["admin"], "opening needs a code"
+    c.req("POST", "/l/home/laptop", {"csrf": tok, "act": "admin_on", "code": panel.code()})
+    assert 'value="admin_off"' in row() and "/l/home/laptop#admin" not in row()
+    st, to, _, _ = c.req("POST", "/l/home/laptop", {"csrf": tok, "act": "admin_off", "back": "1"})
+    assert (st, to) == (303, "/l/home#devices")
+    assert not h.state()["locations"]["home"]["devices"]["laptop"]["admin"]
+
+
+def test_services_for_a_location_and_its_device(hub_en):
+    """A service opens for the address of the router, or for a device once the hub has seen it; the grant follows renames and removals."""
+    h = hub_en
+    nft_conf(h)
+    run(h, "tcp", "setup", "-y")
+    home(h)
+    h.run("tcp", "add", "nas-ssh", "192.168.1.10:22")
+    rule = lambda: next((ln for ln in h.read("/etc/nftables.d/wgctl-tcp.nft").splitlines() if "# nas-ssh" in ln), "")
+    places = lambda: h.state()["services"]["nas-ssh"].get("places")
+    router = h.state()["locations"]["home"]["ip"]
+    h.run("tcp", "allow", "nas-ssh", "home")
+    assert router in rule() and places() == ["home"]
+    add(h)
+    r = h.run("tcp", "allow", "nas-ssh", "home/laptop", ok=False)
+    assert r.returncode and "device-check home laptop" in r.stderr
+    visit(h)
+    h.run("location", "device-check", "home", "laptop")
+    h.run("tcp", "allow", "nas-ssh", "home/laptop")
+    h.run("tcp", "deny", "nas-ssh", "home")
+    assert IP in rule() and router not in rule()
+    h.run("location", "device-set", "home", "laptop", "--ip", "192.168.1.78", "--pinned")
+    assert not rule(), "a new address is not trusted before the check"
+    visit(h, "192.168.1.78", time.time() + 5)
+    h.run("location", "device-check", "home", "laptop")
+    assert "192.168.1.78" in rule() and IP not in rule()
+    h.run("location", "device-rename", "home", "laptop", "pc")
+    h.run("location", "rename", "home", "flat")
+    assert places() == ["flat/pc"] and "192.168.1.78" in rule()
+    for bad in ("nope", "flat/nope"):
+        assert h.run("tcp", "allow", "nas-ssh", bad, ok=False).returncode
+    batch = {"services": {"nas-ssh": {"add": ["flat"], "rm": ["flat/pc"]}}}
+    h.run("access", "apply", input=json.dumps(batch))
+    assert places() == ["flat"]
+    h.run("tcp", "allow", "nas-ssh", "flat/pc")
+    h.run("location", "rm", "flat", "--yes")
+    assert places() == [] and not rule()
+
+
+def test_services_of_a_location_on_the_access_page(panel):
+    """Cells of locations and checked devices are for clicking; the page of the service only shows who has it."""
+    h, c = panel.hub, Client(panel)
+    c.login()
+    if "home" not in h.state()["locations"]:
+        home(h)
+    tok = c.csrf(c.req("GET", "/sites")[2])
+    c.req("POST", "/tcp", {"csrf": tok, "act": "add", "name": "box-ssh", "ip": "192.168.1.10", "port": "22"})
+    if "box-ssh" not in h.state().get("services", {}):
+        h.run("tcp", "add", "box-ssh", "192.168.1.10:22")
+    t = c.req("GET", "/access?tab=keys")[2]
+    assert 'value="loc|home|t|box-ssh"' in t
+    on = [v.split('"')[0] for v in t.split('name="on" value="')[1:] if " checked" in v.split(">")[0]]
+    c.req("POST", "/access/apply", {"csrf": tok, "tab": "keys", "on": on + ["loc|home|t|box-ssh"]})
+    assert h.state()["services"]["box-ssh"]["places"] == ["home"]
+    t = c.req("GET", "/t/box-ssh")[2]
+    assert 'href="/l/home"' in t and 'href="/access?q=box-ssh"' in t and 'name="who"' not in t
+    assert 'href="/t/box-ssh"' in c.req("GET", "/l/home")[2]

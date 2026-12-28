@@ -36,7 +36,7 @@ import threading
 import time
 import tomllib
 
-VERSION = "1.26.0"
+VERSION = "1.27.0"
 
 SOCK = os.environ.get("WGCTL_AGENT_SOCKET", "/run/wgctl/agent.sock")
 WGCTL = shlex.split(os.environ.get("WGCTL_AGENT_WGCTL", "/usr/local/sbin/wgctl"))
@@ -145,8 +145,6 @@ ALLOW = {
     ("tcp", "set"): Spec(NAME, {"--target": V, "--note": V}),
     ("tcp", "rm"): Spec(NAME),
     ("tcp", "restore"): Spec(NAME),
-    ("tcp", "allow"): Spec((2, 33)),
-    ("tcp", "deny"): Spec((2, 33)),
     # SSO users and OIDC applications
     ("sso", "look"): Spec(opts={"--theme": V, "--logo": V, "--reset": B}, stdin="--logo"),
     ("sso", "portal", "on"): Spec(),

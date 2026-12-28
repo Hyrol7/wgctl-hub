@@ -36,7 +36,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.26.0"
+VERSION = "1.27.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -226,6 +226,7 @@ TZ = ZoneInfo(cfg("general", "timezone", "UTC"))
 BEGIN = "# >>> wgctl managed clients - do not edit by hand >>>"
 END = "# <<< wgctl managed clients <<<"
 NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,29}[a-z0-9])?$")   # like a DNS label: no trailing hyphen
+WHO_RE = re.compile(r"^[a-z0-9](?:[a-z0-9_-]{0,29}[a-z0-9])?(?:/[a-z0-9](?:[a-z0-9-]{0,29}[a-z0-9])?)?$")   # a key, a location or its device
 KEY_RE = re.compile(r"^[a-z0-9](?:[a-z0-9_-]{0,29}[a-z0-9])?$")   # key names may also have "_" (they are never host names)
 CHECK_SUB = "device-check"          # a page that shows a location's device which address the hub sees
 RESERVED = {PANEL_SUB, "www", CHECK_SUB} | set(cfg("network", "reserved_names", []))
@@ -4691,6 +4692,7 @@ def cmd_tcp_restore(a):
         if any(o["port"] == sv["port"] for o in st.get("services", {}).values()):
             sv["port"] = free_port(st)
         sv["allow"] = [k for k in sv.get("allow", []) if (st["clients"].get(k) or {}).get("status") in ("active", "disabled")]
+        sv["places"] = svc_places(st, sv)
         sv["health"] = {}
         st.setdefault("services", {})[a.name] = sv
         save(st)
@@ -5481,6 +5483,46 @@ def svc_allowed(st, sv):
     return sorted(who)
 
 
+def svc_place(st, who):
+    """A location ("home") or a device the hub knows in it ("home/laptop") as the one who uses a service: (address, may it now).
+    None: no such place. A device counts only while the hub has seen its own address, see device_seen."""
+    if "/" in who:
+        d = next((d for n, _, d in all_devices(st) if n == who), None)
+        return (d["ip"], bool(d.get("verified"))) if d else None
+    l = st["locations"].get(who)
+    return (l["ip"], True) if l and l.get("ip") else None
+
+
+def svc_places(st, sv):
+    """Locations and their devices that were given a service. The names never clash with keys: both are checked when made."""
+    return sorted(n for n in sv.get("places", []) if svc_place(st, n))
+
+
+def svc_grant(st, sv, add, rm):
+    """Gives a service to keys and places or takes it away. A place is a location or its device."""
+    keys, places = set(sv.get("allow", [])), set(svc_places(st, sv))
+    for who in add:
+        c = st["clients"].get(who)
+        if c and c["status"] != "revoked":
+            keys.add(who)
+            continue
+        p = svc_place(st, who)
+        if p is None:
+            die(T("Пристрою {0} немає", who) if "/" in who else T("Ключа або локації {0} немає", who))
+        if not p[1]:
+            die(T("Спершу перевірте, що хаб бачить адресу пристрою: wgctl location device-check {0} {1}", *who.split("/")))
+        places.add(who)
+    sv["allow"], sv["places"] = sorted(keys - set(rm)), sorted(places - set(rm))
+
+
+def svc_rename_place(st, old, new):
+    """A location or a device got another name, or is gone (new is None); the devices of a location go with it."""
+    for sv in st.get("services", {}).values():
+        if sv.get("places"):
+            moved = {(new and new + n[len(old):]) if n == old or n.startswith(old + "/") else n for n in sv["places"]}
+            sv["places"] = sorted(n for n in moved if n)
+
+
 def auto_ssh_name(key):
     """Name of the SSH service that `wgctl set KEY --ssh on` creates: a DNS label, because it is also a host name."""
     return re.sub(r"-+$", "", key.replace("_", "-")[:27]) + "-ssh"
@@ -5494,6 +5536,7 @@ def render_tcp_nft(st):
     lines = [T("# Згенеровано wgctl. Не редагуйте вручну: зміни зітруться."), "table inet filter {", "\tchain wgctl_tcp {"]
     for name, sv in sorted(st.get("services", {}).items(), key=lambda x: x[1]["port"]):
         ips = sorted({st["clients"][n]["ip"] for n in svc_allowed(st, sv) if st["clients"][n]["status"] == "active"}, key=octet)
+        ips += sorted({p[0] for n in svc_places(st, sv) if (p := svc_place(st, n))[1]} - set(ips), key=ip_key)
         if ips:
             lines.append(f'\t\tiifname "{IFACE}" ip saddr {{ {", ".join(ips)} }} tcp dport {sv["port"]} accept   # {name}')
     devs = sorted({d["ip"] for _, _, d in all_devices(st)}, key=ip_key)
@@ -5933,16 +5976,11 @@ def cmd_tcp_allow(a, deny=False):
     with Lock():
         st = load()
         sv = st.get("services", {}).get(a.name) or die(T("Сервісу {0} немає", a.name))
-        for who in a.who:
-            c = st["clients"].get(who)
-            if not deny and (not c or c["status"] == "revoked"):
-                die(T("Ключа {0} немає", who))
-        cur = set(sv.get("allow", []))
-        sv["allow"] = sorted(cur - set(a.who) if deny else cur | set(a.who))
+        svc_grant(st, sv, [] if deny else a.who, a.who if deny else [])
         save(st)
         apply_tcp(st)
     log(T("EVENT:info {0} доступ до TCP-сервісу {1}: {2}", T("Забрано") if deny else T("Надано"), a.name, ', '.join(a.who)))
-    print(T("{0}: доступ мають {1}", a.name, ', '.join(sv['allow']) or T("ніхто")))
+    print(T("{0}: доступ мають {1}", a.name, ', '.join(sv['allow'] + sv['places']) or T("ніхто")))
 
 
 def tcp_probe(ip, port):
@@ -5961,7 +5999,7 @@ def services_view(st):
         kind, where = site_host(st, {"backend": f"http://{sv['target']}"})
         out.append({"name": name, "host": f"{name}.{DOMAIN}", **sv, "allow": svc_allowed(st, sv),
                     "own": [n for n in sv.get("allow", []) if n in st["clients"] and st["clients"][n]["status"] != "revoked"],
-                    "admins": bool(sv.get("admins")), "auto": sv.get("auto", ""), "on_kind": kind, "on": where,
+                    "places": svc_places(st, sv), "admins": bool(sv.get("admins")), "auto": sv.get("auto", ""), "on_kind": kind, "on": where,
                     "on_title": (st["locations"].get(where) or {}).get("title") or where if kind == "location" else "",
                     "kind": next((k for k, p in TCP_PRESETS.items() if p == sv["target_port"]), "tcp")})
     return out
@@ -5983,7 +6021,7 @@ def cmd_tcp_list(a):
         h = s.get("health") or {}
         rows.append((s["name"], f"{s['host']}:{s['port']}", f"{s['target']}:{s['target_port']}",
                      "-" if not h else (T("ok {0} мс", h['ms']) if h.get("ok") else T("не відповідає")),
-                     ", ".join(([T("усі адміни")] if s["admins"] else []) + s["own"]) or "-"))
+                     ", ".join(([T("усі адміни")] if s["admins"] else []) + s["own"] + s["places"]) or "-"))
     table(rows)
 
 
@@ -8478,6 +8516,7 @@ def cmd_device(a):
         d = get_device(st, full)
         if a.lcmd == "device-rm":
             del l["devices"][a.device]
+            svc_rename_place(st, full, None)
             save(st)
             apply(st, wg=False)
             tell("act.do", {"text": T("Видалено пристрій локації: {0}", full)}, "access", level="warning", icon="💻")
@@ -8489,6 +8528,7 @@ def cmd_device(a):
             if a.new in l["devices"]:
                 die(T("Пристрій {0} уже є", f"{a.name}/{a.new}"))
             l["devices"][a.new] = l["devices"].pop(a.device)
+            svc_rename_place(st, full, f"{a.name}/{a.new}")
             if d.get("title") == a.device:              # the title was only the name again
                 d["title"] = a.new
             save(st)
@@ -8506,6 +8546,7 @@ def cmd_device(a):
                       d["ip"], f"{CHECK_SUB}.{DOMAIN}"))
             d["verified"] = seen
             save(st)
+            apply_tcp(st)                   # its services open only now
             log(T("EVENT:info Пристрій {0} перевірено: хаб бачить {1}", full, d["ip"]))
             print(T("Перевірено: хаб бачить {0} за адресою {1}", full, d["ip"]))
             return
@@ -8552,6 +8593,9 @@ def cmd_location(a):
         st = load()
         peers = dump()
         rows = [location_view(n, l, peers) for n, l in st["locations"].items()]
+        for r in rows:
+            for x, n in [(r, r["name"])] + [(d, f"{r['name']}/{d['name']}") for d in r["devices"]]:
+                x["services"] = [{"name": k, "port": sv["port"]} for k, sv in sorted(st.get("services", {}).items()) if n in svc_places(st, sv)]
         if a.json:
             print(json.dumps(rows, ensure_ascii=False))
             return
@@ -8598,6 +8642,7 @@ def cmd_location(a):
                 if input(T("Видалити локацію {0}? Хаб утратить зв'язок з її мережами. [y/N] ", name)).strip().lower() not in ("y", "yes", "т", "так"):
                     die(T("Скасовано"))
             del locs[name]
+            svc_rename_place(st, name, None)
             shred(f"{CONF_DIR}/location-{name}.conf")
             save(st)
             apply(st)
@@ -8612,6 +8657,7 @@ def cmd_location(a):
             if new in locs or new in st["clients"] or new in RESERVED:
                 die(T("Ім'я {0} уже зайняте", new))
             st["locations"] = {(new if k == name else k): v for k, v in locs.items()}
+            svc_rename_place(st, name, new)
             if l.get("title") == name:                  # the title was only the name again
                 l["title"] = new
             old_conf = f"{CONF_DIR}/location-{name}.conf"
@@ -8684,7 +8730,7 @@ def cmd_location(a):
 #    "keys":      {"phone": {"sites": ["nas"] | "*", "grant": ["pve"], "deny": ["nas"],
 #                            "owners": ["anna"], "owners_add": ["bob"], "owners_rm": ["carl"]}},
 #    "locations": {"home": {"sites": [...], "grant": [...], "deny": [...]}},
-#    "services":  {"rdp": {"allow": ["phone"], "add": ["laptop"], "rm": ["old"]}},
+#    "services":  {"rdp": {"allow": ["phone"], "add": ["laptop", "home", "home/pc"], "rm": ["old"]}},
 #    "apps":      {"grafana": {"add": ["bob"], "rm": ["*"]}}}      OIDC applications; "*" is every signed-in user
 # An application linked to a site has no rights of its own: they are the grants of that site.
 # The whole batch is checked against a copy of the state first: one wrong name or value and nothing changes.
@@ -8804,18 +8850,14 @@ def access_apply(st, req):
         if sv is None:
             die(T("Сервісу {0} немає", name))
         batch_obj(ch, f"services.{name}", ACCESS_PARTS["services"])
-        allow = set(sv.get("allow", []))
-        if "allow" in ch:
-            allow = set(batch_names(ch["allow"], f"services.{name}.allow", KEY_RE))
-        allow |= set(batch_names(ch.get("add", []), f"services.{name}.add", KEY_RE))
-        allow -= set(batch_names(ch.get("rm", []), f"services.{name}.rm", KEY_RE))
-        for who in allow - set(sv.get("allow", [])):
-            c = st["clients"].get(who)
-            if not c or c["status"] == "revoked":
-                die(T("Ключа {0} немає", who))
+        add, rm = (batch_names(ch.get(k, []), f"services.{name}.{k}", WHO_RE) for k in ("add", "rm"))
+        if "allow" in ch:                                   # the whole list: whoever is not in it loses the service
+            want = batch_names(ch["allow"], f"services.{name}.allow", WHO_RE)
+            rm = [x for x in rm + sv.get("allow", []) + svc_places(st, sv) if x in rm or x not in want]
+            add = want + add
         if ch:
-            sv["allow"] = sorted(allow)
-            done.append(T("{0}: доступ мають {1}", name, ", ".join(sv["allow"]) or T("ніхто")))
+            svc_grant(st, sv, [x for x in add if x not in rm], rm)
+            done.append(T("{0}: доступ мають {1}", name, ", ".join(sv["allow"] + sv["places"]) or T("ніхто")))
     for name, ch in sorted(batch_obj(req.get("apps", {}), "apps").items()):
         oidc_ready(st)
         c = get_oidc_client(st, name)
@@ -9231,7 +9273,7 @@ def temp_over(st, t):
 PANEL_USER = "vpnadmin"
 PANEL_CMDS = {"status", "addresses", "activity", "list", "show", "move", "rename", "log", "conf", "qr", "server", "config", "history", "visits",
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
-PANEL_SUBCMDS = {"update": {"status", "check", "pre", "start", "rollback"}, "location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf", "device-wake", "device-state", "wake-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "allow", "deny", "list"},
+PANEL_SUBCMDS = {"update": {"status", "check", "pre", "start", "rollback"}, "location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf", "device-wake", "device-state", "wake-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "list"},
              "notify": {"show", "set", "apply", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "access": {"apply"}, "request": {"list", "approve", "refuse"}}
 PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
@@ -9593,7 +9635,7 @@ def main():
     p.add_argument("name")
     p.set_defaults(f=cmd_tcp_restore)
     for n, deny in (("allow", False), ("deny", True)):
-        p = tc.add_parser(n, help=T("дати доступ ключам") if not deny else T("забрати доступ"))
+        p = tc.add_parser(n, help=T("дати доступ ключам, локаціям (home) або їхнім пристроям (home/laptop)") if not deny else T("забрати доступ"))
         p.add_argument("name")
         p.add_argument("who", nargs="+")
         p.set_defaults(f=lambda a, d=deny: cmd_tcp_allow(a, d))
