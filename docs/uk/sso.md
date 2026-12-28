@@ -7,7 +7,9 @@ wgctl налаштовує лише Caddy. Сам портал ставите о
 ## Що робить wgctl
 
 - `sudo wgctl site set NAS --sso on|off` вмикає або вимикає перевірку для сайту, і на VPN-шляху, і на публічному (разом з `--paths` перевірка стоїть усередині дозволених шляхів).
-- Перед перевіркою Caddy видаляє з запиту заголовки `Remote-User`, `Remote-Groups`, `Remote-Email`, `Remote-Name`; після входу їх ставить лише портал. Бекенд може довіряти їм, щоб знати, хто прийшов.
+- Перед перевіркою Caddy видаляє з запиту заголовки `Remote-User`, `Remote-Groups`, `Remote-Email`, `Remote-Name`; після входу їх ставить лише портал. Бекенд може довіряти їм, щоб знати, хто прийшов. На сайті без SSO їх теж видалено, як і написання з `_` (`Remote_User`), які застосунки на PHP і Python не відрізняють від справжніх.
+- Сесійний cookie Authelia лишається на хабі: його не отримує жоден бекенд, із SSO чи без. Хто має цей cookie, той увійшов на всі сайти як його власник.
+- Пароль у заголовку `Authorization` не впускає на сайт з SSO. Сам заголовок іде до бекенда без змін, тож токени самого застосунку працюють.
 - `sudo wgctl sso` показує адресу порталу і сайти з SSO; `sudo wgctl sso --backend 127.0.0.1:9091` змінює адресу. Портал має бути на самому VPS (`127.0.0.1`).
 - Сайт із зовнішнім бекендом (`--external`) і сайт самого порталу під SSO не ставляться.
 
@@ -22,12 +24,13 @@ wgctl налаштовує лише Caddy. Сам портал ставите о
    sudo apt update && sudo apt install authelia
    ```
 
-2. Секрети (лише root):
+2. Секрети (читає лише root і група `authelia`, від якої працює служба):
 
    ```sh
-   sudo install -d -m 0700 /etc/authelia/secrets /var/lib/authelia
+   sudo install -d -m 0750 -o root -g authelia /etc/authelia/secrets
+   sudo install -d -m 0700 -o authelia -g authelia /var/lib/authelia
    for s in session storage jwt; do openssl rand -hex 64 | sudo tee /etc/authelia/secrets/$s >/dev/null; done
-   sudo chmod 600 /etc/authelia/secrets/*
+   sudo sh -c 'chown root:authelia /etc/authelia/secrets/* && chmod 640 /etc/authelia/secrets/*'
    sudo mkdir -p /etc/systemd/system/authelia.service.d
    printf '[Service]\nEnvironment=AUTHELIA_SESSION_SECRET_FILE=/etc/authelia/secrets/session\nEnvironment=AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=/etc/authelia/secrets/storage\nEnvironment=AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=/etc/authelia/secrets/jwt\n' \
      | sudo tee /etc/systemd/system/authelia.service.d/wgctl.conf
@@ -37,7 +40,7 @@ wgctl налаштовує лише Caddy. Сам портал ставите о
 
 3. Налаштування: візьміть [templates/authelia-configuration.yml.example](../../templates/authelia-configuration.yml.example), замініть `example.com` на домен хаба, впишіть правило для кожного сайту з SSO і збережіть як `/etc/authelia/configuration.yml`. Політика за замовчуванням `deny`: сайт без правила не відкриється нікому.
 
-4. Користувачі (`/etc/authelia/users.yml`, 0600):
+4. Користувачі (`/etc/authelia/users.yml`, root:authelia, 0640):
 
    ```sh
    authelia crypto hash generate argon2     # введіть пароль, скопіюйте рядок $argon2id$...
@@ -51,6 +54,8 @@ wgctl налаштовує лише Caddy. Сам портал ставите о
        email: admin@example.com
        groups: ['admins']
    ```
+
+   wgctl сам додає `/etc/authelia/wgctl.yml`: Authelia перечитує користувачів після кожної зміни, звіряється з ними на кожному запиті, а паролі змінюються лише у wgctl.
 
 5. Запуск і перевірка: `sudo authelia validate-config --config /etc/authelia/configuration.yml`, потім `sudo systemctl enable --now authelia` і `curl -s 127.0.0.1:9091/api/health`.
 
@@ -68,7 +73,7 @@ sudo wgctl site set nas --sso on
 
 ## Користувачі, права й головна сторінка
 
-Користувачів можна вести у wgctl і в панелі (розділ «Користувачі»), а не правити `users.yml` вручну:
+Користувачів можна вести у wgctl і в панелі (сторінка «Користувачі SSO»), а не правити `users.yml` вручну:
 
 ```sh
 sudo wgctl sso user import                       # один раз: перенести наявних користувачів (паролі й 2FA лишаються)
@@ -81,7 +86,7 @@ sudo wgctl sso user rm guest
 sudo wgctl sso user list
 ```
 
-**Ролі.** Кожен користувач має одну роль: `admin` (вхід паролем і другим фактором), `user` (паролем) або `viewer` (лише перегляд, паролем). Роль доходить до сервісів як група з тією ж назвою в заголовку `Remote-Groups`, тож кожен сервіс зіставляє її зі своїми трьома ролями. Права «лише перегляд» забезпечує сам сервіс. Додаткові групи (`--groups`) — для доступу до окремих сайтів. У панелі це «групи за замовчуванням» у профілі, а що насправді отримує кожен сайт, видно на сторінці користувача.
+**Ролі й групи.** Кожен користувач має одну роль: `admin`, `user` або `viewer` (лише перегляд). Кому потрібен другий фактор, вибирають окремо для кожного, див. нижче. Роль доходить до сервісів як група з тією ж назвою в заголовку `Remote-Groups`, тож кожен сервіс зіставляє її зі своїми трьома ролями. Права «лише перегляд» забезпечує сам сервіс. Додаткові групи (`--groups`) — для доступу до окремих сайтів. У панелі це «групи за замовчуванням» у профілі, а що насправді отримує кожен сайт, видно на сторінці користувача.
 
 Пароль передається лише через stdin, не в командному рядку. wgctl пише `users.yml` сам (PBKDF2-SHA512, який Authelia читає), Authelia підхоплює файл без перезапуску, тож сесії не злітають.
 
@@ -128,6 +133,8 @@ access_control:
 
 **Головна сторінка.** `sudo wgctl sso portal on` робить сам домен (`https://example.com`) публічним через Cloudflare. Після входу через SSO кожен бачить свої сайти: публічні, сайти з SSO, на які йому можна, і VPN-сайти його ключів. Щоб Authelia після входу вела сюди, у `configuration.yml` задайте `default_redirection_url: 'https://example.com'` у `session.cookies`. Сторінка входу теж має бути публічною: `sudo wgctl site set auth --public on`. Технічні сайти (API, прийом даних) прибирає з головної `sudo wgctl site set NAME --home off` або галочка в налаштуваннях сайту; сайти через VPN мають на головній зелені картки. З 24 грудня до 7 січня сторінка святкова (сніг, гірлянда, привітання); вимкнути: `sudo wgctl sso portal --festive off`.
 
+![Головна сторінка користувача](../img/home.png)
+
 **Запити з головної сторінки.** Під сайтами кожен бачить «Мої пристрої» (свої ключі й до якого дня вони діють) і «Мої запити». Попросити можна про три речі, і без відповіді адміністратора нічого не відкривається:
 
 - сайт: на сторінці «Немає доступу» кожного сайту є кнопка «Попросити доступ». Закриті для людини сайти ніде не перелічуються, просити можна лише про той, адресу якого вона знає;
@@ -149,7 +156,7 @@ sudo wgctl request refuse 14 --text "Зверніться до бухгалте�
 
 ## Вхід для застосунків поза VPN (OIDC)
 
-Authelia може бути постачальником входу OpenID Connect для сайтів і застосунків, які працюють не через цей хаб: за Cloudflare Access або з власним входом OIDC (Grafana, Portainer, ваші проєкти). Логіни, ролі й правило «другий фактор лише для адмінів» ті самі, що й для сайтів з SSO.
+Authelia може бути постачальником входу OpenID Connect для сайтів і застосунків, які працюють не через цей хаб: за Cloudflare Access або з власним входом OIDC (Grafana, Portainer, ваші проєкти). Логіни, ролі й вибір, кому потрібен другий фактор, ті самі, що й для сайтів з SSO.
 
 Що потрібно: користувачі ведуться в wgctl (`sudo wgctl sso user import`) і сторінка входу публічна (`sudo wgctl site set auth --public on`), бо застосунки й Cloudflare звертаються до неї з інтернету.
 
@@ -164,12 +171,27 @@ wgctl пише розділ `identity_providers.oidc` в окремий файл
 
 **Власний застосунок.** `sudo wgctl sso oidc client add grafana --name Grafana --redirect https://grafana.example.org/login/generic_oauth`. Застосунок налаштовується за discovery-адресою `https://auth.example.com/.well-known/openid-configuration` з client_id і секретом; scopes `openid profile email groups`, PKCE S256 обов'язковий. Застосунок без сервера (SPA, мобільний): `--public`, без секрету. Секрет передається `client_secret_basic`; якщо застосунок уміє лише POST, `--auth-method client_secret_post`.
 
-**Хто може входити.** `--site САЙТ` пускає тих самих, хто має доступ до цього сайту з SSO, а сторінка «Доступи» видає обидва доступи однією клітинкою. Або власний список: `--allow "anna,group:ops"` при додаванні або `sudo wgctl sso oidc client set ID --allow ...`; без списку — усі користувачі SSO. Решта отримує відмову від Authelia, застосунок про них не дізнається. Новий секрет: `client set ID --new-secret` (старий одразу перестає діяти). Те саме в панелі: «Користувачі» → «Застосунки (OIDC)»; увімкнення, новий секрет і видалення потребують коду.
+**Хто може входити.** `--site САЙТ` пускає тих самих, хто має доступ до цього сайту з SSO, а сторінка «Доступи» видає обидва доступи однією клітинкою. Або власний список: `--allow "anna,group:ops"` при додаванні або `sudo wgctl sso oidc client set ID --allow ...`; без списку — усі користувачі SSO. Решта отримує відмову від Authelia, застосунок про них не дізнається. Новий секрет: `client set ID --new-secret` (старий одразу перестає діяти). Те саме в панелі: «Користувачі SSO» → «Застосунки (OIDC)»; увімкнення, новий секрет і видалення потребують коду.
 
-Застосунок отримує в ID-токені `preferred_username` (логін), `name`, `email` і `groups`, серед них роль. Прив'язуйте обліковий запис у застосунку до `sub` або `preferred_username`.
+Застосунок отримує в ID-токені `preferred_username` (логін), `name`, `email` і `groups`. Для застосунку, прив'язаного до сайту (`--site`), це групи саме цього сайту, без прив'язки — власна роль і групи користувача. Застосунок, що суворо звіряє видані scope, побачить там `wgctl_groups` замість `groups`; якщо він через це не впускає, зніміть прив'язку (`--site none`). Групи сайту потребують Caddy 2.8 або новішого. Прив'язуйте обліковий запис у застосунку до `sub` або `preferred_username`. Не давайте логін видаленої людини комусь іншому: застосунки сприймуть нового користувача за старого.
+
+**Як закрити доступ.** Вимкнений або видалений користувач одразу втрачає сайти з SSO і не може знову увійти в застосунок. Сесія, вже відкрита в застосунку поза хабом, належить йому самому: закрийте її там. Уже виданий токен діє до години. Новий пароль або скидання другого фактора перезапускає Authelia, тож усі входять знову і жодна стара сесія не лишається.
 
 ## Що варто знати
 
 - Не використовуйте в правилах Authelia `networks`: для публічних сайтів портал бачить адресу Cloudflare, а не відвідувача.
 - Бекенди з власним входом (вебпанелі) після SSO так само попросять свій пароль; SSO їх не замінює, а додає шар перед ними.
 - Якщо Authelia не працює, сайти з SSO віддають помилку, а решта сайтів працює як завжди. Швидко зняти SSO: `sudo wgctl site set NAS --sso off`.
+
+## Після перезавантаження SSO не працює
+
+Пакет Authelia має правило `/usr/lib/tmpfiles.d/authelia.conf`, яке під час кожного запуску сервера ставить права 0640 на все в `/etc/authelia`, зокрема на папки, і тоді в `secrets` не можна зайти. Від версії 1.26 хаб сам замінює його файлом `/etc/tmpfiles.d/authelia.conf`; якщо такий файл уже є, хаб його не чіпає.
+
+Якщо `sudo journalctl -u authelia -b` показує `permission denied`, служба не може прочитати свої файли. До перезавантаження цього не видно: запущена Authelia прочитала їх раніше. Панель попереджає про таке в «Потребує уваги» й у Signal. Виправлення:
+
+```sh
+sudo sh -c 'chown root:authelia /etc/authelia/secrets /etc/authelia/secrets/* /etc/authelia/users.yml'
+sudo sh -c 'chmod 640 /etc/authelia/secrets/* /etc/authelia/users.yml; chmod 750 /etc/authelia/secrets'
+sudo chown -R authelia:authelia /var/lib/authelia
+sudo systemctl reset-failed authelia; sudo systemctl restart authelia
+```

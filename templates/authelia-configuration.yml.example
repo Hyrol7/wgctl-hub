@@ -19,8 +19,12 @@ webauthn:
 authentication_backend:
   password_reset:
     disable: true
+  password_change:
+    disable: true       # passwords are changed in wgctl
+  refresh_interval: 'always'
   file:
     path: /etc/authelia/users.yml
+    watch: true         # a user added, changed or disabled in wgctl counts at once
     password:
       algorithm: argon2
       argon2:

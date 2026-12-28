@@ -12,11 +12,13 @@ The project is called **wgctl-hub**; the commands on the server are `wgctl` (Wir
 - **Sites by name.** `nas.example.org`, `photos.example.org` — real HTTPS certificates (Let's Encrypt via Cloudflare DNS), served by Caddy on the hub and reachable only through the tunnel.
 - **No inbound ports at home.** The router (MikroTik or any WireGuard-capable router) dials out to the hub.
 - **Internet traffic stays local.** Clients route only the hub's address into the tunnel; browsing does not go through the VPS.
-- **Web panel and CLI.** `wgctl` (root CLI) does the work; `vpnadmin` is a small panel with password + TOTP that can only call `wgctl`.
+- **Web panel and CLI.** `wgctl` (root CLI) does the work; `vpnadmin` is a panel without root rights that can only ask for the commands on a fixed list. Sign in with a passkey (Touch ID, YubiKey) or a password and a code.
 - **Guest keys for a few hours**, auto-revoke of keys unused for 60 days, key rotation reminders.
-- **SSH, RDP and other TCP services** through the hub, per key.
-- **Signal notifications**: new country or provider, impossible travel, Tor, failures, daily report.
-- **Visit log and charts**, VPS health (disk, memory, updates, certificate), **encrypted daily backups** (age).
+- **SSH, RDP and other TCP services** through the hub, per key; **turning on a PC** behind a MikroTik router (Wake-on-LAN).
+- **Single sign-on** through Authelia: users, groups and a second factor per person, different rights on every site, OIDC for applications outside the VPN.
+- **A home page for your people**: their sites, their devices, and requests for access that you answer in the panel, for a day or forever.
+- **Signal notifications** with your own texts and quiet hours: new country or provider, impossible travel, Tor, one key on two devices, failures, daily report.
+- **Live network map, activity by person and site, a log of everything** that the admin, devices and the hub do; VPS health (disk, memory, updates, certificate), **encrypted daily backups** (age).
 - **English and Ukrainian** in the CLI, notifications and panel.
 
 ## How it works
@@ -61,17 +63,21 @@ Full guide: [installation](docs/en/install.md) · [locations and routers](docs/e
 
 ## Screenshots
 
-| Dark theme | Phone |
+| Who may open what | Who opens what |
 |---|---|
-| ![Overview, dark theme](docs/img/overview-dark.png) | ![Overview on a phone](docs/img/mobile.png) |
+| ![Access page](docs/img/access.png) | ![Activity page](docs/img/activity.png) |
 
-![Access page](docs/img/access.png)
+| Home page of a user | Phone |
+|---|---|
+| ![Home page with sites and devices](docs/img/home.png) | <img src="docs/img/mobile.png" alt="Overview on a phone" width="260"> |
+
+The panel has a light and a dark theme.
 
 ## Updating
 
 ```bash
 sudo wgctl-update            # shows what changed, makes a backup, installs the latest release
-sudo wgctl-update --check    # only check; the Server page and the daily report also say when a release is out
+sudo wgctl-update --check    # only check; the panel and the daily report also say when a release is out
 # or in the panel: Settings, Server, wgctl versions
 sudo wgctl-update --rollback # back to the previous version
 ```
@@ -92,4 +98,4 @@ python3 tools/i18n.py check
 
 ## License
 
-[MIT](LICENSE). Fonts Onest and Unbounded are under the SIL Open Font License ([share/static/fonts/OFL.txt](share/static/fonts/OFL.txt)). IP geolocation by [DB-IP](https://db-ip.com) (CC BY 4.0), downloaded on your server.
+[MIT](LICENSE). The font Onest is under the SIL Open Font License ([share/static/fonts/OFL.txt](share/static/fonts/OFL.txt)), the icons are from [Tabler Icons](https://tabler.io/icons) (MIT, [license](share/static/vendor/LICENSE-tabler-icons)). IP geolocation by [DB-IP](https://db-ip.com) (CC BY 4.0), downloaded on your server.

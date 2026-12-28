@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.26.0
+
+- Network map: the two traffic lanes of a link run closer together and grow less with the speed.
+- The Log page opens faster on a big log: the list of names for the filter no longer reads every row.
+- Removed code, styles and icons that nothing used any more.
+- Guides brought up to date with the panel (Access page, roles on the map, SSO groups, requests, updating); the upgrade from the unreleased 3.x is gone from them. New pictures in the light theme: keys, sites, a location, activity and the home page.
+- `tools/screenshots.py --docs` draws the pictures of the guides with a month of made-up history and live traffic.
+- A test checks that every `wgctl` command, link and picture in the guides exists and that both languages are in step.
+
+- Fixed in the SSO guide: the secrets of Authelia were closed to the user its service runs as, so it could fail to start, for example after a
+  reboot. The guide now has the right owner and modes and a section on repairing them.
+- Fixed: Authelia did not start after a reboot of the hub. A tmpfiles rule of its package closes the directory with the secrets at every boot;
+  the hub now replaces the rule with a right one (`/etc/tmpfiles.d/authelia.conf`).
+- Security: `/etc/authelia` belongs to the user of Authelia, and root wrote files there through a predictable temporary name; a link in its
+  place could have given a broken-in Authelia root's write access. Links are no longer followed.
+- Security: `Remote-User`, `Remote-Groups`, `Remote-Email` and `Remote-Name` from a visitor are removed on sites without SSO too, so nobody can
+  call himself an admin to an application that trusts them.
+- Audit of SSO and OIDC against a real Authelia and Caddy:
+  - Security: every site of the domain received the session cookie of Authelia, so a broken-in backend could enter the other sites as its
+    visitors. The cookie now stays at the hub.
+  - Security: `Remote_User` and the like (with `_`) from a visitor are removed: PHP and Python applications read them as `Remote-User`.
+  - Security: a visitor could hide `Remote-User` or `Remote-Groups` from the backend by naming them in `Connection`.
+  - Security: an application linked to a site got the user's groups of the hub, not of the site: a `viewer` there who is `admin` on the hub
+    came as `admin`. It now gets the groups of its site.
+  - Security: with the configuration of the guide a disabled user, a removed one or an old password worked until Authelia restarted. wgctl now
+    adds `/etc/authelia/wgctl.yml`, and such changes count at once. Authelia restarts once after the update.
+  - Security: a new password and a reset of the second factor end the sessions opened before (of all users: Authelia cannot end only one).
+  - Security: two users cannot have the same email, since applications may tie accounts to it.
+  - A password in `Authorization` no longer signs in to an SSO site; it used to go on to the backend.
+  - Fixed: a grant "as in the profile" next to a grant for everyone kept the groups of the wider one.
+  - The guides tell how access ends in applications outside the hub.
+- A wider audit of Authelia and Caddy against known server and web attacks (request smuggling, source-address spoofing with `X-Forwarded-For` or `X-Real-IP`, the `..;` path-parameter traversal, open redirect, OIDC `alg=none`, claims and `request_uri` tricks). Two more things hardened:
+  - An internal site no longer passes a visitor's `X-Real-Ip`, `Forwarded` or `Via` header to the backend; Caddy sets the forwarding headers itself. A public site still gets them from Cloudflare.
+  - On a `--paths` site a request whose path contains `..`, `;` or a backslash is refused, because a backend such as Tomcat could read `/api/..;/x` as `/x` and reach a path the list does not allow. A path that truly needs `;` (a matrix parameter) no longer passes such a site.
+- The home page and the pages shown instead of a site have the logo and the icon of the panel, also in the festive look.
+- `--log hide-path` also drops the `Referer` and `Location` headers, which repeated the hidden address in the log.
+- The panel compresses its pages (three to ten times smaller), and several pages and the quick search read the hub's data at once.
+- The pages the hub shows instead of a site have the font, colours and shapes of the panel. Their font is at `/.wgctl-font/` of every address.
+- The hub checks that Authelia may open its files and warns in the panel and in Signal before a restart fails.
+
 ## 1.25.0
 
 - **Home page in the look of the panel**, light or dark as on the device; the festive look stays on top of it until 7 January. Below the

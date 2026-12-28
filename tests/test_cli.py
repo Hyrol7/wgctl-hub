@@ -197,7 +197,8 @@ def test_site_paths(hub_en):
     hub_en.run("site", "set", "in-hook", "--paths", "/hook/*", "--paths", "/health")
     pub = public()
     assert "\t@paths_in_hook path /hook/* /health\n\thandle @paths_in_hook {\n\t\treverse_proxy http://127.0.0.1:8787" in pub
-    assert pub.index("handle @paths_in_hook") < pub.index("rewrite * /notfound.html"), "everything else: 404"
+    assert "@trav_in_hook path_regexp" in pub and pub.index("@trav_in_hook") < pub.index("handle @paths_in_hook"), "a path with .. or ; is refused first"
+    assert pub.index("handle @paths_in_hook") < pub.rindex("rewrite * /notfound.html"), "everything else: 404"
     v = vpn()
     assert "@paths_in_hook path /hook/* /health" in v and "header_up -Cf-Connecting-Ip" in v and "notfound.html" in v
     assert "@paths" not in hub_en.read("/etc/caddy/wgctl.caddy").split("handle @site_other {", 1)[1].split("\n\t}", 1)[0]
@@ -566,7 +567,7 @@ def test_sso_oidc_clients(hub_en):
     st = hub_en.state()["sso"]["oidc"]
     assert st["enabled"] and "BEGIN PRIVATE KEY" in st["key"] and len(st["hmac"]) >= 64
     dropin = hub_en.read("/etc/systemd/system/authelia.service.d/wgctl-oidc.conf")
-    assert "ExecStart=\n" in dropin and "--config /etc/authelia/configuration.yml --config /etc/authelia/oidc.yml" in dropin.replace(str(hub_en.root), "")
+    assert "ExecStart=\n" in dropin and "--config /etc/authelia/configuration.yml --config /etc/authelia/wgctl.yml --config /etc/authelia/oidc.yml" in dropin.replace(str(hub_en.root), "")
     assert hub_en.read("/etc/authelia/oidc.yml").strip().endswith("{}")      # no clients yet: nothing for Authelia
     out = hub_en.run("sso", "oidc", "client", "add", "grafana", "--redirect", "https://grafana.example.net/cb",
                      "--allow", "bob,group:ops").stdout
@@ -615,7 +616,7 @@ notifier: {{filesystem: {{filename: '{d}/n.txt'}}}}
         assert r.returncode == 0, r.stdout + r.stderr
     hub_en.run("sso", "oidc", "client", "rm", "spa")
     hub_en.run("sso", "oidc", "off")
-    assert not (hub_en.root / "etc/systemd/system/authelia.service.d/wgctl-oidc.conf").exists()
+    assert "oidc.yml" not in hub_en.read("/etc/systemd/system/authelia.service.d/wgctl-oidc.conf")
     assert "grafana" in hub_en.state()["sso"]["oidc"]["clients"]
 
 

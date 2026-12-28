@@ -1,5 +1,4 @@
 Onest: Copyright 2021 The Onest Project Authors (https://github.com/simpals/onest)
-Unbounded: Copyright 2022 The Unbounded Project Authors (https://github.com/googlefonts/unbounded)
 
 The files in this directory are subsets of these fonts (Cyrillic and Latin, WOFF2).
 

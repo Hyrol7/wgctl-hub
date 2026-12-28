@@ -68,7 +68,7 @@ Until 1.11 the panel ran `sudo wgctl` with any arguments, so its unit could not 
 - It runs `/usr/local/sbin/wgctl` with that argv as a child process, never a shell, with `WGCTL_CALLER=panel`; `wgctl` then validates every value as on the command line and applies its own panel limits.
 - **`vpnadmin.service`** is confined: `NoNewPrivileges`, an empty `CapabilityBoundingSet`, `ProtectSystem=strict` with `ReadWritePaths=/etc/vpnadmin` only, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `PrivateUsers`, `ProtectKernel*`, `ProtectProc=invisible`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `IPAddressAllow=localhost`, `MemoryDenyWriteExecute`, `SystemCallFilter=@system-service` without `@privileged @resources`.
 
-Threat model: an attacker who controls the panel process (after getting past the admin key, the password and the second factor, or through a bug) can do what the panel's buttons can do: issue and revoke keys, change sites and users. For 10 minutes they can also bring back a site that was just deleted, with the access it had, a public one included. They cannot run other commands as root, read the WireGuard keys in `/etc/wgctl`, change the firewall, SSH access, the SSO portal address or Cloudflare settings, write anywhere but `/etc/vpnadmin`, or open connections beyond localhost. The log on the Overview and the agent's journal show what was done.
+Threat model: an attacker who controls the panel process (after getting past the admin key, the password and the second factor, or through a bug) can do what the panel's buttons can do: issue and revoke keys, change sites and users. For 10 minutes they can also bring back a site that was just deleted, with the access it had, a public one included. They cannot run other commands as root, read the WireGuard keys in `/etc/wgctl`, change the firewall, SSH access, the SSO portal address or Cloudflare settings, write anywhere but `/etc/vpnadmin`, or open connections beyond localhost. The Log page and the agent's journal show what was done.
 
 Check it on the hub:
 
@@ -131,7 +131,7 @@ Lockout guards: `setup` refuses if no key has panel access or if the current SSH
 ## Hardening checklist
 
 - SSH with keys only (`PasswordAuthentication no`) and only for admins: `sudo wgctl ssh setup`.
-- `unattended-upgrades` on; reboot when the Server page asks.
+- `unattended-upgrades` on; reboot when the panel asks.
 - Keep the backup secret key and the TOTP secret in a password manager, not on the VPS.
 - Grant sites per key; use `*` (all sites) only for your own devices.
 - Check the Log page after a "suspected" notification; use **Block**, not **It's me**, if unsure.

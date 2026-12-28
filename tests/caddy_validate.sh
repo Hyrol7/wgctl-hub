@@ -31,6 +31,7 @@ WGCTL_CF_FAKE=1 w cloudflare --aop on >/dev/null
 WGCTL_CF_FAKE=1 w site set hook --paths "/hook/*,/health" >/dev/null
 w site set nas --paths "/api/*" >/dev/null
 grep -q '@paths_hook path /hook/\* /health' "$R/etc/caddy/wgctl.caddy"
+grep -q '@trav_hook path_regexp' "$R/etc/caddy/wgctl.caddy"
 # --sso: forward_auth to the portal on the VPS, on the VPN path and on a public site with --paths
 w site add auth http://127.0.0.1:9091 >/dev/null
 w site set nas --sso on >/dev/null
@@ -50,6 +51,13 @@ grep -q 'request_header @sso_u_nas_2 Remote-Groups "admin,editors"' "$R/etc/cadd
 printf '{"sites": {"pve": {"grant": {"bob": {"role": "viewer"}}}}, "keys": {"phone": {"owners": ["anna", "bob"]}}}' | w access apply >/dev/null
 w site set pve --sso on >/dev/null
 WGCTL_CF_FAKE=1 w sso portal on >/dev/null
+grep -q 'header_up Cookie "(^|; \*)(authelia_session)=' "$R/etc/caddy/wgctl.caddy"
+# an application linked to a site with groups of its own: Caddy swaps the scope in its request
+w sso oidc on >/dev/null
+w sso oidc client add grafana --redirect https://grafana.example.net/cb --site nas >/dev/null
+w grant phone auth >/dev/null
+WGCTL_CADDY_BIN="$CADDY" w render >/dev/null
+grep -q 'uri @oidc_auth query scope' "$R/etc/caddy/wgctl.caddy"
 grep -q '^example.org {' "$R/etc/caddy/wgctl.caddy"
 grep -q "trust_pool file $R/etc/caddy/wgctl-aop-ca.pem" "$R/etc/caddy/wgctl.caddy"
 CF_API_TOKEN=dummyTokenForValidationOnly0123456789abc "$CADDY" validate --adapter caddyfile --config "$R/etc/caddy/Caddyfile"

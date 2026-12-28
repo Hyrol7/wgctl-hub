@@ -166,3 +166,42 @@ def test_panel_route_names(panel):
     tok = c.csrf(t)
     for path in ("/c/--admin", "/c/-y", "/s/--public", "/t/-x"):
         assert c.req("POST", path, {"csrf": tok, "act": "disable"})[0] == 404, path
+
+
+def test_visitor_cannot_name_himself_to_a_backend(hub_en):
+    """Without SSO nobody has confirmed Remote-User: a backend that trusts it must not get the visitor's own."""
+    hub_en.run("site", "add", "plain", "http://127.0.0.1:8890")
+    hub_en.run("add", "phone", "--sites", "plain")
+    caddy = (hub_en.root / "etc/caddy/wgctl.caddy").read_text()
+    block = caddy.split("handle @site_plain {")[1].split("@site_")[0]
+    for h in ("Remote-User", "Remote-Groups", "Remote-Email", "Remote-Name"):
+        assert f"header_up -{h}" in block
+
+
+def test_hidden_path_does_not_come_back_in_a_header(hub_en):
+    hub_en.run("site", "add", "hook", "http://127.0.0.1:8890")
+    hub_en.run("site", "set", "hook", "--log", "hide-path")
+    caddy = (hub_en.root / "etc/caddy/wgctl.caddy").read_text()
+    assert "request>headers>Referer delete" in caddy and "resp_headers>Location delete" in caddy
+
+
+def test_pages_are_compressed_only_for_the_panel_itself(panel):
+    """The size of a compressed page must not tell another site what is in it."""
+    import gzip
+    import http.client
+    c = Client(panel)
+    c.login()
+
+    def get(**headers):
+        h = http.client.HTTPConnection("127.0.0.1", panel.port, timeout=30)
+        h.request("GET", "/keys", headers={"Cookie": c.cookie, "X-Forwarded-For": c.ip, **{k.replace("_", "-"): v for k, v in headers.items()}})
+        r = h.getresponse()
+        return r.getheader("Content-Encoding"), r.read()
+
+    plain = get()[1]
+    for site in ("same-origin", "none"):
+        enc, body = get(Accept_Encoding="gzip", Sec_Fetch_Site=site)
+        assert enc == "gzip" and len(body) < len(plain) / 2
+        assert gzip.decompress(body)[:200] == plain[:200]
+    for h in ({}, {"Sec_Fetch_Site": "same-site"}, {"Sec_Fetch_Site": "cross-site"}):
+        assert get(Accept_Encoding="gzip", **h)[0] is None

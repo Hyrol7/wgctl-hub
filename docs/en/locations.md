@@ -2,7 +2,9 @@
 
 A **location** is any router that keeps a WireGuard tunnel to the hub and lets the hub reach the services behind it: a home, an office, a summer house, your parents' flat. You name them yourself; nothing is predefined. By default up to 8 locations get addresses `.2`–`.9` of the VPN subnet; Settings → *Keys* → *Address ranges* gives them more numbers. A location never gets an address outside its range.
 
-**In the panel:** Locations → *New location* (a name in Latin letters, a title, the networks behind the router, a code from the app). The location page then shows the router config as MikroTik commands, OpenWrt commands or a WireGuard file; afterwards it needs a code again, because it contains the router's private key.
+![Location page](../img/location.png)
+
+**In the panel:** Locations → *Add location* (a name in Latin letters, a title, the networks behind the router, a code from the app). The location page then shows the router config as MikroTik commands, OpenWrt commands or a WireGuard file; afterwards it needs a code again, because it contains the router's private key.
 
 **From SSH:**
 
@@ -98,7 +100,7 @@ Without a key of their own all devices of a location look like one router to the
 sudo wgctl location device-add home laptop --ip 192.168.1.20 --pinned   # --pinned: I confirm that the address is pinned
 ```
 
-The same in the panel: the location page → *Location devices* → *Add device*. Both show MikroTik commands that:
+The same in the panel: the location page → *Devices the hub recognises* → *Add device*. Both show MikroTik commands that:
 
 1. make the DHCP lease static;
 2. add a static ARP entry: the router answers this address only at the MAC of the pinned device;
@@ -119,7 +121,7 @@ An address is weaker than a WireGuard key: someone on the same network can fake 
 
 ### 6. Optional: turn on a PC remotely
 
-A device of the location can have a **Turn on** button (Wake-on-LAN). On the device's page choose **Waking, Set up** and enter:
+A device of the location can have a **Turn on** button (Wake-on-LAN). On the device's page find **Waking**, press **Set up** and enter:
 
 - the MAC address of the PC's wired network card;
 - one free address in the location's network, for the whole location. No device may use it and DHCP must not hand it out.

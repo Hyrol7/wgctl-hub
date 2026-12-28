@@ -36,7 +36,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.25.0"
+VERSION = "1.26.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -127,6 +127,8 @@ SSO_GROUP = cfg("sso", "group", "authelia")          # Authelia runs as this gro
 SSO_OIDC = P(cfg("sso", "oidc_file", "/etc/authelia/oidc.yml"))    # identity_providers.oidc, written by wgctl
 SSO_OIDC_DROPIN = P("/etc/systemd/system/authelia.service.d/wgctl-oidc.conf")
 SSO_LOOK = P("/etc/authelia/wgctl-look.yml")                       # theme and asset_path, written by wgctl
+SSO_BASE = P("/etc/authelia/wgctl.yml")                            # what wgctl needs from Authelia to manage its users
+SSO_TMPFILES = "tmpfiles.d/authelia.conf"                          # in /usr/lib: of the package, in /etc: of wgctl
 SSO_ASSETS = P("/etc/authelia/wgctl-assets")                       # logo.png and favicon.ico of the sign-in page
 PORTAL_DIR = P("/var/lib/wgctl/portal")
 ASK_DIR = P("/var/lib/private/wgctl-ask")            # requests from the home page, left there by wgctl-ask
@@ -334,7 +336,6 @@ def log(msg):
 JOURNAL_DB = P("/var/lib/wgctl/journal.db")
 JOURNAL_DAYS = max(1, int(cfg("policy", "journal_days", 365)))
 JOURNAL_MAX = 300_000                      # rows; the oldest go first
-JOURNAL_SIZES = (25, 50, 100, 200)
 SRC_UA = {"panel": T("панель"), "ssh": T("SSH"), "client": T("пристрій"), "sso": T("SSO"), "hub": T("хаб")}
 IP_RE = re.compile(r"(?<![\w.:])(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4}){2,7})(?![\w.:]*\w)")
 OBJ_RE = re.compile(r"^/(c|l|s|t|users|apps)/([a-z0-9_-]+(?:/[a-z0-9-]+)?)$")
@@ -547,7 +548,10 @@ def journal_query(cat="", obj="", src="", level="", ip="", q="", since="", until
         day = journal_day(dt.datetime.now(TZ).date().isoformat())
         seen = db.execute("SELECT COUNT(*), COALESCE(SUM(lvl < 2), 0), COALESCE(SUM(cat = 'connect'), 0) FROM j WHERE ts >= ?", (day,)).fetchone()
         first = db.execute("SELECT MIN(ts) FROM j").fetchone()[0]
-        names = [r[0] for r in db.execute("SELECT DISTINCT obj FROM objs LIMIT 1000")]
+        # from one name to the next through the key: DISTINCT would read every row
+        names = [r[0] for r in db.execute(
+            "WITH RECURSIVE t(o) AS (SELECT MIN(obj) FROM objs UNION ALL SELECT (SELECT MIN(obj) FROM objs WHERE obj > o) FROM t WHERE o IS NOT NULL) "
+            "SELECT o FROM t WHERE o IS NOT NULL LIMIT 1000")]
     finally:
         db.close()
     return {"items": [{"id": r[0], "at": r[1], "ts": fmt_ts(r[1]), "cat": r[2], "level": LEVELS[r[3]], "src": r[4], "who": r[5], "ip": r[6],
@@ -853,16 +857,33 @@ def run(cmd, inp=None, check=True, env=None):
 
 def write_file(path, text, mode=0o600, gid=None):
     """Atomic: a temporary file with its final mode (and group) replaces the old one, so a program that watches
-    the file never reads it half-written or with the wrong owner."""
+    the file never reads it half-written or with the wrong owner. Some directories belong to a service (/etc/authelia):
+    a link left there under the temporary name is not followed, or that service could have root write anywhere."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with open(fd, "wb" if isinstance(text, bytes) else "w") as f:
-        f.write(text)
-    if gid is not None:
-        os.chown(tmp, -1, gid)
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    tmp = f"{path}.{os.getpid()}.tmp"                    # two commands at once do not write into one file
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        with open(fd, "wb" if isinstance(text, bytes) else "w") as f:
+            f.write(text)
+            if gid is not None:
+                os.fchown(f.fileno(), -1, gid)
+            os.fchmod(f.fileno(), mode)
+        os.replace(tmp, path)
+    except BaseException:                                 # a full disk: nothing half-written stays
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def chmod_dir(path, change):
+    """New mode of a directory, change(old mode); a link in its place is refused, not followed."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(fd, change(os.fstat(fd).st_mode & 0o777))
+    finally:
+        os.close(fd)
 
 
 def shred(path):
@@ -1234,16 +1255,19 @@ STUBS = {
 }
 
 
-STUB_CSS = """
-:root{--bg:#f5f5f5;--card:#fff;--ink:#111;--soft:#63636b;--line:#e2e2e4;--ghost:#c9c9ce;--bad:#c81e1e;--warn:#b45309;--ok:#15803d}
-@media (prefers-color-scheme:dark){:root{--bg:#0b0b0c;--card:#161617;--ink:#f4f4f5;--soft:#a1a1aa;--line:#2c2c2f;--ghost:#4a4a50;--bad:#f87171;--warn:#fbbf24;--ok:#4ade80}}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:16px}
-main{width:100%;max-width:440px;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:24px;text-align:center}
-.k{display:flex;align-items:center;justify-content:center;gap:10px;font-weight:650;font-size:15px;margin:0}.k i{flex:none;width:28px;height:28px;border-radius:8px;background:var(--ink);color:var(--card);display:grid;place-items:center}.k svg{width:17px;height:17px}
+FONT_PATH = "/.wgctl-font"             # on every address of the hub: the pages of the hub look like the panel
+STUB_CSS = f"""
+@font-face{{font-family:Onest;src:url({FONT_PATH}/onest-cyr.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0400-04FF,U+2116}}
+@font-face{{font-family:Onest;src:url({FONT_PATH}/onest-lat.woff2) format("woff2");font-weight:100 900;font-display:swap}}""" + """
+:root{--bg:#f6f6f7;--card:#fff;--ink:#111113;--soft:#62626b;--line:#e4e4e7;--ghost:#c9c9ce;--bad:#c81e1e;--warn:#b45309;--ok:#15803d}
+@media (prefers-color-scheme:dark){:root{--bg:#0c0c0d;--card:#161617;--ink:#f4f4f5;--soft:#a1a1aa;--line:#2a2a2d;--ghost:#4a4a50;--bad:#f87171;--warn:#fbbf24;--ok:#4ade80}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:15px/1.55 Onest,ui-sans-serif,system-ui,sans-serif;padding:16px}
+main{width:100%;max-width:440px;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:13px;padding:24px;text-align:center}
+.k{display:flex;align-items:center;justify-content:center;gap:10px;font-weight:650;font-size:16px;margin:0}.k i{flex:none;width:30px;height:30px;border-radius:9px;background:var(--ink);color:var(--card);display:grid;place-items:center}.k svg{width:17px;height:17px}
 h1{font-size:23px;line-height:1.25;font-weight:650;letter-spacing:-.015em;margin:18px 0 8px}p{margin:0;color:var(--soft);overflow-wrap:break-word}.k{color:var(--ink)}
-.go{display:inline-flex;align-items:center;min-height:44px;max-width:100%;margin-top:20px;padding:9px 18px;border-radius:11px;background:var(--ink);color:var(--card);font-weight:600;font-size:15px;text-decoration:none;overflow-wrap:anywhere}.go:hover{opacity:.86}.go:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.go{display:inline-flex;align-items:center;min-height:44px;max-width:100%;margin-top:20px;padding:9px 18px;border-radius:9px;background:var(--ink);color:var(--card);font-weight:550;font-size:14.5px;text-decoration:none;overflow-wrap:anywhere}.go:hover{opacity:.86}.go:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 .two{background:none;color:var(--ink);box-shadow:inset 0 0 0 1px var(--line);margin-left:8px}@media (max-width:480px){.go{display:flex;justify-content:center}.two{margin:10px 0 0}}.wide{display:flex;justify-content:center;margin:10px 0 0}
-form{margin:18px 0 0;text-align:left}label{display:block;font-weight:600;font-size:14px;margin-bottom:6px}textarea{display:block;width:100%;min-height:96px;padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
+form{margin:18px 0 0;text-align:left}label{display:block;font-weight:600;font-size:14px;margin-bottom:6px}textarea{display:block;width:100%;min-height:96px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
 textarea:focus-visible{outline:2px solid var(--ink);outline-offset:1px}form .go{width:100%;justify-content:center;border:0;cursor:pointer;font-family:inherit}
 .art{display:block;width:100%;height:auto;margin:16px 0 0}.art *{transform-box:fill-box;transform-origin:center}
 .f{fill:var(--ink)}.c{fill:var(--card)}.o{fill:none;stroke:var(--ink);stroke-width:5;stroke-linecap:round;stroke-linejoin:round}.l{fill:none;stroke:var(--line);stroke-width:3;stroke-linecap:round}
@@ -1285,6 +1309,17 @@ def deny_stub(st, kind, site):
     return f"{kind}-{site}" if portal_on(st) and site != sso_portal_site(st) else kind
 
 
+@functools.lru_cache(maxsize=1)
+def page_icon():
+    """The panel's favicon inside the page: a stub answers at any address of a site and has no files of its own."""
+    try:
+        with open(f"{SHARE}/static/favicon.svg") as f:
+            svg = f.read().strip()
+    except OSError:
+        return ""
+    return '<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,' + base64.b64encode(svg.encode()).decode() + '">'
+
+
 def stub_html(title, text, art="", home=False, ask="", form=""):
     """A page the hub shows instead of a site. Everything is inside it: any address of the site answers with this file."""
     css, pic = STUB_ART.get(art, ("", ""))
@@ -1301,6 +1336,7 @@ def stub_html(title, text, art="", home=False, ask="", form=""):
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="light dark">
 <title>{title} · {html.escape(BRAND)}</title>
+{page_icon()}
 <style>{STUB_CSS}{css}</style></head><body><main>
 <p class="k"><i>{PORTAL_LOGO}</i>{html.escape(BRAND)}</p>
 {pic}<h1>{title}</h1><p>{text}</p>{form}{link}
@@ -1327,6 +1363,13 @@ def write_stubs(st):
         write_file(f"{STUB_DIR}/{f}", text, 0o644)
 
 
+def font_lines(indent=1):
+    """The font of the panel for the pages of the hub: two public files at one reserved path."""
+    t = "\t" * indent
+    return [f"{t}handle {FONT_PATH}/* {{", f"{t}\turi strip_prefix {FONT_PATH}", f"{t}\theader Cache-Control \"public, max-age=604800\"",
+            f"{t}\tfile_server {{", f"{t}\t\troot {SHARE}/static/fonts", f"{t}\t}}", f"{t}}}", ""]
+
+
 def stub_lines(page, code, indent):
     t = "\t" * indent
     return [f"{t}rewrite * /{page}.html", f"{t}file_server {{", f"{t}\troot {STUB_DIR}",
@@ -1340,15 +1383,44 @@ CF_HEADERS = ("Cf-Connecting-Ip", "Cf-Connecting-Ipv6", "Cf-Ipcountry", "True-Cl
 
 # Headers that would tell an external backend about the VPN behind the hub (the key's address in the tunnel).
 FWD_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip", "Forwarded", "Via")
+# Forwarding headers a visitor could forge to tell a backend a false source address. Caddy sets X-Forwarded-* itself;
+# these it leaves as the visitor sent them, so on an internal site they are removed (an external site drops all of FWD_HEADERS).
+CLIENT_FWD = ("X-Real-Ip", "Forwarded", "Via")
 
 
 # Identity headers that the SSO portal (Authelia and the like) gives the backend after a successful login.
 SSO_HEADERS = ("Remote-User", "Remote-Groups", "Remote-Email", "Remote-Name")
+SSO_ALIASES = "Remote_*"            # Remote_User: PHP and WSGI apps cannot tell it from Remote-User
 SSO_DEFAULT = "127.0.0.1:9091"
+SSO_COOKIE = "authelia_session"
 
 
 def sso_backend(st):
     return (st.get("sso") or {}).get("backend") or SSO_DEFAULT
+
+
+def sso_cookies(st):
+    """Names of the portal's session cookie. The browser sends it to every site of the domain, and whoever has it is signed in
+    as that user everywhere, so a backend must never see it. None: the hub has no SSO."""
+    if not ((st.get("sso") or {}).get("managed") or any(s.get("sso") for s in st["sites"].values())):
+        return []
+    names = {SSO_COOKIE}
+    try:
+        with open(SSO_CONFIG) as f:
+            session = re.search(r"^session:[^\n]*\n((?:[ \t#-][^\n]*\n|\n)*)", f.read() + "\n", re.M)
+    except (OSError, UnicodeDecodeError):
+        session = None
+    if session:
+        names |= set(re.findall(r"^[ \t-]*name:[ \t]*['\"]?([A-Za-z0-9_.-]+)", session.group(1), re.M))
+    return sorted(names)
+
+
+def cookie_lines(names, t):
+    """header_up lines that take these cookies out of the request and leave the others."""
+    if not names:
+        return []
+    one = "|".join(re.escape(n) for n in names)
+    return [f'{t}header_up Cookie "(^|; *)({one})=[^;]*" ""', f'{t}header_up Cookie "^; *" ""']
 
 
 def site_sso(st, s):
@@ -1361,6 +1433,12 @@ def groups_expr(names):
     return "{http.vars.wgctl_ag}.matches('(^|,) *(" + "|".join(names) + ") *(,|$)')"
 
 
+def grant_order(grants):
+    """From the weakest to the strongest: everyone signed in, groups, single users."""
+    return (["*"] if "*" in grants else []) + sorted(w for w in grants if w.startswith("group:")) + \
+        sorted(w for w in grants if w != "*" and not w.startswith("group:"))
+
+
 def sso_grant_lines(s, m, t):
     """Who may enter an SSO site and what the backend sees in Remote-Groups, after forward_auth.
     The portal's groups are kept in a variable first. Then the grants run in order, a later one overriding an earlier
@@ -1371,9 +1449,8 @@ def sso_grant_lines(s, m, t):
     roles = site_roles(s)
     role_cond = "" if len(roles) == len(SSO_ROLES) else " && " + groups_expr(roles)
     L = [f"{t}vars wgctl_ag {{http.request.header.Remote-Groups}}"]
-    order = (["*"] if "*" in grants else []) + sorted(w for w in grants if w.startswith("group:")) + \
-        sorted(w for w in grants if w != "*" and not w.startswith("group:"))
-    for i, who in enumerate(order):
+    set_before = False
+    for i, who in enumerate(grant_order(grants)):
         g = grants[who]
         if who == "*":
             name, cond = f"sso_a_{m}", "true"
@@ -1386,16 +1463,22 @@ def sso_grant_lines(s, m, t):
         L += [f"{t}@{name} expression `{cond}`", f"{t}vars @{name} wgctl_ok yes"]
         if grant_groups(g):
             L.append(f'{t}request_header @{name} Remote-Groups "{",".join(grant_groups(g))}"')
+            set_before = True
+        elif set_before:                     # "as in the profile" after a wider grant has written its own groups
+            L.append(f"{t}request_header @{name} Remote-Groups {{http.vars.wgctl_ag}}")
     return L + [f"{t}@sso_ok_{m} vars wgctl_ok yes"]
 
 
-def site_proxy_lines(site, indent, m, strip_cf=False, sso=None, deny="ssodeny"):
+def site_proxy_lines(site, indent, m, strip_cf=False, sso=None, deny="ssodeny", cookies=()):
     """The proxy of a site; with --paths only those paths reach the backend, the rest gets 404 here."""
     paths = site.get("paths") or []
     if not paths:
-        return proxy_lines(site, indent, strip_cf, sso, m, deny)
+        return proxy_lines(site, indent, strip_cf, sso, m, deny, cookies)
     t = "\t" * indent
-    return ([f"{t}@paths_{m} path {' '.join(paths)}", f"{t}handle @paths_{m} {{"] + proxy_lines(site, indent + 1, strip_cf, sso, m, deny)
+    # A path with ".." , ";" or "\\" is refused before the allow-list is checked: Caddy keeps such a path as it is, and a
+    # backend (Tomcat and the like) could read "/api/..;/x" as "/x" and so reach a path that --paths does not allow.
+    return ([f"{t}@trav_{m} path_regexp (?i)(\\.\\.|;|%2e%2e|%3b|%5c|\\\\)", f"{t}handle @trav_{m} {{"] + stub_lines("notfound", 404, indent + 1) + [f"{t}}}",
+             f"{t}@paths_{m} path {' '.join(paths)}", f"{t}handle @paths_{m} {{"] + proxy_lines(site, indent + 1, strip_cf, sso, m, deny, cookies)
             + [f"{t}}}", f"{t}handle {{"] + stub_lines("notfound", 404, indent + 1) + [f"{t}}}"])
 
 
@@ -1412,27 +1495,37 @@ def sso_log_lines(t):
     return [f"{t}log_append sso_user {{http.request.header.Remote-User}}"] if caddy_logs_user() else []
 
 
-def sso_auth_lines(backend, t):
-    """Identity headers from the visitor are removed, then the portal checks the session (forward_auth)."""
-    return ([f"{t}request_header -{h}" for h in SSO_HEADERS]
-            + [f"{t}forward_auth {backend} {{", f"{t}\turi /api/authz/forward-auth",
+def sso_auth_lines(backend, t, m):
+    """Identity headers from the visitor are removed, then the portal checks the session (forward_auth). A header named in
+    Connection is dropped on the way to the backend, so a visitor could hide who they are: such a Connection goes too.
+    The portal never sees Authorization: it would take a password there, which then goes on to the backend, and refuse the
+    backend's own tokens."""
+    return ([f"{t}request_header -{h}" for h in (*SSO_HEADERS, SSO_ALIASES)]
+            + [f"{t}@sso_hop_{m} header_regexp Connection (?i)remote", f"{t}request_header @sso_hop_{m} -Connection",
+               f"{t}forward_auth {backend} {{", f"{t}\turi /api/authz/forward-auth", f"{t}\theader_up -Authorization",
+               f"{t}\theader_up -Proxy-Authorization",
                f"{t}\tcopy_headers {' '.join(SSO_HEADERS)}", f"{t}}}"])
 
 
-def proxy_lines(site, indent, strip_cf=False, sso=None, m="x", deny="ssodeny"):
+def proxy_lines(site, indent, strip_cf=False, sso=None, m="x", deny="ssodeny", cookies=(), named=False):
     if sso:
         # SSO: every request is first checked by the portal (forward_auth); without a session the visitor is sent
         # to its login page. In a route the order is as written: identity headers that the visitor sent are removed
         # first, so only the portal can set them for the backend. Only users with a grant on this site reach the
         # backend, with Remote-Groups for this site; the rest get the hub's 403 page.
         t = "\t" * indent
-        L = [f"{t}route {{"] + sso_auth_lines(sso["backend"], t + "\t") + sso_log_lines(t + "\t") + sso_grant_lines(sso["site"], m, t + "\t")
-        px = proxy_lines(site, indent + 1, strip_cf)
+        L = [f"{t}route {{"] + sso_auth_lines(sso["backend"], t + "\t", m) + sso_log_lines(t + "\t") + sso_grant_lines(sso["site"], m, t + "\t")
+        px = proxy_lines(site, indent + 1, strip_cf, cookies=cookies, named=True)
         px[0] = px[0].replace("reverse_proxy ", f"reverse_proxy @sso_ok_{m} ", 1)
         return L + px + stub_lines(deny, 403, indent + 1) + [f"{t}}}"]
     t = "\t" * indent
     b = site["backend"]
     sub = [f"{t}\theader_up -{h}" for h in CF_HEADERS] if strip_cf else []
+    if strip_cf and not site.get("external"):          # an external site drops the whole set below
+        sub += [f"{t}\theader_up -{h}" for h in CLIENT_FWD]
+    if not named:                       # nobody has confirmed who this is: a backend that knows SSO must not take the visitor's word
+        sub += [f"{t}\theader_up -{h}" for h in (*SSO_HEADERS, SSO_ALIASES)]
+    sub += cookie_lines(cookies, t + "\t")
     if site.get("external"):
         sub += [f"{t}\theader_up -{h}" for h in FWD_HEADERS]
     if site.get("insecure") and b.startswith("https://"):
@@ -1473,13 +1566,16 @@ def ssh_ips(st):
     return sorted(set(ips), key=octet)
 
 
-def bare_portal_lines(st, name, m, t):
+def portal_site_lines(st, name, m, t):
     """A visit straight to the sign-in page (no site to return to) goes to the home page, which asks to sign in and
     lets in. Without this Authelia shows its second-factor screen after the password to everyone, also to those who
     do not need it. Requests with a query (rd=..., OIDC) and all other paths stay with Authelia."""
-    if not portal_on(st) or name != sso_portal_site(st):
+    if name != sso_portal_site(st):
         return []
-    return [f"{t}@bare_{m} {{", f"{t}\tmethod GET", f"{t}\tpath /", f"{t}\texpression `{{http.request.uri.query}} == ''`", f"{t}}}",
+    L = oidc_scope_lines(st, m, t)
+    if not portal_on(st):
+        return L
+    return L + [f"{t}@bare_{m} {{", f"{t}\tmethod GET", f"{t}\tpath /", f"{t}\texpression `{{http.request.uri.query}} == ''`", f"{t}}}",
             f"{t}redir @bare_{m} https://{DOMAIN}/ 302"]
 
 
@@ -1494,6 +1590,7 @@ def render_caddy(st):
     else:
         L += caddy_log_lines(1) + [""]
     L += ["\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}", ""]
+    L += font_lines()
     disabled = sorted({c["ip"] for c in st["clients"].values() if c["status"] == "disabled"},
                       key=octet)
     if disabled:
@@ -1510,6 +1607,8 @@ def render_caddy(st):
                   "\t\t\t\tReferrer-Policy same-origin", "\t\t\t}",
                   f"\t\t\treverse_proxy 127.0.0.1:{panel.get('port', 8090)}", "\t\t}"]
         L += ["\t\thandle {", "\t\t\tabort", "\t\t}", "\t}", ""]
+    portal, cookies = sso_backend(st), sso_cookies(st)
+    hide = lambda s: () if s["backend"].split("://", 1)[-1] == portal else cookies      # the portal itself needs its cookie
     for name in sorted(st["sites"]):
         s = st["sites"][name]
         ips = allowed_ips(st, name)
@@ -1517,7 +1616,7 @@ def render_caddy(st):
         L += [f"\t@site_{m} host {name}.{DOMAIN}", f"\thandle @site_{m} {{"] + site_log_lines(s, m, 2)
         if ips:
             L += [f"\t\t@allow_{m} remote_ip {' '.join(ips)}", f"\t\thandle @allow_{m} {{"]
-            L += bare_portal_lines(st, name, m, "\t\t\t") + site_proxy_lines(s, 3, m, strip_cf=True, sso=site_sso(st, s), deny=deny_stub(st, "ssodeny", name)) + ["\t\t}"]
+            L += portal_site_lines(st, name, m, "\t\t\t") + site_proxy_lines(s, 3, m, strip_cf=True, sso=site_sso(st, s), deny=deny_stub(st, "ssodeny", name), cookies=hide(s)) + ["\t\t}"]
         L += ["\t\thandle {"] + stub_lines(deny_stub(st, "noaccess", name), 403, 3) + ["\t\t}", "\t}", ""]
     if all_devices(st):
         # opened on a device of a location: shows which address the hub sees, and leaves it in the log for the check
@@ -1538,8 +1637,8 @@ def render_caddy(st):
             L += [f"\t@nolog path {' '.join(skip)}", "\tlog_skip @nolog", ""]       # a separate block: its own log
         L += ["\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}"]
         s = st["sites"][name]
-        L += bare_portal_lines(st, name, name.replace("-", "_"), "\t")
-        L += site_proxy_lines(s, 1, name.replace("-", "_"), sso=site_sso(st, s), deny=deny_stub(st, "ssodeny", name)) + ["}"]
+        L += font_lines() + portal_site_lines(st, name, name.replace("-", "_"), "\t")
+        L += site_proxy_lines(s, 1, name.replace("-", "_"), sso=site_sso(st, s), deny=deny_stub(st, "ssodeny", name), cookies=hide(s)) + ["}"]
     if portal_on(st):
         # The portal page DOMAIN itself: public through Cloudflare, only after signing in; every user gets
         # their own page (generated by wgctl), chosen by the Remote-User that only the SSO portal sets.
@@ -1547,7 +1646,7 @@ def render_caddy(st):
               f"{DOMAIN} {{", f"\tbind {PUBLIC_IP}"] + pub_tls + caddy_log_lines(1) + [""]
         L += ["\theader {", f"\t\tContent-Security-Policy \"{PORTAL_CSP}\"", "\t\tX-Frame-Options DENY", "\t\tX-Content-Type-Options nosniff",
               "\t\tReferrer-Policy same-origin", "\t}", "\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}"]
-        L += ["\troute {"] + sso_auth_lines(sso_backend(st), "\t\t") + [
+        L += ["\troute {"] + sso_auth_lines(sso_backend(st), "\t\t", "home") + [
             # only "/" serves a page, and always the signed-in user's own: /u/<other>.html is never reachable
             "\t\t@home path /", "\t\thandle @home {", "\t\t\trewrite * /u/{http.request.header.Remote-User}.html",
             "\t\t\theader Cache-Control \"no-store\"", "\t\t\tfile_server {",
@@ -3045,7 +3144,7 @@ def cmd_sso_user_add(a):
         if a.name in users:
             die(T("Користувач {0} вже є", a.name))
         pw, generated = read_password(a)
-        users[a.name] = {"display": clean_note(a.display or a.name), "email": clean_email(a.email),
+        users[a.name] = {"display": clean_note(a.display or a.name), "email": check_email(st, a.name, clean_email(a.email)),
                          "role": parse_role(a.role or "user"), "groups": parse_groups(a.groups),
                          "hash": hash_password(pw), "disabled": False, "created": now()}
         save(st)
@@ -3061,6 +3160,15 @@ def clean_email(v):
     if v and not re.fullmatch(r"[^@\s]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}", v):
         die(T("Email у форматі ім'я@домен"))
     return v
+
+
+def check_email(st, name, email):
+    """Applications often tell people apart by email: with somebody else's one a user would get into their account."""
+    own = lambda n, v: (v or f"{n}@{DOMAIN}").lower()
+    for n, u in sso_users(st).items():
+        if n != name and own(n, u.get("email")) == own(name, email):
+            die(T("Email {0} уже має користувач {1}: застосунки могли б сплутати їхні акаунти", own(name, email), n))
+    return email
 
 
 def config_2fa(text):
@@ -3122,7 +3230,7 @@ def cmd_sso_user_set(a):
             u["display"] = clean_note(a.display) or a.name
             msgs.append(T("ім'я"))
         if a.email is not None:
-            u["email"] = clean_email(a.email)
+            u["email"] = check_email(st, a.name, clean_email(a.email))
             msgs.append("email")
         if a.role is not None and parse_role(a.role) != user_role(u):
             u["role"] = a.role
@@ -3155,6 +3263,8 @@ def cmd_sso_user_set(a):
             die(T("Нічого не змінено. Див. wgctl sso user set -h"))
         save(st)
         apply(st, wg=False)
+        if pw:
+            authelia_sign_out()
     log(T("EVENT:security Змінено користувача SSO {0}: {1}", a.name, "; ".join(msgs)))
     print(f"{a.name}: " + "; ".join(msgs))
     if generated:
@@ -3187,6 +3297,13 @@ def cmd_sso_user_rm(a):
     print(T("Користувача {0} видалено", a.name))
 
 
+def authelia_sign_out():
+    """Ends every SSO session. Authelia keeps them in memory and cannot end those of one user, and after a new password a
+    session opened with the old one would live on for up to a month ("remember me")."""
+    if authelia_live():
+        run(["systemctl", "try-restart", "authelia"], check=False)
+
+
 def authelia_reset_2fa(name, quiet=False):
     """Removes the user's TOTP and WebAuthn devices from Authelia's database (run as the authelia user,
     so the database files keep their owner). At the next sign-in the user registers a second factor again."""
@@ -3215,6 +3332,7 @@ def cmd_sso_user_reset(a):
     st = load()
     get_user(st, a.name)
     authelia_reset_2fa(a.name)
+    authelia_sign_out()
     log(T("EVENT:security Скинуто другий фактор користувача SSO {0}", a.name))
     print(T("Другий фактор {0} скинуто: при наступному вході користувач додасть його знову", a.name))
 
@@ -3412,10 +3530,6 @@ def grant_for(st, s, user):
     return hit
 
 
-def sso_allowed(st, s, user):
-    return bool(s.get("sso")) and grant_for(st, s, user) is not None
-
-
 def migrate_access(st):
     """State 3 -> 4 (wgctl 1.x -> 1.8): the per-site allow list becomes grants, so that nothing changes for anyone.
     A user on the list (or everyone, with an empty list, when wgctl manages the users) gets their current role and
@@ -3553,7 +3667,7 @@ PORTAL_LOGO = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
                '<circle cx="12" cy="3.5" r="2"/><circle cx="4.6" cy="16.3" r="2"/><circle cx="19.4" cy="16.3" r="2"/></svg>')
 
 
-# Festive home page, 24 December to 7 January: snow, a garland, snow on the cards, an embroidered star for a logo, a
+# Festive home page, 24 December to 7 January: snow, a garland, snow on the cards, a
 # village, a greeting for the day and the days left to the New Year. CSS and inline SVG only, as the rest of the page.
 FESTIVE_CSS = """
 :root{--page:#dce8f4;--soft:#59606a;--capline:#a9c1d9;--cap:#fff;--far:#c3d6e9;--mid:#d8e5f1;--near:#fff;--wall:#fbf6ea;--wall2:#e4dccb;
@@ -3562,7 +3676,6 @@ FESTIVE_CSS = """
 --wall:#56606f;--wall2:#414b5a;--roof:#22304a;--tree:#17342f;--tree2:#112925;--win:#ffc85a;--wood:#2a2019}}
 body{min-height:100vh;display:flex;flex-direction:column;overflow-x:clip}
 .top,.gar{position:relative;z-index:2}main{width:100%;position:relative;z-index:1;padding-top:46px}
-.logo{width:40px;height:40px;margin:-5px;background:none;border-radius:0}.logo svg{width:40px;height:40px}
 .gar{height:26px;margin:-1px 0 -25px;pointer-events:none}.gar svg{display:block;width:100%;height:26px}.gar rect{width:100%;height:26px}
 .g1,.g2{animation:glow 2.6s ease-in-out infinite alternate}.g2{animation-delay:-2.6s}
 @keyframes glow{from,20%{opacity:.72}to{opacity:1}}
@@ -3582,8 +3695,6 @@ body{min-height:100vh;display:flex;flex-direction:column;overflow-x:clip}
 .vil{display:block;flex:none;margin-top:auto;height:clamp(170px,22vw,280px);width:100%;position:relative;z-index:0;pointer-events:none}
 @media (prefers-reduced-motion:reduce){.fl i,.g1,.g2{animation:none}}
 """
-FESTIVE_LOGO = ('<svg viewBox="0 0 40 40" aria-hidden="true"><path fill="#f7c600" d="M20 20L20 10.1L27 3.09V13ZM20 20L29.9 20L36.91 27H27ZM20 20V29.9L13 36.91V27ZM20 20H10.1L3.09 13H13Z"/>'
-                '<path fill="#1f6fd1" d="M20 20L27 13H36.91L29.9 20ZM20 20L27 27V36.91L20 29.9ZM20 20L13 27H3.09L10.1 20ZM20 20L13 13V3.09L20 10.1Z"/></svg>')
 FESTIVE_TOP = """<div class="gar" aria-hidden="true"><svg><defs><pattern id="gl0" width="240" height="26" patternUnits="userSpaceOnUse"><path d="M0 1Q120 27 240 1" fill="none" stroke="#3c5a80" stroke-width="1.6"/></pattern>
 <pattern id="gl1" width="240" height="26" patternUnits="userSpaceOnUse"><ellipse cx="19" cy="10" rx="4" ry="5.5" fill="var(--blue)"/><ellipse cx="101" cy="19" rx="4" ry="5.5" fill="var(--blue)"/><ellipse cx="180" cy="16" rx="4" ry="5.5" fill="var(--blue)"/></pattern>
 <pattern id="gl2" width="240" height="26" patternUnits="userSpaceOnUse"><ellipse cx="60" cy="16" rx="4" ry="5.5" fill="var(--gold)"/><ellipse cx="139" cy="19" rx="4" ry="5.5" fill="var(--gold)"/><ellipse cx="221" cy="10" rx="4" ry="5.5" fill="var(--gold)"/></pattern>
@@ -3734,7 +3845,7 @@ def portal_html(st, user):
     body += portal_devices(st, user, e) + portal_requests(st, user, e)
     auth = f"https://{sso_portal_site(st) or 'auth'}.{DOMAIN}"
     day = festive_day(st)
-    css, logo, top, end = (PORTAL_CSS + FESTIVE_CSS, FESTIVE_LOGO, FESTIVE_TOP, FESTIVE_END) if day else (PORTAL_CSS, PORTAL_LOGO, "", "")
+    css, top, end = (PORTAL_CSS + FESTIVE_CSS, FESTIVE_TOP, FESTIVE_END) if day else (PORTAL_CSS, "", "")
     hello = festive_greeting(day, name) if day else T("Вітаємо, {0}", name)
     count = festive_count(day) if day else ""
     count = f'<p class="count">{e(count)}</p>\n' if count else ""
@@ -3744,8 +3855,9 @@ def portal_html(st, user):
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="light dark">
 <title>{e(DOMAIN)} · {e(BRAND)}</title>
+{page_icon()}
 <style>{css}</style></head><body>
-<header class="top"><div class="bar"><span class="brand"><span class="logo">{logo}</span><span>{e(BRAND)}</span></span>
+<header class="top"><div class="bar"><span class="brand"><span class="logo">{PORTAL_LOGO}</span><span>{e(BRAND)}</span></span>
 <span class="who">{e(name)}</span><a class="btn plain" href="{auth}/settings">{e(T("Мій вхід"))}</a>
 <a class="btn plain" href="{auth}/logout?rd=https%3A%2F%2F{DOMAIN}%2F">{e(T("Вийти"))}</a></div></header>
 {top}<main><h1>{e(hello)}</h1>
@@ -3811,6 +3923,7 @@ def cmd_sso_portal(a):
 OIDC_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 OIDC_CLAIMS = ["groups", "email", "email_verified", "preferred_username", "name"]
 OIDC_SCOPES = ["openid", "profile", "email", "groups"]
+OIDC_SITE_GROUPS = "wgctl_groups"       # the scope that gives a linked application the groups of its site, see oidc_scope_lines
 OIDC_AUTH_METHODS = ("client_secret_basic", "client_secret_post")
 
 
@@ -3923,10 +4036,38 @@ def oidc_policy(st, c):
                               {"policy": "one_factor", "subject": flat(subj)}]}
 
 
+def oidc_groups(st, c):
+    """Groups of the user in a linked application: the same as on its site, or "admin" of the hub would be an admin of an
+    application whose site gives only "viewer". An expression of Authelia (CEL), the strongest grant first. None: as in the profile."""
+    s = oidc_linked(st, c)
+    if not s or all(g.get("role") is None for g in site_grants(s).values()):
+        return None
+    roles, grants = site_roles(s), site_grants(s)
+    limit = "" if len(roles) == len(SSO_ROLES) else " && (" + " || ".join(f"{yq(r)} in groups" for r in roles) + ")"
+    out = 'groups.filter(g, false)'
+    for who in grant_order(grants):
+        g = grants[who]
+        cond = "true" if who == "*" else f"{yq(who[6:])} in groups" if who.startswith("group:") else f"username == {yq(who)}"
+        cond += limit if g.get("role") is None else ""
+        out = f"{cond} ? {'groups' if not grant_groups(g) else '[' + ', '.join(yq(x) for x in grant_groups(g)) + ']'} : ({out})"
+    return out
+
+
+def oidc_scope_lines(st, m, t):
+    """Authelia lets nobody change what its scope "groups" gives, so an application whose site sets the groups gets a scope of
+    wgctl instead: Caddy swaps the name in the application's request. Authelia refuses "groups" itself to such an application,
+    so a request that comes another way gets no groups of the hub."""
+    ids = [cid for cid, c in sorted(oidc_clients(st).items()) if oidc_groups(st, c)] if oidc_on(st) and caddy_logs_user() else []
+    if not ids:
+        return []
+    return [f"{t}@oidc_{m} {{", f"{t}\tpath /api/oidc/authorization", f"{t}\tquery {' '.join(f'client_id={x}' for x in ids)}", f"{t}}}",
+            f'{t}uri @oidc_{m} query scope "(^| )groups( |$)" "${{1}}{OIDC_SITE_GROUPS}${{2}}"']
+
+
 def oidc_policies(st):
     """What Authelia has to know about access to the applications. Compared before and after a change of rights:
     Authelia is restarted only if this is different."""
-    return {cid: oidc_policy(st, c) for cid, c in oidc_clients(st).items()} if oidc_on(st) else {}
+    return {cid: (oidc_policy(st, c), oidc_groups(st, c)) for cid, c in oidc_clients(st).items()} if oidc_on(st) else {}
 
 
 def oidc_link(st, c, site):
@@ -3985,17 +4126,22 @@ def yaml_val(v, ind):
 
 def render_oidc(st):
     o = oidc_state(st)
-    clients, policies = [], {}
+    clients, policies, claims, attrs = [], {}, {"wgctl": {"id_token": OIDC_CLAIMS}}, {}
     for cid in sorted(oidc_clients(st)):
         c = oidc_clients(st)[cid]
         pol = f"wgctl_{cid.replace('-', '_')}"
         policies[pol] = oidc_policy(st, c)
+        own = oidc_groups(st, c)
+        if own and caddy_logs_user():
+            attrs[pol] = {"expression": own}
+            claims[pol] = {"id_token": OIDC_CLAIMS, "custom_claims": {"groups": {"attribute": pol}}}
         x = {"client_id": cid, "client_name": c.get("name") or cid, "public": bool(c.get("public"))}
         if not c.get("public"):
             x["client_secret"] = c["hash"]
-        x.update({"authorization_policy": pol, "claims_policy": "wgctl", "consent_mode": "implicit",
+        x.update({"authorization_policy": pol, "claims_policy": pol if pol in attrs else "wgctl", "consent_mode": "implicit",
                   "require_pkce": True, "pkce_challenge_method": "S256",
-                  "redirect_uris": c["redirects"], "scopes": OIDC_SCOPES,
+                  "redirect_uris": c["redirects"],
+                  "scopes": [OIDC_SITE_GROUPS if x == "groups" else x for x in OIDC_SCOPES] if pol in attrs else OIDC_SCOPES,
                   "response_types": ["code"], "grant_types": ["authorization_code"],
                   "access_token_signed_response_alg": "none", "userinfo_signed_response_alg": "none",
                   "token_endpoint_auth_method": "none" if c.get("public") else c.get("auth_method") or OIDC_AUTH_METHODS[0]})
@@ -4006,20 +4152,41 @@ def render_oidc(st):
     doc = {"identity_providers": {"oidc": {
         "hmac_secret": o["hmac"],
         "jwks": [{"key_id": "wgctl", "algorithm": "RS256", "use": "sig", "key": o["key"]}],
-        "claims_policies": {"wgctl": {"id_token": OIDC_CLAIMS}},
+        "claims_policies": claims,
         "authorization_policies": policies,
         "clients": clients}}}
+    if attrs:
+        doc["identity_providers"]["oidc"]["scopes"] = {OIDC_SITE_GROUPS: {"claims": ["groups"]}}
+        doc["definitions"] = {"user_attributes": attrs}
     return head + yaml_val(doc, 0) + "\n"
 
 
 def authelia_dropin(st):
     """systemd drop-in: Authelia loads wgctl's files after its own configuration. None: nothing to load."""
-    extra = ([SSO_OIDC] if oidc_on(st) else []) + ([SSO_LOOK] if sso_look(st) else [])
+    extra = ([SSO_BASE] if (st.get("sso") or {}).get("managed") else []) + ([SSO_OIDC] if oidc_on(st) else []) + ([SSO_LOOK] if sso_look(st) else [])
     if not extra:
         return None
     exe = shutil.which(SSO_BIN) or "/usr/bin/authelia"
-    return ("# wgctl: " + ("OIDC clients from " + SSO_OIDC if extra == [SSO_OIDC] else "OIDC clients and the look of the sign-in page")
+    return ("# wgctl: users, OIDC clients and the look of the sign-in page"
             + "\n[Service]\nExecStart=\n" + f"ExecStart={exe} " + " ".join(f"--config {x}" for x in [SSO_CONFIG, *extra]) + "\n")
+
+
+def render_sso_base():
+    """The users file is wgctl's: Authelia reads it again after every change and asks it at every request, so a disabled user
+    is out at once, not after a restart or five minutes. A password changed in Authelia itself would be lost with the next
+    change in wgctl (the old one would work again), so it is changed here only."""
+    return (T("# Згенеровано wgctl. Не редагуйте вручну: зміни зітруться.") + "\n"
+            "authentication_backend:\n  refresh_interval: 'always'\n  password_change:\n    disable: true\n"
+            "  password_reset:\n    disable: true\n  file:\n    watch: true\n")
+
+
+def sso_base_apply(st):
+    """After an update: the settings above for an Authelia that ran without them. What it refuses is rolled back."""
+    if (st.get("sso") or {}).get("managed") and os.path.exists(SSO_CONFIG):
+        try:
+            authelia_apply(st)
+        except SystemExit:
+            log("authelia: wgctl.yml refused")
 
 
 def authelia_env():
@@ -4039,6 +4206,68 @@ def authelia_configs():
     return ["--config", SSO_CONFIG]
 
 
+def may_use(path, uid, gids, need):
+    """Whether a user may do that (4 read, 2 write, 1 enter) with a file and pass every directory above it: plain modes, no ACL."""
+    def ok(p, bits):
+        s = os.stat(p)
+        mode = s.st_mode >> 6 if s.st_uid == uid else s.st_mode >> 3 if s.st_gid in gids else s.st_mode
+        return mode & bits == bits
+    up = os.path.dirname(path)
+    while up != os.path.dirname(up):
+        if not ok(up, 1):
+            return False
+        up = os.path.dirname(up)
+    return ok(path, need)
+
+
+def authelia_denied():
+    """Files the user of the authelia service may not open. A running Authelia read them long ago and shows nothing;
+    it fails at the next start, which may be a reboot weeks later. None: all is well, or no such service."""
+    if not authelia_live():
+        return None
+    r = run(["systemctl", "show", "authelia", "-p", "LoadState,User,Group,Environment"], check=False)
+    kv = dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln)
+    user = kv.get("User", "")
+    if kv.get("LoadState") != "loaded" or user in ("", "root", "0"):
+        return None
+    import grp
+    import pwd
+    try:
+        pw = pwd.getpwnam(user)
+        gids = set(os.getgrouplist(user, pw.pw_gid))
+        if kv.get("Group"):
+            gids.add(grp.getgrnam(kv["Group"]).gr_gid)
+    except KeyError:
+        return None
+    need = {x: 4 for x in [*authelia_configs()[1::2], SSO_USERS, *re.findall(r"AUTHELIA_\w+_FILE=([^\s\"]+)", kv.get("Environment", ""))]}
+    need.update({os.path.dirname(SSO_DB): 7, SSO_DB: 6})
+    bad = [p for p, bits in need.items() if os.path.exists(p) and not may_use(p, pw.pw_uid, gids, bits)]
+    return {"user": user, "files": bad} if bad else None
+
+
+def authelia_tmpfiles():
+    """The Authelia package ships a tmpfiles rule that sets 0640 on everything in /etc/authelia at every boot, directories too,
+    and a directory without x cannot be entered: the secrets are closed and Authelia does not start. A file of the same name in
+    /etc replaces that rule; an existing one belongs to the owner and stays. ~ keeps a file without x and a directory with it.
+    True: written now."""
+    ours = P("/etc/" + SSO_TMPFILES)
+    try:
+        with open(P("/usr/lib/" + SSO_TMPFILES)) as f:
+            broken = re.search(r"^Z\s+/etc/authelia/\*\s+0?640\s", f.read(), re.M)
+    except OSError:
+        return False
+    if not broken or os.path.lexists(ours):
+        return False
+    write_file(ours, "# wgctl: the rule of the package takes x from the directories, and Authelia cannot start after a reboot\n"
+                     "e /etc/authelia   0755  authelia authelia - -\n"
+                     "Z /etc/authelia/* ~0750 authelia authelia - -\n", 0o644)
+    for d in (os.path.dirname(SSO_STORAGE_KEY), SSO_ASSETS):              # what the package has already closed
+        if os.path.isdir(d):
+            chmod_dir(d, lambda m: m | 0o110)
+    log("authelia: tmpfiles rule replaced")
+    return True
+
+
 def authelia_live():
     return not DRY and bool(shutil.which(SSO_BIN) or os.path.exists(SSO_BIN))
 
@@ -4049,6 +4278,8 @@ def authelia_apply(st, conf=None):
     What Authelia refuses is rolled back before anything is saved, so the running Authelia and the state stay as they
     were. False: nothing changed, no restart."""
     want = {SSO_OIDC_DROPIN: (authelia_dropin(st) or "").encode() or None}
+    if (st.get("sso") or {}).get("managed"):
+        want[SSO_BASE] = render_sso_base().encode()
     if oidc_on(st):
         want[SSO_OIDC] = render_oidc(st).encode()
     want.update(look_files(st))
@@ -4084,7 +4315,7 @@ def authelia_apply(st, conf=None):
         backup(SSO_CONFIG)
     put(want)
     if sso_look(st):
-        os.chmod(SSO_ASSETS, 0o755)
+        chmod_dir(SSO_ASSETS, lambda m: 0o755)
     if authelia_live():
         r = run([SSO_BIN, "validate-config", *authelia_configs()], check=False, env=authelia_env())
         if r.returncode != 0:
@@ -4248,6 +4479,7 @@ def cmd_sso_oidc_state(a):
             oidc_state(st)["enabled"] = False
         authelia_apply(st)
         save(st)
+        apply(st, wg=False)                        # the sign-in site passes the scope of linked applications
     log(T("EVENT:security OIDC {0}", "on" if on else "off"))
     if on:
         print(T("OIDC увімкнено. Видавець: {0}. Додайте застосунок: wgctl sso oidc client add ІМ'Я --redirect https://...", oidc_issuer(st)))
@@ -4298,6 +4530,7 @@ def cmd_oidc_client_add(a):
         oidc_state(st)["clients"][a.id] = c
         authelia_apply(st)
         save(st)
+        apply(st, wg=False)
     log(T("EVENT:security Додано клієнта OIDC {0}", a.id))
     print_client_setup(st, a.id, secret)
 
@@ -4353,6 +4586,7 @@ def cmd_oidc_client_set(a):
             die(T("Нічого не змінено. Див. wgctl sso oidc client set -h"))
         authelia_apply(st)
         save(st)
+        apply(st, wg=False)
     log(T("EVENT:security Змінено клієнта OIDC {0}: {1}", a.id, "; ".join(msgs)))
     print(f"{a.id}: " + "; ".join(msgs))
     if secret:
@@ -4366,6 +4600,7 @@ def cmd_oidc_client_rm(a):
         del oidc_state(st)["clients"][a.id]
         authelia_apply(st)
         save(st)
+        apply(st, wg=False)
     log(T("EVENT:security Видалено клієнта OIDC {0}", a.id))
     print(T("Клієнта OIDC {0} видалено", a.id))
 
@@ -5009,6 +5244,13 @@ def since(was, h):
     return h
 
 
+def cmd_render(a):
+    st = load()
+    apply(st, force_tcp=True)
+    sso_base_apply(st)
+    print(T("Конфіги перегенеровано"))
+
+
 def cmd_monitor(a):
     events, quiet, moves, wg_changed, caddy_changed = [], [], [], False, False
     with Lock():
@@ -5175,6 +5417,10 @@ def cmd_monitor(a):
     except Exception as ex:
         log(f"awake: {ex!r}")
     if now() // 60 % 10 == 0:                  # every 10 minutes: VPS health
+        try:
+            authelia_tmpfiles()
+        except OSError as ex:
+            log(f"authelia: {ex!r}")
         try:
             server_alerts(server_info())
         except Exception as ex:
@@ -5933,7 +6179,9 @@ def caddy_log_lines(indent, mode="full", name=""):
     fmt = [f"{t}\tformat json"]
     if mode == "hide-path":
         fmt = [f"{t}\tformat filter {{", f"{t}\t\twrap json", f"{t}\t\tfields {{",
-               f'{t}\t\t\trequest>uri regexp "^(/[^/?]*)[/?].*$" "$1/[hidden]"', f"{t}\t\t}}", f"{t}\t}}"]
+               f'{t}\t\t\trequest>uri regexp "^(/[^/?]*)[/?].*$" "$1/[hidden]"',
+               # the next page and a redirect carry the same address in a header
+               f"{t}\t\t\trequest>headers>Referer delete", f"{t}\t\t\tresp_headers>Location delete", f"{t}\t\t}}", f"{t}\t}}"]
     return [f"{t}log {name + ' ' if name else ''}{{", f"{t}\toutput file {path} {{", f"{t}\t\troll_size 20MiB",
             f"{t}\t\troll_keep 3", f"{t}\t}}"] + fmt + [f"{t}}}"]
 
@@ -6515,6 +6763,10 @@ def server_info(slow=True):
             log(f"apt: {ex!r}")
         info["services"], info["timers"] = systemd_units()
         exp = cert_expiry()
+        try:
+            info["sso_denied"] = authelia_denied()
+        except OSError as ex:
+            log(f"authelia: {ex!r}")
         info["cert_days"] = (exp - now()) // 86400 if exp else None
         info["backup"] = backup_status()
         info["release"] = release_check()
@@ -6535,6 +6787,9 @@ def server_checks(info):
     for s, v in (info.get("services") or {}).items():
         if v != "active":
             out.append((f"svc:{s}", "bad", T("Служба {0} не працює ({1})", s, v)))
+    if info.get("sso_denied"):
+        d = info["sso_denied"]
+        out.append(("sso", "bad", T("Authelia не запуститься після перезавантаження: користувач {0} не має доступу до {1}", d["user"], ", ".join(d["files"]))))
     b = info.get("backup") or {}
     if b.get("configured"):
         if b.get("last_error"):
@@ -6559,7 +6814,7 @@ def server_alerts(info):
                    link="/server")
     for k in seen:
         if k not in cur and not k.startswith("release:"):
-            tell("bak.ok" if k == "backup" else "srv.ok", {"text": T("VPS: в нормі ({0})", {'disk': T("місце на диску"), 'reboot': T("перезавантаження"), 'security': T("оновлення"), 'backup': T("резервні копії"), 'cert': T("сертифікат")}.get(k, k.split(':', 1)[-1]))}, "health", level="info", icon="✅")
+            tell("bak.ok" if k == "backup" else "srv.ok", {"text": T("VPS: в нормі ({0})", {'disk': T("місце на диску"), 'reboot': T("перезавантаження"), 'security': T("оновлення"), 'backup': T("резервні копії"), 'cert': T("сертифікат"), 'sso': "Authelia"}.get(k, k.split(':', 1)[-1]))}, "health", level="info", icon="✅")
     write_file(ALERTS, json.dumps({k: v[0] for k, v in cur.items()}) + "\n", 0o644)
 
 
@@ -7782,7 +8037,7 @@ def audit_failure(words, what, why):
 
 
 # ---- first setup ------------------------------------------------------------
-CONFIG_TEMPLATE = T("# wgctl / vpnadmin: налаштування хаба. Після змін: sudo wgctl render && sudo systemctl restart vpnadmin\n[general]\nlanguage = \"{{language}}\"          # uk | en: CLI, сповіщення і типова мова панелі\ntimezone = \"{{timezone}}\"\n\n[network]\ndomain = \"{{domain}}\"              # сайти стануть ім'я.{{domain}}\npublic_ip = \"{{public_ip}}\"        # публічна адреса VPS\nendpoint_host = \"{{endpoint_host}}\"  # що писати в конфіги клієнтів (IP або DNS-ім'я)\nlisten_port = {{listen_port}}\nsubnet = \"{{subnet}}\"              # /24: .1 хаб, локації з locations_from по locations_to, клієнти з clients_from по clients_to\nlocations_from = 2\nlocations_to = 9\nclients_from = {{clients_from}}\nclients_to = {{clients_to}}\ninterface = \"wg0\"\nreserved_names = []              # імена, які не можна дати сайтам (напр. зайняті іншими записами DNS)\n\n# Ролі ключів і їхні адреси (у межах clients_from..clients_to). Типово:\n# [roles]\n# admin = \"10-19\"                # ваші пристрої: панель, SSH, усі сайти\n# server = \"20-50\"               # пристрої, на яких працюють сайти\n# client = \"51-250\"              # люди й чужі комп'ютери, гості\n\n[panel]\nsubdomain = \"vpnadmin\"           # панель: vpnadmin.{{domain}}\nbrand = \"{{brand}}\"                # назва в шапці панелі та в сповіщеннях\n\n[policy]\ninactive_days = 60               # автовідкликання після стількох днів без підключень\nwarn_days = 7\nguest_max_hours = 72\nrotate_days = 180                # нагадувати змінити ключ (0 = ні)\n\n[update]\nrepo = \"Hyrol7/wgctl-hub\"        # звідки sudo wgctl-update бере релізи\n")
+CONFIG_TEMPLATE = T("# wgctl / vpnadmin: налаштування хаба. Після змін: sudo wgctl render && sudo systemctl restart vpnadmin\n[general]\nlanguage = \"{{language}}\"          # uk | en: CLI, сповіщення і типова мова панелі\ntimezone = \"{{timezone}}\"\n\n[network]\ndomain = \"{{domain}}\"              # сайти стануть ім'я.{{domain}}\npublic_ip = \"{{public_ip}}\"        # публічна адреса VPS\nendpoint_host = \"{{endpoint_host}}\"  # що писати в конфіги клієнтів (IP або DNS-ім'я)\nlisten_port = {{listen_port}}\nsubnet = \"{{subnet}}\"              # /24: .1 хаб, локації з locations_from по locations_to, клієнти з clients_from по clients_to\nlocations_from = 2\nlocations_to = 9\nclients_from = {{clients_from}}\nclients_to = {{clients_to}}\ninterface = \"wg0\"\nreserved_names = []              # імена, які не можна дати сайтам (напр. зайняті іншими записами DNS)\n\n# Ролі ключів і їхні адреси (у межах clients_from..clients_to). Типово:\n# [addresses]\n# admin = \"10-19\"                # ваші пристрої: панель, SSH, усі сайти\n# server = \"20-50\"               # пристрої, на яких працюють сайти\n# client = \"51-250\"              # люди й чужі комп'ютери, гості\n\n[panel]\nsubdomain = \"vpnadmin\"           # панель: vpnadmin.{{domain}}\nbrand = \"{{brand}}\"                # назва в шапці панелі та в сповіщеннях\n\n[policy]\ninactive_days = 60               # автовідкликання після стількох днів без підключень\nwarn_days = 7\nguest_max_hours = 72\nrotate_days = 180                # нагадувати змінити ключ (0 = ні)\n\n[update]\nrepo = \"Hyrol7/wgctl-hub\"        # звідки sudo wgctl-update бере релізи\n")
 
 
 def detect_public_ip():
@@ -9509,7 +9764,7 @@ def main():
     p.add_argument("--words", metavar="JSON", help=T("слова цього повідомлення"))
     p.set_defaults(f=cmd_event)
     sp.add_parser("render", help=T("перегенерувати конфіги WireGuard, Caddy і TCP-сервісів")).set_defaults(
-        f=lambda a: apply(load(), force_tcp=True) or print(T("Конфіги перегенеровано")))
+        f=cmd_render)
     p = sp.add_parser("log", help=T("журнал"))
     p.add_argument("-n", type=int, default=30, help=T("скільки подій, до 5000"))
     p.add_argument("--page", type=int, help=T("сторінка по -n подій, 1 = найновіші"))

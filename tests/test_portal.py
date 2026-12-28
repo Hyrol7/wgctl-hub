@@ -94,7 +94,7 @@ def test_portal_page_is_self_contained_and_escaped(hub_en):
     hub_en.run("site", "set", "nas", "--note", "Files <b>here</b>")
     p = page(hub_en, "ira")
     assert "&lt;Ira &amp; co&gt;" in p and "<Ira" not in p and "Files &lt;b&gt;here&lt;/b&gt;" in p
-    assert not re.search(r'<(script|link)\b|src="http|url\(http', p), "no scripts and nothing from other hosts"
+    assert not re.search(r'<script\b|<link (?!rel="icon" type="image/svg\+xml" href="data:)|src="http|url\(http', p), "no scripts and nothing from other hosts"
     assert 'href="https://auth.example.org/logout?rd=' in p and '<meta name="robots" content="noindex">' in p
     hub_en.run("sso", "user", "add", "nobody", "--password-stdin", input="correct horse battery\n")
     assert list(cards(hub_en, "nobody")) == ["blog"], "a user with nothing still sees the public sites"
@@ -122,7 +122,7 @@ def test_festive_look_follows_the_date(hub_en):
         p = at(hub_en, day)
         assert f"<h1>{hello}</h1>" in p and 'class="fl"' in p and 'class="vil"' in p, day
         assert (f'<p class="count">{count}</p>' in p) if count else 'class="count"' not in p, day
-        assert not re.search(r'<(script|link)\b|src="http|url\(http', p), "still no scripts and nothing from other hosts"
+        assert not re.search(r'<script\b|<link (?!rel="icon" type="image/svg\+xml" href="data:)|src="http|url\(http', p), "still no scripts and nothing from other hosts"
         assert list(cards(hub_en, "ira")) == ["blog", "grafana", "nas", "wiki"]
         assert not set(re.findall(r"var\((--[\w-]+)\)", p)) - set(re.findall(r"(--[\w-]+):", p)), "every CSS variable is defined"
     assert at(hub_en, "2027-01-08") == plain, "gone by itself"
@@ -148,7 +148,7 @@ def test_pages_shown_instead_of_a_site(hub_en):
         p = stub(n)
         assert '<a class="go" href="https://example.org/">Go to example.org</a>' in p, n
         assert '<svg class="art"' in p and "prefers-reduced-motion" in p, n
-        assert not re.search(r'<(script|link|img)\b|src=|url\(|\{\{', p), "nothing to load: every address answers with this page"
+        assert not re.search(r'<(script|img)\b|<link (?!rel="icon" type="image/svg\+xml" href="data:)|src=|url\((?!/\.wgctl-font/onest-(cyr|lat)\.woff2\))|\{\{', p), "nothing to load but the font"
         for used in re.findall(r"animation:(\w+) ", p):
             assert f"@keyframes {used}{{" in p, (n, used)
     # the check page goes through Caddy templates: only its own placeholder is there

@@ -124,23 +124,9 @@ sudo wgctl-update --auto         # go back by itself if the new version does not
 sudo wgctl-update --rollback     # put back the programs from before the last update
 ```
 
-Your settings, keys and data are never touched by an update. The Server page of the panel and the daily report say when a new release is out.
+Your settings, keys and data are never touched by an update. The panel (Settings → *Server*) and the daily report say when a new release is out; there it is installed with one button.
 
 From a git checkout instead: `git pull && sudo ./install.sh --upgrade`.
-
-### From 3.x (before the public release)
-
-`sudo wgctl-update` is not on such a hub yet, so the first update goes through git:
-
-```bash
-sudo wgctl backup run                         # if backups are set up
-git clone https://github.com/Hyrol7/wgctl-hub.git && cd wgctl-hub
-sudo ./install.sh --upgrade
-sudo wgctl location list                      # locations without a router key (old placeholders) are gone
-sudo wgctl location adopt home                # a router set up by hand in wg0.conf: let wgctl manage it (keeps its keys)
-```
-
-Version numbers restart at 1.0.0, so `--check` on 3.x would wrongly say "up to date"; after this update it works normally.
 
 ## Removing
 
