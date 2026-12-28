@@ -1,10 +1,11 @@
-"""Sessions of Authelia in Redis: those of one person can be ended, the others stay."""
+"""Sign-ins to Authelia: sessions of one person can be ended, a blocked person let in again, a new admin has a second factor."""
 import hashlib
 import importlib.machinery
 import importlib.util
 import json
 import os
 import socket
+import sqlite3
 import tempfile
 import threading
 import time
@@ -149,3 +150,60 @@ def test_panel(panel):
     h.run("sso", "sessions", "on")
     time.sleep(3.2)
     assert "Their open sessions will end" in c.req("GET", "/users/anna")[2]
+
+
+BANNED = """CREATE TABLE banned_user (id INTEGER PRIMARY KEY, time TIMESTAMP, expires TIMESTAMP NULL, expired TIMESTAMP NULL,
+            revoked BOOLEAN NOT NULL DEFAULT FALSE, username VARCHAR(100) NOT NULL, source VARCHAR(10), reason VARCHAR(100))"""
+
+
+def ban(hub, rows):
+    p = hub.root / "var/lib/authelia/db.sqlite3"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(p)
+    db.execute("DROP TABLE IF EXISTS banned_user")
+    db.execute(BANNED)
+    for user, left_s, revoked in rows:
+        till = None if left_s is None else time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() + left_s)) + ".187090194+00:00"
+        db.execute("INSERT INTO banned_user (username, expires, revoked) VALUES (?, ?, ?)", (user, till, revoked))
+    db.commit()
+    db.close()
+
+
+def test_blocked_people(panel):
+    h, c = panel.hub, Client(panel)
+    c.login()
+    for n in ("anna", "bob", "carl", "dave"):
+        h.run("sso", "user", "add", n, "--password-stdin", input="long-enough-password\n")
+    who = lambda: {u["name"]: u["blocked"] for u in json.loads(h.run("sso", "user", "list", "--json").stdout) if u["blocked"]}
+    assert who() == {}                                             # no database yet
+    ban(h, [("anna", 600, 0), ("bob", -5, 0), ("carl", 600, 1), ("dave", None, 0), ("nobody", 600, 0)])
+    got = who()
+    assert set(got) == {"anna", "dave"} and abs(got["anna"]["until"] - time.time() - 600) < 5 and got["dave"]["until"] == 0
+    time.sleep(3.2)                                                # the panel keeps what it has read for three seconds
+    t = c.req("GET", "/users/anna")[2]
+    assert "Sign-in blocked" in t and 'value="unblock"' in t
+    assert 'value="unblock"' not in c.req("GET", "/users/bob")[2]
+    assert "Blocked" in c.req("GET", "/users")[2]
+    c.req("POST", "/users/anna", {"csrf": c.csrf(t), "act": "unblock"})
+    assert "unblocked" in c.req("GET", "/users/anna")[2]
+    assert "not blocked" in h.run("sso", "user", "unblock", "bob").stdout
+
+
+def test_a_new_admin_has_a_second_factor(hub_en):
+    add = lambda n, *x: hub_en.run("sso", "user", "add", n, "--password-stdin", *x, input="long-enough-password\n")
+    mfa = lambda: {u["name"]: u["mfa"] for u in json.loads(hub_en.run("sso", "user", "list", "--json").stdout)}
+    add("anna", "--role", "admin")
+    add("old", "--role", "admin")
+    p = hub_en.root / "etc/authelia/configuration.yml"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("access_control:\n  default_policy: one_factor\n  rules:\n    - domain: '*.example.org'\n      subject: 'group:admin'\n      policy: two_factor\n")
+    hub_en.run("sso", "user", "set", "old", "--2fa", "off")          # from here on it is chosen per user
+    add("bob", "--role", "admin")
+    add("carl")
+    assert mfa() == {"anna": True, "old": False, "bob": True, "carl": False}
+    hub_en.run("sso", "user", "set", "carl", "--role", "admin")
+    hub_en.run("sso", "user", "set", "old", "--role", "admin", "--display", "Old")    # the same role: the choice of the owner stays
+    assert mfa()["carl"] is True and mfa()["old"] is False
+    add("dave")
+    hub_en.run("sso", "user", "set", "dave", "--role", "admin", "--2fa", "off")
+    assert mfa()["dave"] is False

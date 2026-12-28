@@ -9,6 +9,10 @@
 - SSO: the sessions of Authelia can live in Redis on the hub (`sudo wgctl sso sessions on`). A restart of Authelia then signs nobody out, and a
   new password, a reset second factor or a removed user ends only the sessions of that person. "Sign out everywhere" on the user's page.
   Redis is an instance of its own without any network, open to Authelia only. Without Redis everything works as before.
+- SSO: when Authelia blocks a person after too many wrong passwords, the panel says so and until when, and one button lets them in again
+  (`wgctl sso user unblock`).
+- SSO: once 2FA is chosen per user, a new admin and a user given the role of admin have it at once. Admins who already work with a password
+  alone are marked in the table and stay as they are.
 - Location page: the devices of the network are in an even table, and each one shows whether it may open the panel. Access is opened (with a code, after the address check) and closed right there.
 - TCP services (SSH, RDP, VNC) can be given to a whole location or to one device in it, not only to keys. A device gets a service only after
   the hub has seen its own address, and loses it when the address changes.

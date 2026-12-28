@@ -1064,7 +1064,7 @@ def btn_cls(kind):
 
 
 # what a button does -> its colour: add green, info blue, warn orange, bad red; saving stays black
-TONE = {"guest_more": "info", "extend": "info", "enable": "add", "trust": "add", "clear": "info", "reissue": "warn", "move": "warn",
+TONE = {"unblock": "add", "guest_more": "info", "extend": "info", "enable": "add", "trust": "add", "clear": "info", "reissue": "warn", "move": "warn",
         "mfa_on": "add", "wake": "add", "wake_off": "bad", "check_new": "info", "disable": "bad", "block": "bad", "panel_off": "bad", "admin_off": "bad", "guest_end": "bad", "delete": "bad", "revoke": "bad", "backup": "info", "notify_test": "info"}
 
 
@@ -5490,6 +5490,8 @@ class H(http.server.BaseHTTPRequestHandler):
         """(class, words, the line under them): may the user sign in, and when they did last."""
         last = u.get("last")
         seen = ago(last["ts"]) if last else T("ще не було входу")
+        if u.get("blocked") and not u["disabled"]:
+            return ("bad", T("Заблоковано"), T("до {0}", fmt_ts(u["blocked"]["until"])[-5:]) if u["blocked"]["until"] else T("забагато невдалих спроб"))
         return ("idle", T("Вимкнено"), seen) if u["disabled"] else ("ok", T("Активний"), seen)
 
     @staticmethod
@@ -5510,7 +5512,7 @@ class H(http.server.BaseHTTPRequestHandler):
             rows.append(
                 f'<tr data-href="{href}"><td><a href="{href}"><b>{e(u["display"])}</b></a><small class="mono">{e(u["name"])}</small>{wait}</td>'
                 f'<td data-s="{-1 if u["disabled"] else last}"><span class="pill {cls if cls != "idle" else ""}">{words}</span><small>{seen}</small></td>'
-                f'<td data-s="{int(u["mfa"])}">' + (f'<span class="pill ok">{T("потрібен")}</span><small>{T("код або ключ входу")}</small>' if u["mfa"] else f'<span class="pill">{T("немає")}</span><small>{T("лише пароль")}</small>') + "</td>"
+                f'<td data-s="{int(u["mfa"])}">' + (f'<span class="pill ok">{T("потрібен")}</span><small>{T("код або ключ входу")}</small>' if u["mfa"] else f'<span class="pill{" warn" if u["role"] == "admin" else ""}">{T("немає")}</span><small>{T("адмін лише з паролем") if u["role"] == "admin" else T("лише пароль")}</small>') + "</td>"
                 f'<td data-s="{len(u["sites"])}">{chips(u["sites"], "/s/")}</td><td data-s="{len(u["keys"])}">{chips(u["keys"], "/c/")}</td></tr>')
         heads = "".join(f"<th>{x}</th>" for x in (T("Користувач"), T("Вхід"), T("Другий фактор"), T("Сайти"), T("Ключі WG")))
         return (f'<div class="panel flush"><div class="table-container"><table class="table locs us" data-sort><thead><tr>{heads}</tr></thead>'
@@ -5522,7 +5524,7 @@ class H(http.server.BaseHTTPRequestHandler):
         std = "".join(f'<label class="tog"><input type="radio" name="role" value="{r}"{" checked" if r == role else ""}><span>{r}</span></label>' for r in SSO_ROLE_NAMES)
         return (f'<fieldset><legend class="f">{T("Групи за замовчуванням")}</legend><div class="togs">{std}</div>'
                 f'<label class="f" for="ug">{W_MORE_GROUPS}</label><input type="text" id="ug" name="groups" maxlength="200" autocapitalize="none" value="{e(", ".join(groups))}"{hint}>'
-                f'<p class="hint">{T("Їх отримують сайти, де в «Доступах» вибрано «як у профілі». На кожному сайті групи можна задати окремо.")}</p></fieldset>')
+                f'<p class="hint">{T("Їх отримують сайти, де в «Доступах» вибрано «як у профілі». На кожному сайті групи можна задати окремо. Для групи admin другий фактор вмикається одразу.")}</p></fieldset>')
 
     @staticmethod
     def phone_field(v):
@@ -5539,6 +5541,15 @@ class H(http.server.BaseHTTPRequestHandler):
             return f'<p class="note">{T("Одноразовий код для 2FA надіслано людині в Signal, діє до {0}.", till)}</p>'
         why = T("Signal його не надіслав") if u["phone_to"] else T("номера Signal немає")
         return f'<div class="note">{T("Людина додає 2FA або ключ входу й чекає на код: {0}. Передайте його лише їй самій, діє до {1} ({2}).", "<b class=mono>" + e(c["code"]) + "</b>", till, why)}</div>'
+
+    def user_blocked(self, s, u):
+        """Authelia stopped asking for the password of this person: too many wrong ones."""
+        b = u.get("blocked")
+        if not b or u["disabled"]:
+            return ""
+        till = T("Вхід відкриється сам о {0}.", fmt_ts(b["until"])[-5:]) if b["until"] else T("Само воно не зніметься.")
+        return self.card(T("Вхід заблоковано"), T("Забагато неправильних паролів поспіль. Authelia не пускає цю людину навіть із правильним.") + " " + till
+                         + " " + T("Якщо пароль вводила не вона, його підбирають: подивіться «Останні входи»."), "", self.bform(s, "unblock", T("Розблокувати"), "btn"), "blk")
 
     def user_form(self, s, f, known=()):
         g = lambda k: e(str(f.get(k, "")))
@@ -5625,6 +5636,8 @@ class H(http.server.BaseHTTPRequestHandler):
             elif a in ("disable", "enable"):
                 self.act(s, ["sso", "user", "set", name, "--disabled", "on" if a == "disable" else "off"],
                          T("Користувача {0} вимкнено. Він не зможе ввійти на сайти з SSO.", name) if a == "disable" else T("Користувача {0} увімкнено. Він знову може входити.", name))
+            elif a == "unblock":
+                self.act(s, ["sso", "user", "unblock", name], "")
             elif a == "signout":
                 self.act(s, ["sso", "user", "sign-out", name], "")
             elif a == "mfa_on":
@@ -5675,8 +5688,8 @@ class H(http.server.BaseHTTPRequestHandler):
                  (len(rows), T("сайтів з SSO відкрито")), (len(u["keys"]), T("ключів WG"))]
         off = u["disabled"]
         acts = self.bform(s, "enable" if off else "disable", T("Увімкнути вхід") if off else T("Вимкнути вхід"), "btn")
-        hero = self.hero(u["display"], T("Логін {0}.", e(name)) + (T(" Вимкнений: увійти не може.") if off else ""), acts, facts, chip=T("Вимкнений") if off else T("Активний"),
-                         chip_cls="s-idle" if off else "s-ok", crumb=f'<a href="/users">{T("Користувачі SSO")}</a>')
+        hero = self.hero(u["display"], T("Логін {0}.", e(name)) + (T(" Вимкнений: увійти не може.") if off else ""), acts, facts, chip=T("Вимкнений") if off else T("Заблоковано") if u.get("blocked") else T("Активний"),
+                         chip_cls="s-idle" if off else "s-bad" if u.get("blocked") else "s-ok", crumb=f'<a href="/users">{T("Користувачі SSO")}</a>')
         lines = "".join(f'<div class="ln"><span class="when muted">{e(x["ts"])}</span><span>{e(x["text"].removeprefix(f"SSO: {name} "))}</span><span class="mono muted">{e(x["ip"])}</span></div>' for x in signs)
         form = lambda act, inner: f'<form method="post">{cs}<input type="hidden" name="act" value="{act}">{inner}</form>'
         code = lambda cid, act, words, tone, text: self.modal(cid, words, f'<p>{text}</p><form method="post" class="row">{cs}{self.code_field(cid + "-c", True)}<button class="btn" data-tone="{tone}" name="act" value="{act}">{words}</button></form>')
@@ -5725,7 +5738,7 @@ class H(http.server.BaseHTTPRequestHandler):
                                                            + self.group_fields(u["role"], extra) + f'<div class="row"><button class="btn">{T("Зберегти")}</button></div>')),
             self.card(remove, T("Доступи до сайтів зникнуть, ключі WG лишаться. Щоб закрити вхід тимчасово, вимкніть його."), f'<div class="mms">{self.go("#remove", remove, "bad")}</div>'),
             code("remove", "delete", remove, "bad", T("Обліковий запис {0} і його доступи до сайтів буде видалено назавжди.", e(name))))
-        return self.layout(s, u["display"], hero, self.user_code(u) + body, "users")
+        return self.layout(s, u["display"], hero, self.user_blocked(s, u) + self.user_code(u) + body, "users")
 
     # -- OIDC: applications outside the VPN that sign in through Authelia
     def app_site_field(self, c, sso):

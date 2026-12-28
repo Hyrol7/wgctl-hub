@@ -3157,6 +3157,8 @@ def cmd_sso_user_add(a):
         users[a.name] = {"display": clean_note(a.display or a.name), "email": check_email(st, a.name, clean_email(a.email)),
                          "role": parse_role(a.role or "user"), "groups": parse_groups(a.groups),
                          "phone": parse_phone(a.phone or ""), "hash": hash_password(pw), "disabled": False, "created": now()}
+        if choice_2fa(st) and users[a.name]["role"] == "admin":
+            users[a.name]["mfa"] = True                    # an admin never starts with a password alone
         save(st)
         apply(st, wg=False)
     log(T("EVENT:security Додано користувача SSO {0}", a.name))
@@ -3261,6 +3263,9 @@ def cmd_sso_user_set(a):
         if a.role is not None and parse_role(a.role) != user_role(u):
             u["role"] = a.role
             msgs.append(T("роль: {0}", SSO_ROLE_UA[a.role]))
+            if a.role == "admin" and choice_2fa(st) and a.mfa is None and not u.get("mfa"):
+                u["mfa"] = True
+                msgs.append(T("другий фактор: {0}", T("потрібен")))
         if a.groups is not None:
             u["groups"] = parse_groups(a.groups)
             msgs.append(T("групи: {0}", ", ".join(u["groups"]) or "-"))
@@ -3669,13 +3674,45 @@ def last_signins():
         return {}
 
 
+def sso_bans():
+    """{login: {"until"}}: whom Authelia does not let in now after too many wrong passwords (0: until somebody unblocks them)."""
+    import sqlite3
+    if not os.path.exists(SSO_DB):
+        return {}
+    try:
+        db = sqlite3.connect(f"file:{SSO_DB}?mode=ro", uri=True, timeout=2)
+        try:
+            return {str(u).lower(): {"until": till or 0} for u, till in db.execute(
+                "SELECT username, CAST(strftime('%s', substr(expires, 1, 19)) AS INTEGER) AS e FROM banned_user "
+                "WHERE NOT revoked AND (expires IS NULL OR e > ?) ORDER BY e", (now(),))}
+        finally:
+            db.close()
+    except sqlite3.Error:                    # an older Authelia without this table
+        return {}
+
+
+def cmd_sso_user_unblock(a):
+    st = load()
+    get_user(st, a.name)
+    if a.name not in sso_bans():
+        print(T("Вхід {0} не заблоковано", a.name))
+        return
+    if authelia_live():
+        r = run(["runuser", "-u", "authelia", "--", SSO_BIN, "storage", "bans", "user", "revoke", a.name, *authelia_configs()], check=False, env=authelia_env())
+        if r.returncode or a.name in sso_bans():
+            die(T("Authelia не зняла блокування: {0}", (r.stderr or r.stdout).strip()[-400:]))
+    log(T("EVENT:security Розблоковано вхід користувача SSO {0}", a.name))
+    print(T("Вхід {0} розблоковано", a.name))
+
+
 def cmd_sso_user_list(a):
     st = load()
     out = [user_view(st, n) for n in sorted(sso_users(st))]
-    seen, codes = last_signins(), live_codes()
+    seen, codes, bans = last_signins(), live_codes(), sso_bans()
     for u in out:
         u["last"] = seen.get(u["name"])
         u["code"] = codes.get(u["name"])
+        u["blocked"] = bans.get(u["name"])
     if a.json:
         print(json.dumps(out, ensure_ascii=False))
         return
@@ -3685,7 +3722,7 @@ def cmd_sso_user_list(a):
         return
     rows = [(T("КОРИСТУВАЧ"), T("ІМ'Я"), T("РОЛЬ"), T("ГРУПИ"), T("КЛЮЧІ"), T("САЙТИ"))]
     for u in out:
-        rows.append((u["name"] + (T(" [вимкнено]") if u["disabled"] else ""), u["display"], SSO_ROLE_UA[u["role"]] + (" + 2FA" if u["mfa"] else ""),
+        rows.append((u["name"] + (T(" [вимкнено]") if u["disabled"] else T(" [заблоковано]") if u["blocked"] else ""), u["display"], SSO_ROLE_UA[u["role"]] + (" + 2FA" if u["mfa"] else ""),
                      ", ".join(u["groups"]) or "-",
                      ", ".join(u["keys"]) or "-", ", ".join(u["sites"]) or "-"))
     table(rows)
@@ -9593,7 +9630,7 @@ PANEL_CMDS = {"status", "addresses", "activity", "list", "show", "move", "rename
 PANEL_SUBCMDS = {"update": {"status", "check", "pre", "start", "rollback"}, "location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf", "device-wake", "device-state", "wake-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "list"},
              "notify": {"show", "set", "apply", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "access": {"apply"}, "request": {"list", "approve", "refuse"}}
-PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa", "sign-out"}
+PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa", "sign-out", "unblock"}
 
 
 def from_panel():
@@ -9791,6 +9828,9 @@ def main():
     q = us.add_parser("sign-out", help=T("закрити всі відкриті входи людини"))
     q.add_argument("name")
     q.set_defaults(uf=cmd_sso_user_sign_out)
+    q = us.add_parser("unblock", help=T("зняти блокування входу після невдалих спроб"))
+    q.add_argument("name")
+    q.set_defaults(uf=cmd_sso_user_unblock)
     q = ssp.add_parser("sessions", help=T("сесії Authelia в Redis: переживають перезапуск, вихід стосується однієї людини"))
     q.add_argument("state", nargs="?", choices=("on", "off"))
     q.set_defaults(uf=cmd_sso_sessions)
