@@ -896,6 +896,7 @@ def opt(name, value):
 
 # words with an apostrophe, for f-strings in single quotes
 W_NAME, W_SHOWN, W_MORE_GROUPS, W_EMAIL = T("Ім'я"), T("Ім'я для показу"), T("Ще групи (через кому, необов'язково)"), T("Email (необов'язково)")
+W_UNTIL = T("Діє до (необов'язково)")
 W_SITE_AS, W_SVC_AS = T("Сайт відкриватиметься як ім'я.{0}", DOMAIN), T("Підключення: ім'я.{0}:порт", DOMAIN)
 
 SSO_ROLE_NAMES = ("admin", "user", "viewer")
@@ -5492,6 +5493,10 @@ class H(http.server.BaseHTTPRequestHandler):
         seen = ago(last["ts"]) if last else T("ще не було входу")
         if u.get("blocked") and not u["disabled"]:
             return ("bad", T("Заблоковано"), T("до {0}", fmt_ts(u["blocked"]["until"])[-5:]) if u["blocked"]["until"] else T("забагато невдалих спроб"))
+        if u.get("expired"):
+            return ("bad", T("Термін минув"), self.day(u["expires"]))
+        if u.get("expires") and not u["disabled"]:
+            seen = T("до {0}", self.day(u["expires"])) + ", " + seen
         return ("idle", T("Вимкнено"), seen) if u["disabled"] else ("ok", T("Активний"), seen)
 
     @staticmethod
@@ -5531,6 +5536,11 @@ class H(http.server.BaseHTTPRequestHandler):
         return (f'<div><label class="f" for="uph">{T("Номер Signal")}</label><input type="tel" id="uph" name="phone" maxlength="24" placeholder="+380671234567" autocomplete="off" value="{v}">'
                 f'<p class="hint">{T("Сюди приходять коди для 2FA. Порожньо: номер із ключа цієї людини, якщо він є.")}</p></div>')
 
+    @staticmethod
+    def term_field(v):
+        return (f'<div><label class="f" for="uex">{W_UNTIL}</label><input type="date" id="uex" name="expires" value="{v}">'
+                f'<p class="hint">{T("Для гостей і підрядників. Після цього дня вхід закриється сам, за 3 дні хаб нагадає.")}</p></div>')
+
     def user_code(self, u):
         """A code from Authelia that the person is waiting for right now."""
         c = u.get("code")
@@ -5558,7 +5568,7 @@ class H(http.server.BaseHTTPRequestHandler):
         return (f'<form method="post" action="/users">{self.csrf(s)}<input type="hidden" name="act" value="add"><div class="g2">'
                 f'<div><label class="f" for="ud">{W_SHOWN}</label><input type="text" id="ud" name="display" maxlength="80" value="{g("display")}"></div>'
                 f'<div><label class="f" for="un">{T("Логін")}</label><input type="text" id="un" name="name" required maxlength="32" pattern="[a-z0-9][a-z0-9_\\-]*" autocapitalize="none" autocomplete="off" spellcheck="false" value="{g("name")}"></div></div>'
-                f'<div class="g2"><div><label class="f" for="ue">{W_EMAIL}</label><input type="email" id="ue" name="email" maxlength="120" value="{g("email")}"></div>{self.phone_field(g("phone"))}</div>'
+                f'<div class="g2"><div><label class="f" for="ue">{W_EMAIL}</label><input type="email" id="ue" name="email" maxlength="120" value="{g("email")}"></div>{self.phone_field(g("phone"))}</div>{self.term_field(g("expires"))}'
                 + self.group_fields(role, [x for x in re.split(r"[\s,]+", str(f.get("groups", ""))) if x], hint)
                 + f'<label class="f" for="up">{T("Пароль (порожньо — згенерувати)")}</label><input type="password" id="up" name="password" minlength="10" maxlength="256" autocomplete="new-password">'
                 f'<label class="check"><input type="checkbox" name="mfa" value="1"{" checked" if f.get("mfa") else ""}>{T("Вимагати другий фактор: код із застосунку або ключ входу")}</label>'
@@ -5576,6 +5586,8 @@ class H(http.server.BaseHTTPRequestHandler):
                     role = f.get("role") if f.get("role") in SSO_ROLE_NAMES else "user"
                     args = ["sso", "user", "add", name, opt("display", f.get("display", "") or name),
                             opt("email", f.get("email", "")), opt("phone", f.get("phone", "")), opt("role", role), opt("groups", f.get("groups", ""))]
+                    if f.get("expires"):
+                        args.append(opt("expires", f["expires"]))
                     pw = str(f.get("password", ""))
                     rc, out, err = wg_in(args + ["--password-stdin"], pw + "\n") if pw else wg(*args)
                     if rc == 0:
@@ -5624,8 +5636,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 role = f.get("role") if f.get("role") in ("admin", "user", "viewer") else u["role"]
                 self.act(s, ["sso", "user", "set", name, opt("display", f.get("display", "") or name),
                              opt("email", f.get("email", "")), opt("phone", f.get("phone", "") or "none"), opt("role", role),
-                             opt("groups", f.get("groups", "") or "none")],
+                             opt("groups", f.get("groups", "") or "none")] + ([opt("expires", f["expires"] or "none")] if "expires" in f else []),
                          self.changed(T("Користувача {0}", name), (T("ім'я"), u["display"], f.get("display") or name), (T("пошта"), u["email"], f.get("email")), (T("телефон"), u["phone"], f.get("phone")),
+                                      (T("діє до"), u.get("expires"), f.get("expires")),
                                       (T("групи"), [u["role"], *sorted(x for x in u["groups"] if x not in SSO_ROLE_NAMES)],
                                        [role, *sorted(x for x in re.split(r"[\s,]+", f.get("groups", "")) if x and x not in SSO_ROLE_NAMES)])))
             elif a == "password":
@@ -5687,8 +5700,8 @@ class H(http.server.BaseHTTPRequestHandler):
         facts = [(ago(last["ts"]) if last else T("ніколи"), T("останній вхід"), last["ip"] if last else ""), (T("потрібен") if u["mfa"] else T("не потрібен"), T("другий фактор")),
                  (len(rows), T("сайтів з SSO відкрито")), (len(u["keys"]), T("ключів WG"))]
         off = u["disabled"]
-        acts = self.bform(s, "enable" if off else "disable", T("Увімкнути вхід") if off else T("Вимкнути вхід"), "btn")
-        hero = self.hero(u["display"], T("Логін {0}.", e(name)) + (T(" Вимкнений: увійти не може.") if off else ""), acts, facts, chip=T("Вимкнений") if off else T("Заблоковано") if u.get("blocked") else T("Активний"),
+        acts = self.go("#edit", T("Змінити термін")) if u.get("expired") else self.bform(s, "enable" if off else "disable", T("Увімкнути вхід") if off else T("Вимкнути вхід"), "btn")
+        hero = self.hero(u["display"], T("Логін {0}.", e(name)) + (T(" Термін минув {0}: увійти не може.", self.day(u["expires"])) if u.get("expired") else T(" Вимкнений: увійти не може.") if off else ""), acts, facts, chip=T("Термін минув") if u.get("expired") else T("Вимкнений") if off else T("Заблоковано") if u.get("blocked") else T("Активний"),
                          chip_cls="s-idle" if off else "s-bad" if u.get("blocked") else "s-ok", crumb=f'<a href="/users">{T("Користувачі SSO")}</a>')
         lines = "".join(f'<div class="ln"><span class="when muted">{e(x["ts"])}</span><span>{e(x["text"].removeprefix(f"SSO: {name} "))}</span><span class="mono muted">{e(x["ip"])}</span></div>' for x in signs)
         form = lambda act, inner: f'<form method="post">{cs}<input type="hidden" name="act" value="{act}">{inner}</form>'
@@ -5698,7 +5711,7 @@ class H(http.server.BaseHTTPRequestHandler):
                              f'<div class="mms">{self.go("#reset2fa", T("Скинути, якщо загублено"))}{self.go("#mfa", T("Не вимагати 2FA"), "bad")}</div>'),
                    code("mfa", "mfa_off", T("Не вимагати 2FA"), "bad", T("Для входу досить буде самого пароля."))]
         else:
-            mfa = [self.card(T("Другий фактор (2FA)"), T("Не потрібен: досить пароля. Якщо ввімкнути, при наступному вході користувач додасть код із застосунку або ключ доступу. Одноразовий код для цього Authelia надсилає поштою або пише у свій файл сповіщень на сервері."),
+            mfa = [self.card(T("Другий фактор (2FA)"), T("Не потрібен: досить пароля. Якщо ввімкнути, при наступному вході користувач додасть код із застосунку або ключ доступу. Одноразовий код для цього прийде в Signal, а без номера буде на цій сторінці."),
                              first + f'<div class="mms">{self.bform(s, "mfa_on", T("Вимагати 2FA"), "btn")}{self.go("#reset2fa", T("Скинути, якщо загублено"))}</div>')]
         mfa.append(code("reset2fa", "reset2fa", T("Скинути другий фактор"), "warn", T("Коди й ключі доступу буде видалено, при наступному вході користувач додасть їх знову.") + " " + closes))
         by = {c["name"]: c for c in clients}
@@ -5732,9 +5745,9 @@ class H(http.server.BaseHTTPRequestHandler):
             self.card(T("Дані користувача"), "", self.pairs((
                 (T("Ім'я для показу"), u["display"], 0), (T("Логін"), name, 1), ("Email", u["email"] or T("немає"), 0),
                 (T("Номер Signal"), u["phone"] or (T("{0}, з ключа", u["phone_to"]) if u["phone_to"] else T("немає, коди для 2FA видно тут")), 0), (T("Групи за замовчуванням"), ", ".join(mine), 0),
-                (T("Створено"), fmt_ts(u["created"]) if u.get("created") else "", 0))), self.go("#edit", T("Змінити"))),
+                (T("Діє до"), self.day(u["expires"]) if u.get("expires") else T("без обмеження"), 0), (T("Створено"), fmt_ts(u["created"]) if u.get("created") else "", 0))), self.go("#edit", T("Змінити"))),
             self.modal("edit", T("Дані користувача"), form("save", f'<div class="g2"><div><label class="f" for="ud">{W_SHOWN}</label><input type="text" id="ud" name="display" maxlength="80" value="{e(u["display"])}"></div>'
-                                                           f'<div><label class="f" for="ue">Email</label><input type="email" id="ue" name="email" maxlength="120" value="{e(u["email"])}"></div></div>{self.phone_field(e(u["phone"]))}'
+                                                           f'<div><label class="f" for="ue">Email</label><input type="email" id="ue" name="email" maxlength="120" value="{e(u["email"])}"></div></div><div class="g2">{self.phone_field(e(u["phone"]))}{self.term_field(e(u.get("expires") or ""))}</div>'
                                                            + self.group_fields(u["role"], extra) + f'<div class="row"><button class="btn">{T("Зберегти")}</button></div>')),
             self.card(remove, T("Доступи до сайтів зникнуть, ключі WG лишаться. Щоб закрити вхід тимчасово, вимкніть його."), f'<div class="mms">{self.go("#remove", remove, "bad")}</div>'),
             code("remove", "delete", remove, "bad", T("Обліковий запис {0} і його доступи до сайтів буде видалено назавжди.", e(name))))

@@ -660,6 +660,11 @@ MSGS = {
                  T("{0}: доступ пристрою «{1}» діє до {2}. Щоб продовжити, зверніться до адміністратора.", *_O, "{until}")),
     "exp.end": ("exp", T("Закінчився"), T("Минув термін дії: {0} ({1}), доступ вимкнено", "{name}", "{until}"),
                 T("{0}: термін дії доступу пристрою «{1}» закінчився ({2}). Щоб поновити, зверніться до адміністратора.", *_O, "{until}")),
+    "exp.accsoon": ("exp", T("Обліковий запис скоро закриється"), T("Обліковий запис SSO {0} діє до {1}, лишилося днів: {2}", "{who}", "{until}", "{days}"),
+                    T("{0}: ваш вхід на сайти діє до {1}. Щоб продовжити, зверніться до адміністратора.", "{hub}", "{until}")),
+    "exp.accend": ("exp", T("Обліковий запис закрито"), T("Минув термін облікового запису SSO {0} ({1}), вхід закрито", "{who}", "{until}"),
+                   T("{0}: термін вашого облікового запису закінчився ({1}). Щоб поновити вхід, зверніться до адміністратора.", "{hub}", "{until}")),
+    "exp.acclast": ("exp", T("Останній адмін SSO не закрито"), T("Термін облікового запису SSO {0} минув ({1}), але це останній адмін, тому вхід лишився. Змініть термін або додайте іншого адміна", "{who}", "{until}"), ""),
     "exp.guestsoon": ("exp", T("Гостьовий скоро закінчиться"), T("Гостьовий доступ {0} закінчиться о {1}. Продовжити: панель або wgctl extend {2} --hours 2", "{name}", "{until}", "{name}"), ""),
     "exp.guestend": ("exp", T("Гостьовий закінчився"), T("Гостьовий доступ завершився: {0}, ключ відкликано", "{name}"), ""),
     "idle.soon": ("idle", T("Скоро буде відкликано"), T("Увага: {0} не підключався {1} дн, буде відкликаний через {2} дн", "{name}", "{idle}", "{days}"),
@@ -718,7 +723,9 @@ LOOK = {
     "iss.more": ("🔑", "info"), "iss.moreguest": ("🔑", "info"),
     "on.in": ("🟢", "info"), "on.out": ("⚪", "info"), "on.moved": ("🔀", "info"), "net.new": ("🌐", "info"),
     "sus.flag": ("🕵️", "critical"), "sus.trust": ("🤝", "info"), "two.flag": ("🕵️", "critical"), "two.off": ("👥", "critical"),
-    "exp.soon": ("📅", "warning"), "exp.end": ("⛔", "warning"), "exp.guestsoon": ("⏳", "warning"), "exp.guestend": ("⌛", "info"),
+    "exp.soon": ("📅", "warning"), "exp.end": ("⛔", "warning"), "exp.guestsoon": ("⏳", "warning"),
+    "exp.accsoon": ("📅", "warning", "/users/olena"), "exp.accend": ("⛔", "warning", "/users/olena"), "exp.acclast": ("⚠️", "warning", "/users/olena"),
+    "exp.guestend": ("⌛", "info"),
     "idle.soon": ("⏳", "warning"), "idle.end": ("🗑", "info"), "idle.admin": ("⚠️", "warning"), "rot.due": ("🔄", "warning"),
     "off.off": ("⏸", "info"), "off.block": ("🚫", "critical"), "off.on": ("▶️", "info"), "off.gone": ("🗑", "info"),
     "ask.site": ("🙋", "warning", "/requests"), "ask.more": ("🙋", "warning", "/requests"), "lost.key": ("🆘", "critical", "/requests"),
@@ -791,14 +798,14 @@ def group_target(cfg):
     return {"to": cfg["group"], "group": True} if cfg.get("group") else None
 
 
-def ev(m, v=None, cat="access", client=None, level=None, icon=None, link=None, ip="", owner=True, tail=""):
+def ev(m, v=None, cat="access", client=None, level=None, icon=None, link=None, ip="", owner=True, tail="", user=None):
     """An event for tell(), kept until the state is saved."""
-    return dict(m=m, v=v or {}, cat=cat, client=client, level=level, icon=icon, link=link, ip=ip, owner=owner, tail=tail)
+    return dict(m=m, v=v or {}, cat=cat, client=client, level=level, icon=icon, link=link, ip=ip, owner=owner, tail=tail, user=user)
 
 
-def tell(m, v=None, cat="access", client=None, level=None, icon=None, link=None, ip="", owner=True, tail=""):
+def tell(m, v=None, cat="access", client=None, level=None, icon=None, link=None, ip="", owner=True, tail="", user=None):
     """Journal, log and Signal queue for one message of MSGS. v: its words; owner=False: nothing to the owner of the key;
-    tail: added to the standard text for admins. Never breaks the main action."""
+    tail: added to the standard text for admins; user: the SSO user it is about, who gets the text for owners. Never breaks the main action."""
     v = dict(v or {})
     if client and "/" not in client:
         v.setdefault("name", client)
@@ -815,7 +822,7 @@ def tell(m, v=None, cat="access", client=None, level=None, icon=None, link=None,
     record(msg, cat, level, about, ip=ip or (found.group() if found else ""))
     log(f"EVENT:{cat} {msg}")               # after the journal: a new journal takes over what is in the text log
     try:
-        send_event(m, v, msg, level, icon or (LOOK[m][0] if own_look else event_icon(cat, level)), client, link, owner, tail)
+        send_event(m, v, msg, level, icon or (LOOK[m][0] if own_look else event_icon(cat, level)), client, link, owner, tail, user)
     except Exception as e:
         log(f"notify error: {e!r}")
 
@@ -832,13 +839,14 @@ def compose(cfg, m, v, level, icon, url, tail=""):
             f"{icon} {v['time']}  {fill(mine, v)}" if mine else "")
 
 
-def send_event(m, v, msg, level, icon, client, link, owner=True, tail=""):
-    cfg, e, c, panel_on = notify_cfg(), MSGS[m][0], None, False
+def send_event(m, v, msg, level, icon, client, link, owner=True, tail="", user=None):
+    cfg, e, c, panel_on, phone = notify_cfg(), MSGS[m][0], None, False, ""
     try:
         with open(STATE) as f:
             stj = json.load(f)
         panel_on = bool(stj.get("panel", {}).get("enabled"))
         c = stj["clients"].get(client) if client else None
+        phone = sso_phone(stj, user) if user else ""
     except (OSError, ValueError, KeyError):
         pass
     if link is None and c and level != "info":
@@ -852,6 +860,8 @@ def send_event(m, v, msg, level, icon, client, link, owner=True, tail=""):
     items = [{**group_target(cfg), **item}] if cfg.get("group") and want(cfg, e, "group") else []
     if owner and mine and c and c.get("phone") and owner_wants(cfg, c, e):
         items.append({**item, "to": c["phone"], "group": False, "kind": "user", "url": "", "text": mine})
+    if owner and mine and phone and cfg.get("users", True) and want(cfg, e, "owner"):
+        items.append({**item, "to": phone, "group": False, "kind": "user", "url": "", "text": mine})
     if items:
         enqueue(items, cfg=cfg)
 
@@ -3156,7 +3166,7 @@ def cmd_sso_user_add(a):
         pw, generated = read_password(a)
         users[a.name] = {"display": clean_note(a.display or a.name), "email": check_email(st, a.name, clean_email(a.email)),
                          "role": parse_role(a.role or "user"), "groups": parse_groups(a.groups),
-                         "phone": parse_phone(a.phone or ""), "hash": hash_password(pw), "disabled": False, "created": now()}
+                         "phone": parse_phone(a.phone or ""), "hash": hash_password(pw), "disabled": False, "created": now(), "expires": parse_date(a.expires)}
         if choice_2fa(st) and users[a.name]["role"] == "admin":
             users[a.name]["mfa"] = True                    # an admin never starts with a password alone
         save(st)
@@ -3269,9 +3279,21 @@ def cmd_sso_user_set(a):
         if a.groups is not None:
             u["groups"] = parse_groups(a.groups)
             msgs.append(T("групи: {0}", ", ".join(u["groups"]) or "-"))
+        if a.expires is not None:
+            new = None if a.expires in ("", "none", "ні") else a.expires
+            if new != u.get("expires"):            # an unchanged (even past) date does not block saving
+                u["expires"], u["expiry_warned"] = parse_date(new), False
+                msgs.append(T("діє до: {0}", u["expires"] or T("без обмеження")))
+                if u.get("disabled_reason") == "expired":
+                    u["disabled"] = False
+                    msgs.append(T("увімкнено"))
         if a.disabled is not None:
             u["disabled"] = onoff(a.disabled)
+            if not u["disabled"] and u.get("expires") and u["expires"] < today().isoformat():
+                die(T("Термін облікового запису {0} минув {1}. Спершу: wgctl sso user set {0} --expires РРРР-ММ-ДД|none", a.name, u["expires"]))
             msgs.append(T("вимкнено") if u["disabled"] else T("увімкнено"))
+        if a.disabled is not None or not u.get("disabled"):          # a decision of an admin: a new term alone does not undo it
+            u.pop("disabled_reason", None)
         if a.password_stdin or a.new_password:
             pw, generated = read_password(a)
             u["hash"] = hash_password(pw)
@@ -3656,6 +3678,7 @@ def user_view(st, n):
     return {"name": n, "display": u.get("display") or n, "email": u.get("email", ""), "phone": u.get("phone", ""), "phone_to": sso_phone(st, n), "groups": u.get("groups", []),
             "role": user_role(u), "mfa": needs_2fa(st, u),
             "disabled": bool(u.get("disabled")), "created": u.get("created", 0),
+            "expires": u.get("expires"), "expired": bool(u.get("disabled")) and u.get("disabled_reason") == "expired",
             "keys": sorted(k for k, c in st["clients"].items() if n in key_owners(c) and c["status"] != "revoked"),
             "sites": [x["name"] for x in portal_sites(st, n)]}
 
@@ -5731,7 +5754,9 @@ def cmd_monitor(a):
                 s["health"] = since(s.get("health"), h)
         over = temp_over(st, t)
         events += over
-        caddy_changed = caddy_changed or bool(over)
+        ended, closed = accounts_over(st)
+        events += ended
+        caddy_changed = caddy_changed or bool(over or closed)
         if asks_tidy(st, t):
             caddy_changed = caddy_changed or portal_on(st)
         save(st)
@@ -5740,6 +5765,11 @@ def cmd_monitor(a):
         elif portal_on(st):
             write_portal(st)                   # the festive look comes, changes and goes by date; writes only what differs
     notify_events(events)
+    for n in closed:
+        try:
+            authelia_sign_out(st, n, others=False)
+        except SystemExit as ex:
+            log(f"sso {n}: {ex}")
     try:
         codes_take()                           # normally wgctl-code.path has seen the code at once
     except (Exception, SystemExit) as ex:
@@ -9594,6 +9624,31 @@ def cmd_request_refuse(a):
     print(T("Запит {0} закрито без змін", a.id))
 
 
+def accounts_over(st):
+    """SSO accounts past their last day: closes them. Returns (events, logins closed now). The last admin who can still
+    sign in is not closed, or nobody could open what only an admin may. The caller saves and applies."""
+    out, gone, day, users = [], [], today().isoformat(), sso_users(st)
+    for n, u in users.items():
+        if not u.get("expires") or u.get("disabled"):
+            continue
+        v = {"who": u.get("display") or n, "until": day_words(u["expires"])}
+        if u["expires"] < day:
+            if user_role(u) == "admin" and not any(o != n and user_role(x) == "admin" and not x.get("disabled") for o, x in users.items()):
+                if u.get("expiry_warned") != "last":
+                    u["expiry_warned"] = "last"
+                    out.append(ev("exp.acclast", v, "warn", link=f"/users/{n}"))
+                continue
+            u["disabled"], u["disabled_reason"] = True, "expired"
+            gone.append(n)
+            out.append(ev("exp.accend", v, "access", link=f"/users/{n}", user=n))
+        elif not u.get("expiry_warned"):
+            left = (dt.date.fromisoformat(u["expires"]) - today()).days
+            if left <= EXPIRY_WARN_DAYS:
+                u["expiry_warned"] = True
+                out.append(ev("exp.accsoon", {**v, "days": left}, "warn", link=f"/users/{n}", user=n))
+    return out, gone
+
+
 def temp_over(st, t):
     """Access that was opened for a time and is over: closes it, returns the events. The caller saves and applies."""
     out, before, gone = [], oidc_policies(st), set()
@@ -9805,6 +9860,7 @@ def main():
     q.add_argument("--email")
     q.add_argument("--role", choices=SSO_ROLES, help=T("admin, user, viewer (лише перегляд); типово user"))
     q.add_argument("--groups", help=T("додаткові групи через кому"))
+    q.add_argument("--expires", help=T("термін дії РРРР-ММ-ДД"))
     q.add_argument("--password-stdin", action="store_true")
     q.set_defaults(uf=cmd_sso_user_add)
     q = us.add_parser("set", help=T("змінити"))
@@ -9816,6 +9872,7 @@ def main():
     q.add_argument("--role", choices=SSO_ROLES)
     q.add_argument("--groups", help=T("додаткові групи через кому або none"))
     q.add_argument("--disabled", help="on/off")
+    q.add_argument("--expires", help=T("РРРР-ММ-ДД або none"))
     q.add_argument("--password-stdin", action="store_true", help=T("новий пароль зі stdin"))
     q.add_argument("--new-password", action="store_true", help=T("згенерувати новий випадковий пароль"))
     q.set_defaults(uf=cmd_sso_user_set)

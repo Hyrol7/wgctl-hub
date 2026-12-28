@@ -13,6 +13,8 @@
   (`wgctl sso user unblock`).
 - SSO: once 2FA is chosen per user, a new admin and a user given the role of admin have it at once. Admins who already work with a password
   alone are marked in the table and stay as they are.
+- SSO: an account can have an end date, for guests and contractors. The person and the group get a reminder three days before; after the last
+  day sign-in and the open sessions close by themselves. The last admin who can sign in is never closed this way.
 - Location page: the devices of the network are in an even table, and each one shows whether it may open the panel. Access is opened (with a code, after the address check) and closed right there.
 - TCP services (SSH, RDP, VNC) can be given to a whole location or to one device in it, not only to keys. A device gets a service only after
   the hub has seen its own address, and loses it when the address changes.
