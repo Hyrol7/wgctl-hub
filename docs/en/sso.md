@@ -177,7 +177,16 @@ wgctl writes the `identity_providers.oidc` section to its own file `/etc/autheli
 
 The application gets `preferred_username` (the login), `name`, `email` and `groups` in the ID token. For an application linked to a site (`--site`) the groups are the ones of that site; without a link they are the user's own role and groups. An application that checks the granted scopes strictly will see `wgctl_groups` there instead of `groups`; if it refuses to sign in because of that, unlink it (`--site none`). Per-site groups need Caddy 2.8 or newer. Tie the account in the application to `sub` or `preferred_username`. Do not give the login of a removed person to somebody else: applications would take the new user for the old one.
 
-**Ending access.** A disabled or removed user is out of the SSO sites at once and cannot sign in to an application again. A session already open in an application outside the hub is its own: end it there. A token it already has works for up to an hour. A new password or a reset of the second factor restarts Authelia, so everyone signs in again and no old session survives.
+**Ending access.** A disabled or removed user is out of the SSO sites at once and cannot sign in to an application again. A session already open in an application outside the hub is its own: end it there. A token it already has works for up to an hour. A new password, a reset of the second factor or the button **Sign out everywhere** ends the old sessions. With sessions in Redis (below) only that person signs in again; without Redis Authelia restarts and everyone does.
+
+**Sessions in Redis.** Authelia keeps sessions in its memory, so each restart signs everyone out. To avoid that, install Redis and move the sessions there:
+
+```bash
+sudo apt install redis-server && sudo systemctl disable --now redis-server
+sudo wgctl sso sessions on
+```
+
+The standard Redis service is not needed: wgctl runs an instance of its own, `wgctl-sessions`, without any network and with a socket only the user `authelia` can open. The sessions in it are encrypted with the secret of Authelia and outlive a reboot of the VPS. Everyone signs in again once during the move. Back to the old way: `sudo wgctl sso sessions off`. If `configuration.yml` already has a `redis` of its own, remove it first. Sessions are not part of a backup: on a new server run `sso sessions on` again.
 
 ## Good to know
 

@@ -156,6 +156,7 @@ ALLOW = {
                                         "--password-stdin": B, "--new-password": B}, stdin="--password-stdin"),
     ("sso", "user", "rm"): Spec(NAME),
     ("sso", "user", "reset-2fa"): Spec(NAME),
+    ("sso", "user", "sign-out"): Spec(NAME),
     ("sso", "oidc", "on"): Spec(),
     ("sso", "oidc", "off"): Spec(),
     ("sso", "oidc", "client", "add"): Spec(NAME, {"--name": V, "--allow": V, "--site": V, "--cloudflare": V, "--public": B,

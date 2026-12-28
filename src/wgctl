@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import ssl
 import stat
 import subprocess
@@ -132,6 +133,8 @@ SSO_TMPFILES = "tmpfiles.d/authelia.conf"                          # in /usr/lib
 SSO_ASSETS = P("/etc/authelia/wgctl-assets")                       # logo.png and favicon.ico of the sign-in page
 PORTAL_DIR = P("/var/lib/wgctl/portal")
 SSO_NOTES = P(cfg("sso", "notification_file", "/var/lib/authelia/notification.txt"))    # one-time codes, written by Authelia
+SESS_UNIT = P("/etc/systemd/system/wgctl-sessions.service")        # Redis with the sessions of Authelia (sso sessions on)
+SESS_SOCK = P("/run/wgctl-sessions/redis.sock")
 SSO_CODES = P("/run/wgctl-codes.json")                             # who has a code now; in memory only, root-only
 ASK_DIR = P("/var/lib/private/wgctl-ask")            # requests from the home page, left there by wgctl-ask
 ASK_SOCK = "/run/wgctl-ask.sock"
@@ -2923,7 +2926,7 @@ def cmd_sso(a):
     if a.json:
         print(json.dumps({"backend": sso_backend(st), "sites": sites, "managed": bool(sso.get("managed")),
                           "users": len(sso.get("users") or {}), "portal": portal_on(st),
-                          "portal_host": DOMAIN, "choice_2fa": choice_2fa(st),
+                          "portal_host": DOMAIN, "choice_2fa": choice_2fa(st), "sessions": sessions_on(st),
                           "portal_site": sso_portal_site(st) or "",
                           "look": {"theme": sso_look(st).get("theme", ""),
                                    "logo": {"hub": "hub", "": ""}.get(sso_look(st).get("logo", ""), "own")},
@@ -3286,12 +3289,12 @@ def cmd_sso_user_set(a):
             die(T("Нічого не змінено. Див. wgctl sso user set -h"))
         save(st)
         apply(st, wg=False)
-        if pw:
-            authelia_sign_out()
     log(T("EVENT:security Змінено користувача SSO {0}: {1}", a.name, "; ".join(msgs)))
     print(f"{a.name}: " + "; ".join(msgs))
     if generated:
         print(T("Пароль (показується один раз): {0}", pw))
+    if pw or a.disabled is not None and u.get("disabled"):
+        authelia_sign_out(st, a.name, others=bool(pw))
 
 
 def cmd_sso_user_rm(a):
@@ -3318,13 +3321,213 @@ def cmd_sso_user_rm(a):
     authelia_reset_2fa(a.name, quiet=True)
     log(T("EVENT:security Видалено користувача SSO {0}", a.name))
     print(T("Користувача {0} видалено", a.name))
+    authelia_sign_out(st, a.name, others=False)       # or a later user of the same name would inherit the sessions
 
 
-def authelia_sign_out():
-    """Ends every SSO session. Authelia keeps them in memory and cannot end those of one user, and after a new password a
-    session opened with the old one would live on for up to a month ("remember me")."""
-    if authelia_live():
+# ---- sessions of Authelia in Redis: they outlive its restart, and those of one user can be ended ----
+SESS_PREFIX = b"authelia-session:"
+
+
+def sessions_on(st):
+    """The unit is checked too: a copy restored on a new VPS without Redis must not leave Authelia without its sessions."""
+    return bool((st.get("sso") or {}).get("sessions")) and os.path.exists(SESS_UNIT)
+
+
+def sessions_unit():
+    """Redis of our own next to any other on the VPS. No network at all: a socket only the user of Authelia may open."""
+    exe = shutil.which("redis-server") or "/usr/bin/redis-server"
+    args = (f"--port 0 --unixsocket {SESS_SOCK} --unixsocketperm 700 --databases 1 --dir /var/lib/wgctl-sessions --dbfilename sessions.rdb "
+            "--save 60 1 --appendonly no --stop-writes-on-bgsave-error no --maxmemory 64mb --maxmemory-policy volatile-ttl")
+    return ("[Unit]\nDescription=wgctl: sessions of Authelia (Redis)\nBefore=authelia.service\n\n"
+            f"[Service]\nUser=authelia\nGroup={SSO_GROUP}\nUMask=0077\nExecStart={exe} {args}\nRestart=always\nRestartSec=2\n"
+            "RuntimeDirectory=wgctl-sessions\nRuntimeDirectoryMode=0700\nStateDirectory=wgctl-sessions\nStateDirectoryMode=0700\n"
+            "CapabilityBoundingSet=\nNoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\nPrivateNetwork=yes\n"
+            "ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\nRestrictAddressFamilies=AF_UNIX\nRestrictNamespaces=yes\n"
+            "LockPersonality=yes\nMemoryMax=192M\n\n[Install]\nWantedBy=multi-user.target\n")
+
+
+class Redis:
+    """The few commands needed here (RESP over the unix socket)."""
+    def __init__(self):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.settimeout(5)
+        try:
+            self.s.connect(SESS_SOCK)
+        except OSError:
+            self.s.close()
+            raise
+        self.f = self.s.makefile("rb")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+        self.s.close()
+
+    def __call__(self, *args):
+        args = [x if isinstance(x, bytes) else str(x).encode() for x in args]
+        self.s.sendall(b"*%d\r\n" % len(args) + b"".join(b"$%d\r\n%s\r\n" % (len(x), x) for x in args))
+        return self.answer()
+
+    def answer(self):
+        ln = self.f.readline()
+        if not ln.endswith(b"\r\n"):
+            raise OSError("redis: connection closed")
+        kind, rest = ln[:1], ln[1:-2]
+        if kind == b"-":
+            raise OSError("redis: " + rest.decode(errors="replace"))
+        if kind == b":":
+            return int(rest)
+        if kind == b"$":
+            return None if rest == b"-1" else self.f.read(int(rest) + 2)[:-2]
+        if kind == b"*":
+            return [self.answer() for _ in range(int(rest))]
+        return rest
+
+
+def session_user(decrypt, blob):
+    """Whose session it is: '' for a visitor who has not signed in, None if it cannot be read."""
+    from cryptography.exceptions import InvalidTag
+    try:
+        text = decrypt(blob[:12], blob[12:], None)
+    except (InvalidTag, ValueError):
+        return None
+    m = re.search(rb'"Username":"([^"\\]*)"', text)
+    if m:
+        return m[1].decode(errors="replace")
+    return None if b'"Username"' in text else ""
+
+
+def sessions_end(name):
+    """Ends the sessions of one user. A session that cannot be read is ended too: better one more sign-in than an old session
+    left open after a new password. Twice, because a request being served right now writes its session back."""
+    try:
+        with open(authelia_env()["AUTHELIA_SESSION_SECRET_FILE"], "rb") as f:
+            key = hashlib.sha256(f.read().strip()).digest()
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        decrypt = AESGCM(key).decrypt
+    except (OSError, ImportError):
+        decrypt = None
+    n = 0
+    with Redis() as r:
+        for again in (False, True):
+            if again:
+                time.sleep(0.3)
+            if decrypt is None:
+                n += r("DBSIZE")
+                r("FLUSHDB")
+                continue
+            cur = b"0"
+            while True:
+                cur, keys = r("SCAN", cur, "MATCH", SESS_PREFIX + b"*", "COUNT", 500)
+                for k in keys:
+                    blob = r("GET", k)
+                    if blob is not None and session_user(decrypt, blob) in (name, None):
+                        n += r("DEL", k)
+                if cur == b"0":
+                    break
+    return n
+
+
+def authelia_sign_out(st, name, others=True):
+    """Ends the sessions of a user: after a new password one opened with the old password would live on for up to a month
+    ("remember me"). With Redis only this user signs in again. Without it Authelia keeps sessions in memory and only a restart
+    ends them, all at once (others=False: then leave them)."""
+    if DRY:
+        return
+    if sessions_on(st):
+        try:
+            sessions_end(name)
+            return
+        except OSError as e:
+            log(f"sessions: {e}")
+            die(T("Зміну збережено, але відкриті входи не закрито: Redis не відповідає. Виконайте sudo systemctl restart wgctl-sessions, а потім sudo wgctl sso user sign-out {0}", name))
+    if others and authelia_live():
         run(["systemctl", "try-restart", "authelia"], check=False)
+
+
+def cmd_sso_user_sign_out(a):
+    st = load()
+    get_user(st, a.name)
+    authelia_sign_out(st, a.name)
+    log(T("EVENT:security Закрито всі входи користувача SSO {0}", a.name))
+    print(T("Усі входи {0} закрито", a.name) if sessions_on(st) else T("Authelia перезапущено: усі користувачі SSO увійдуть заново"))
+
+
+def redis_up(wait=5.0):
+    end = time.time() + wait
+    while True:
+        try:
+            with Redis() as r:
+                return r("PING") == b"PONG"
+        except OSError:
+            if time.time() >= end:
+                return False
+            time.sleep(0.2)
+
+
+def cmd_sso_sessions(a):
+    """Moves the sessions of Authelia to Redis and back. Redis itself is installed by the owner of the VPS."""
+    st = load()
+    if a.state is None:
+        print(T("Сесії Authelia: {0}", (T("у Redis, працює") if redis_up(0) else T("у Redis, але він не відповідає")) if sessions_on(st) else T("у пам'яті Authelia")))
+        return
+    want = a.state == "on"
+    with Lock():
+        st = load()
+        managed(st)
+        if want == sessions_on(st) and (not want or redis_up(0)):
+            print(T("Без змін"))
+            return
+        if want:
+            if not DRY and not shutil.which("redis-server"):
+                die(T("Потрібна програма Redis: sudo apt install redis-server && sudo systemctl disable --now redis-server (wgctl запускає власний екземпляр)"))
+            try:
+                with open(SSO_CONFIG) as f:
+                    own = re.search(r"^\s+redis:", f.read(), re.M)
+            except OSError:
+                own = None
+            if own:
+                die(T("У {0} вже задано redis: приберіть його, щоб сесіями керував wgctl", SSO_CONFIG))
+            write_file(SESS_UNIT, sessions_unit(), 0o644)
+            if not DRY:
+                run(["systemctl", "daemon-reload"])
+                run(["systemctl", "enable", "wgctl-sessions"], check=False)
+                run(["systemctl", "restart", "wgctl-sessions"], check=False)
+                if not redis_up():
+                    sessions_remove()
+                    die(T("Redis не запустився: journalctl -u wgctl-sessions"))
+        st["sso"]["sessions"] = want
+        try:
+            authelia_apply(st)
+            if want and authelia_live():                 # a restart succeeds even when Authelia stops a second later
+                time.sleep(3)
+                if run(["systemctl", "is-active", "authelia"], check=False).stdout.strip() != "active":
+                    die(T("Authelia не запустилася із сесіями в Redis, повернуто попередні налаштування"))
+        except SystemExit:
+            if want:
+                st["sso"]["sessions"] = False
+                try:
+                    authelia_apply(st)
+                finally:
+                    sessions_remove()
+            raise
+        save(st)
+        if not want:
+            sessions_remove()
+    log(T("EVENT:security Сесії Authelia: {0}", T("у Redis") if want else T("у пам'яті Authelia")))
+    print(T("Сесії Authelia тепер у Redis: перезапуск нікого не виводить, а вихід стосується лише однієї людини") if want else T("Сесії Authelia знову в її пам'яті"))
+
+
+def sessions_remove():
+    if not DRY:
+        run(["systemctl", "disable", "--now", "wgctl-sessions"], check=False)
+    for p in (SESS_UNIT, P("/var/lib/wgctl-sessions/sessions.rdb")):
+        if os.path.exists(p):
+            os.remove(p)
+    if not DRY:
+        run(["systemctl", "daemon-reload"], check=False)
 
 
 def authelia_reset_2fa(name, quiet=False):
@@ -3438,9 +3641,9 @@ def cmd_sso_user_reset(a):
     st = load()
     get_user(st, a.name)
     authelia_reset_2fa(a.name)
-    authelia_sign_out()
     log(T("EVENT:security Скинуто другий фактор користувача SSO {0}", a.name))
     print(T("Другий фактор {0} скинуто: при наступному вході користувач додасть його знову", a.name))
+    authelia_sign_out(st, a.name)
 
 
 def user_view(st, n):
@@ -4275,16 +4478,18 @@ def authelia_dropin(st):
         return None
     exe = shutil.which(SSO_BIN) or "/usr/bin/authelia"
     return ("# wgctl: users, OIDC clients and the look of the sign-in page"
+            + ("\n[Unit]\nWants=wgctl-sessions.service\nAfter=wgctl-sessions.service" if sessions_on(st) else "")
             + "\n[Service]\nExecStart=\n" + f"ExecStart={exe} " + " ".join(f"--config {x}" for x in [SSO_CONFIG, *extra]) + "\n")
 
 
-def render_sso_base():
+def render_sso_base(st):
     """The users file is wgctl's: Authelia reads it again after every change and asks it at every request, so a disabled user
     is out at once, not after a restart or five minutes. A password changed in Authelia itself would be lost with the next
     change in wgctl (the old one would work again), so it is changed here only."""
     return (T("# Згенеровано wgctl. Не редагуйте вручну: зміни зітруться.") + "\n"
             "authentication_backend:\n  refresh_interval: 'always'\n  password_change:\n    disable: true\n"
-            "  password_reset:\n    disable: true\n  file:\n    watch: true\n")
+            "  password_reset:\n    disable: true\n  file:\n    watch: true\n"
+            + (f"session:\n  redis:\n    host: '{SESS_SOCK}'\n    port: 0\n" if sessions_on(st) else ""))
 
 
 def sso_base_apply(st):
@@ -4386,7 +4591,7 @@ def authelia_apply(st, conf=None):
     were. False: nothing changed, no restart."""
     want = {SSO_OIDC_DROPIN: (authelia_dropin(st) or "").encode() or None}
     if (st.get("sso") or {}).get("managed"):
-        want[SSO_BASE] = render_sso_base().encode()
+        want[SSO_BASE] = render_sso_base(st).encode()
     if oidc_on(st):
         want[SSO_OIDC] = render_oidc(st).encode()
     want.update(look_files(st))
@@ -6839,8 +7044,9 @@ def systemd_units():
         svc = {s: "active" for s in SERVICES}
         tim = {t: {"active": "active", "last": now() - 60, "next": now() + 60} for t in TIMERS}
         return svc, tim
-    r = run(["systemctl", "is-active"] + SERVICES, check=False)
-    svc = dict(zip(SERVICES, (r.stdout.split() + ["unknown"] * len(SERVICES))[:len(SERVICES)]))
+    names = SERVICES + (["wgctl-sessions"] if os.path.exists(SESS_UNIT) else [])
+    r = run(["systemctl", "is-active"] + names, check=False)
+    svc = dict(zip(names, (r.stdout.split() + ["unknown"] * len(names))[:len(names)]))
     tim = {}
     r = run(["systemctl", "show", "--timestamp=unix", "-p", "Id,ActiveState,LastTriggerUSec,NextElapseUSecRealtime"]
             + [f"{t}.timer" for t in TIMERS], check=False)
@@ -9387,7 +9593,7 @@ PANEL_CMDS = {"status", "addresses", "activity", "list", "show", "move", "rename
 PANEL_SUBCMDS = {"update": {"status", "check", "pre", "start", "rollback"}, "location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf", "device-wake", "device-state", "wake-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "list"},
              "notify": {"show", "set", "apply", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "access": {"apply"}, "request": {"list", "approve", "refuse"}}
-PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
+PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa", "sign-out"}
 
 
 def from_panel():
@@ -9582,6 +9788,12 @@ def main():
     q = us.add_parser("reset-2fa", help=T("скинути TOTP і ключі доступу: користувач додасть їх знову"))
     q.add_argument("name")
     q.set_defaults(uf=cmd_sso_user_reset)
+    q = us.add_parser("sign-out", help=T("закрити всі відкриті входи людини"))
+    q.add_argument("name")
+    q.set_defaults(uf=cmd_sso_user_sign_out)
+    q = ssp.add_parser("sessions", help=T("сесії Authelia в Redis: переживають перезапуск, вихід стосується однієї людини"))
+    q.add_argument("state", nargs="?", choices=("on", "off"))
+    q.set_defaults(uf=cmd_sso_sessions)
     q = ssp.add_parser("code", help=T("передати людині одноразовий код Authelia (запускає wgctl-code.service)"))
     q.set_defaults(uf=cmd_sso_code)
     q = ssp.add_parser("oidc", help=T("вхід через Authelia (OpenID Connect) для застосунків поза VPN: Cloudflare Access, власні проєкти"))

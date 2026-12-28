@@ -1,0 +1,151 @@
+"""Sessions of Authelia in Redis: those of one person can be ended, the others stay."""
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import socket
+import tempfile
+import threading
+import time
+
+import pytest
+from conftest import REPO, Client
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+SECRET = b"s" * 40
+
+
+class FakeRedis:
+    """The commands wgctl uses, over a unix socket."""
+    def __init__(self, path):
+        self.data = {}
+        self.srv = socket.socket(socket.AF_UNIX)
+        self.srv.bind(path)
+        self.srv.listen(4)
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def loop(self):
+        while True:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            with c, c.makefile("rb") as f:
+                while head := f.readline():
+                    args = []
+                    for _ in range(int(head[1:])):
+                        n = int(f.readline()[1:])
+                        args.append(f.read(n + 2)[:-2])
+                    c.sendall(self.do(args))
+
+    def do(self, a):
+        bulk = lambda x: b"$-1\r\n" if x is None else b"$%d\r\n%s\r\n" % (len(x), x)
+        if a[0] == b"PING":
+            return b"+PONG\r\n"
+        if a[0] == b"DBSIZE":
+            return b":%d\r\n" % len(self.data)
+        if a[0] == b"FLUSHDB":
+            self.data.clear()
+            return b"+OK\r\n"
+        if a[0] == b"GET":
+            return bulk(self.data.get(a[1]))
+        if a[0] == b"DEL":
+            return b":%d\r\n" % (self.data.pop(a[1], None) is not None)
+        if a[0] == b"SCAN":                     # in two parts, like a real one with many keys
+            if a[1] == b"0":
+                keys = sorted(k for k in self.data if k.startswith(a[3].rstrip(b"*")))
+                part, cur, self.rest = keys[:3], b"7", keys[3:]
+            else:
+                part, cur = self.rest, b"0"
+            return b"*2\r\n" + bulk(cur) + b"*%d\r\n" % len(part) + b"".join(map(bulk, part))
+        return b"-ERR unknown\r\n"
+
+
+@pytest.fixture
+def wg(tmp_path, monkeypatch):
+    monkeypatch.setenv("WGCTL_ROOT", str(tmp_path))
+    loader = importlib.machinery.SourceFileLoader("wgctl_sessions", str(REPO / "src/wgctl"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("wgctl_sessions", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def redis(wg, monkeypatch):
+    with tempfile.TemporaryDirectory() as d:                       # a short path: a socket has at most 107 characters
+        monkeypatch.setattr(wg, "SESS_SOCK", d + "/r.sock")
+        r = FakeRedis(d + "/r.sock")
+        os.makedirs(os.path.dirname(wg.SSO_STORAGE_KEY))
+        with open(wg.authelia_env()["AUTHELIA_SESSION_SECRET_FILE"], "wb") as f:
+            f.write(SECRET + b"\n")
+        for key, user, secret in (("a1", "anna", SECRET), ("a2", "anna", SECRET), ("b", "bob", SECRET), ("ann", "ann", SECRET),
+                                  ("visitor", "", SECRET), ("foreign", "bob", b"x" * 40)):
+            text = b"\x81\xa1u" + json.dumps({"Username": user, "Groups": ["anna"]}, separators=(",", ":")).encode()
+            r.data[b"authelia-session:" + key.encode()] = b"n" * 12 + AESGCM(hashlib.sha256(secret).digest()).encrypt(b"n" * 12, text, None)
+        r.data[b"other:key"] = b"1"
+        yield r
+        r.srv.close()
+
+
+def left(r):
+    return {k.decode().split(":")[1] for k in r.data}
+
+
+def test_sessions_of_one_person_end(wg, redis):
+    assert wg.sessions_end("anna") == 3                            # two of anna and the one nobody can read
+    assert left(redis) == {"b", "ann", "visitor", "key"}
+
+
+def test_without_the_secret_every_session_ends(wg, redis):
+    os.remove(wg.authelia_env()["AUTHELIA_SESSION_SECRET_FILE"])
+    wg.sessions_end("anna")
+    assert not redis.data
+
+
+def test_a_dead_redis_is_said_aloud(wg, monkeypatch, capsys):
+    monkeypatch.setattr(wg, "sessions_on", lambda st: True)
+    monkeypatch.setattr(wg, "DRY", False)
+    monkeypatch.setattr(wg, "SESS_SOCK", "/nonexistent/r.sock")
+    monkeypatch.setattr(wg, "run", lambda *a, **k: pytest.fail("no restart: it would not end these sessions"))
+    with pytest.raises(SystemExit) as e:
+        wg.authelia_sign_out({}, "anna")
+    assert "wgctl-sessions" in f"{e.value}{capsys.readouterr().err}"
+
+
+def test_on_and_off(hub_en):
+    hub_en.run("sso", "user", "add", "anna", "--password-stdin", input="long-enough-password\n")
+    base, unit = hub_en.root / "etc/authelia/wgctl.yml", hub_en.root / "etc/systemd/system/wgctl-sessions.service"
+    drop = hub_en.root / "etc/systemd/system/authelia.service.d/wgctl-oidc.conf"
+    hub_en.run("sso", "sessions", "on")
+    assert "redis.sock" in base.read_text() and "--port 0 " in unit.read_text() and "Wants=wgctl-sessions.service" in drop.read_text()
+    assert json.loads(hub_en.run("sso", "--json").stdout)["sessions"] is True
+    unit.unlink()                                                  # a backup restored on a VPS without Redis
+    hub_en.run("sso", "user", "set", "anna", "--display", "Anna")
+    assert json.loads(hub_en.run("sso", "--json").stdout)["sessions"] is False
+    hub_en.run("sso", "sessions", "on")
+    hub_en.run("sso", "sessions", "off")
+    assert "redis" not in base.read_text() and not unit.exists() and "wgctl-sessions" not in drop.read_text()
+
+
+def test_own_redis_of_the_owner_is_left_alone(hub_en):
+    hub_en.run("sso", "user", "add", "anna", "--password-stdin", input="long-enough-password\n")
+    p = hub_en.root / "etc/authelia/configuration.yml"
+    p.write_text("session:\n  redis:\n    host: 127.0.0.1\n")
+    assert "redis" in hub_en.run("sso", "sessions", "on", ok=False).stderr
+    assert not (hub_en.root / "etc/systemd/system/wgctl-sessions.service").exists()
+
+
+def test_panel(panel):
+    h, c = panel.hub, Client(panel)
+    c.login()
+    tok = c.csrf(c.req("GET", "/users")[2])
+    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "password": "long-enough-password"})
+    t = c.req("GET", "/users/anna")[2]
+    assert "Sign out everywhere" in t and "All SSO users sign in again" in t
+    c.req("POST", "/users/anna", {"csrf": tok, "act": "signout"})
+    assert "all SSO users sign in again" in c.req("GET", "/users/anna")[2]
+    assert "wgctl sso sessions on" in c.req("GET", "/settings?part=sso")[2]
+    h.run("sso", "sessions", "on")
+    time.sleep(3.2)
+    assert "Their open sessions will end" in c.req("GET", "/users/anna")[2]

@@ -142,6 +142,25 @@ jobs:
           test "$(systemctl show -p Result --value wgctl-code.service)" = success
           sudo journalctl -u wgctl-code.service -b --no-pager -o cat | grep -q 'odes: \|кодів: '
           systemctl is-active wgctl-code.path
+      - name: Sessions of Authelia in a Redis of our own, closed to everybody else
+        run: |
+          set -x
+          sudo apt-get install -y -q redis-server >/dev/null
+          sudo systemctl disable --now redis-server
+          id authelia || sudo useradd --system --user-group --no-create-home authelia
+          echo "ci password only" | sudo wgctl sso user add anna --password-stdin
+          sudo wgctl sso sessions on || { sudo journalctl -u wgctl-sessions -b --no-pager | tail -20; exit 1; }
+          sudo wgctl sso sessions
+          systemctl is-active wgctl-sessions; systemctl is-enabled wgctl-sessions
+          test "$(sudo redis-cli -s /run/wgctl-sessions/redis.sock ping)" = PONG
+          if redis-cli -s /run/wgctl-sessions/redis.sock ping | grep PONG; then echo "anyone can open the socket"; exit 1; fi
+          if sudo ss -ltnp | grep redis; then echo "it listens on the network"; exit 1; fi
+          sudo redis-cli -s /run/wgctl-sessions/redis.sock set authelia-session:x unreadable
+          sudo wgctl sso user sign-out anna
+          test "$(sudo redis-cli -s /run/wgctl-sessions/redis.sock dbsize)" = 0
+          sudo wgctl sso sessions off
+          test ! -e /etc/systemd/system/wgctl-sessions.service
+          sudo wgctl sso user rm anna
       - name: The panel itself starts in its sandbox and serves the login page
         run: |
           set -x
