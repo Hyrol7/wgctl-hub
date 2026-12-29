@@ -5,7 +5,6 @@ import importlib.util
 import json
 import os
 import re
-import runpy
 import socket
 import sqlite3
 import tempfile
@@ -266,10 +265,22 @@ def test_page_without_redis(panel):
     assert out == {"visible": False, "redis": False, "users": {}}
 
 
-def test_reading_never_clears_the_cache():
+def test_reading_never_clears_the_cache(panel):
     """What the panel reads with wgj() must count as a read: anything else empties the page cache at every visit."""
     src = (REPO / "src/vpnadmin").read_text()
-    mod = runpy.run_path(str(REPO / "src/vpnadmin"))
     calls = {tuple(re.findall(r'"([^"]*)"', m[1])) for m in re.finditer(r'\bwgj\(((?:\s*"[^"]*"\s*,?)+)', src)}
     assert ("sso", "online") in calls and len(calls) > 15
-    assert [c for c in sorted(calls) if not mod["_is_read"]([*c, "--json"])] == []
+    assert [c for c in sorted(calls) if not panel.mod["_is_read"]([*c, "--json"])] == []
+
+
+def test_looking_leaves_no_trace_in_the_journal(panel):
+    """Opening pages only reads: nothing of it may look like a change made by the admin."""
+    panel.hub.run("sso", "user", "add", "anna", "--password-stdin", input="long-enough-password\n")
+    c = Client(panel)
+    c.login()
+    c.req("GET", "/")
+    count = lambda: json.loads(panel.hub.run("log", "--json", "--page", "1").stdout)["total"]
+    was = count()
+    for u in ("/users", "/users/anna", "/apps", "/access", "/requests", "/sites", "/s/nas", "/keys", "/c/phone", "/locations", "/l/home", "/services", "/activity", "/settings", "/texts", "/update"):
+        assert c.req("GET", u)[0] == 200
+    assert count() == was

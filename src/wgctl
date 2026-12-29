@@ -8804,7 +8804,7 @@ AUDIT = {
     "location wake-conf": ("", ""), "backup": (T("Резервні копії: виконано дію"), "system"), "backup run": (T("Створено резервну копію"), "system"),
 }
 AUDIT_HIDE = ("--phone", "--admins", "--email", "--group", "--log-skip", "--paths", "--redirect")      # people's data and secret paths
-READS = {"list", "show", "status", "check"}
+READS = {"list", "show", "status", "check", "online"}
 
 
 def audit_words(a):
