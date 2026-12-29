@@ -748,3 +748,4 @@ div:has(>#uex)+fieldset{margin-top:16px}
 .table.aps th:nth-child(1){width:23%}.table.aps th:nth-child(2){width:24%}.table.aps th:nth-child(3){width:14%}.table.aps th:nth-child(4){width:29%}.table.aps th:nth-child(5){width:10%}
 .apf .if-cf{display:none}.apf:has([value=cloudflare]:checked) .if-cf{display:block}.apf:has([value=cloudflare]:checked) .if-app{display:none}.apf:has(#as option:not([value=""]):checked) .if-list{display:none}
 .apf>*+*{margin-top:14px}.apf>.hint{margin-top:5px}
+.nw{font-size:13.5px;font-weight:600;margin:14px 0 2px}.nw:first-child{margin-top:0}

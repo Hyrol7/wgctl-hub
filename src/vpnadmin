@@ -44,7 +44,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.27.0"
+VERSION = "1.28.0"
 
 
 def _load_config():
@@ -622,7 +622,7 @@ def cli_backup_codes():
 CACHE_SEC = 3
 _cache, _cache_lock = {}, threading.Lock()
 _READ = {"status", "list", "show", "log", "conf", "qr", "server", "config", "history", "visits", "addresses", "activity"}
-_READ2 = {("site", "list"), ("site", "check"), ("notify", "show"), ("notify", "groups"), ("tcp", "list"), ("request", "list"), ("sso", "--json"), ("sso", "user"), ("sso", "oidc"), ("location", "list"),
+_READ2 = {("site", "list"), ("site", "check"), ("notify", "show"), ("notify", "groups"), ("tcp", "list"), ("request", "list"), ("sso", "--json"), ("sso", "user"), ("sso", "oidc"), ("sso", "online"), ("location", "list"),
           ("location", "device-conf"), ("location", "device-state"), ("location", "wake-conf"), ("update", "status")}
 
 
@@ -897,6 +897,7 @@ def opt(name, value):
 # words with an apostrophe, for f-strings in single quotes
 W_NAME, W_SHOWN, W_MORE_GROUPS, W_EMAIL = T("Ім'я"), T("Ім'я для показу"), T("Ще групи (через кому, необов'язково)"), T("Email (необов'язково)")
 W_UNTIL = T("Діє до (необов'язково)")
+W_KEPT = T("запам'ятано на пристрої")
 W_APP_URL = T("Адреса застосунку (необов'язково)")
 W_SCOPES = T("Scopes: openid profile email groups. PKCE (S256) обов'язковий. Застосунок отримує логін (preferred_username), ім'я, email і групи.")
 W_SITE_AS, W_SVC_AS = T("Сайт відкриватиметься як ім'я.{0}", DOMAIN), T("Підключення: ім'я.{0}:порт", DOMAIN)
@@ -5488,6 +5489,37 @@ class H(http.server.BaseHTTPRequestHandler):
         return self.layout(s, T("Запити"), hero, self.bar(self.flt_links("/requests", flt, [(k, w, len(kinds[k])) for k, w in names])) + body, "requests")
 
     # -- SSO users
+    @staticmethod
+    def online():
+        """Who is signed in now. An older or a silent hub: nobody, and the page works as before."""
+        try:
+            o = wgj("sso", "online")
+        except (RuntimeError, ValueError, KeyError):
+            o = {"visible": False, "redis": False, "users": {}}
+        return o
+
+    def now_card(self, s, u, o, keys):
+        """What this person has open right now: the sites of the last minutes and the sessions."""
+        me = o["users"].get(u["name"], {"sessions": [], "now": []})
+        sites = {}
+        for x in me["now"]:
+            sites.setdefault(x["site"], []).append(x)
+        where = lambda w: T("не з VPN") if w.startswith("web:") else f'<a href="/c/{e(w)}">{e(w)}</a>' if w in keys else e(w)
+        lines = "".join(f'<div class="ln"><a class="when" href="/s/{e(n)}">{e(n)}</a><span class="muted">{", ".join(where(x["who"]) for x in xs[:3])}</span>'
+                        f'<span class="muted small">{ago(max(x["last"] for x in xs))}</span></div>' for n, xs in sites.items())
+        body = (f'<h3 class="nw">{T("Сайти за останні 5 хвилин")}</h3><div class="lines">{lines}</div>' if lines else
+                f'<p class="muted">{T("За останні 5 хвилин жодного сайту не відкрито.")}</p>')
+        if o["visible"]:
+            rows = "".join(
+                f'<div class="ln"><span class="when">{T("вхід {0}", fmt_ts(x["since"]))}</span><span class="muted">{T("остання дія {0}", ago(x["last"])) if x["last"] else W_KEPT}</span>'
+                f'<span class="muted small">{T("з 2FA") if x["second"] else T("лише пароль")}</span></div>' for x in me["sessions"][:10])
+            more = len(me["sessions"]) - 10
+            body += (f'<h3 class="nw">{T("Відкриті сесії: {0}", len(me["sessions"]))}</h3><div class="lines">{rows}</div>' + (f'<p class="hint">{T("ще {0}", more)}</p>' if more > 0 else "") if rows else
+                     f'<p class="muted">{T("Відкритих сесій немає.")}</p>')
+        else:
+            body += f'<p class="hint">{T("Redis не відповідає, тому сесій не видно.") if o["redis"] else T("Сесії видно, коли вони зберігаються в Redis. На VPS: sudo wgctl sso sessions on")}</p>'
+        return self.card(T("Зараз"), T("Після одного входу людина відкриває всі дозволені їй сайти."), body, self.go("#signout", T("Вийти скрізь")), "", "now")
+
     def user_state(self, u):
         """(class, words, the line under them): may the user sign in, and when they did last."""
         last = u.get("last")
@@ -5505,12 +5537,16 @@ class H(http.server.BaseHTTPRequestHandler):
         """What a site "as in the profile" receives: the standard group first, then the user's own ones."""
         return [u["role"]] + [g for g in u["groups"] if g != u["role"]]
 
-    def user_table(self, users):
+    def user_table(self, users, online):
         rows, none = [], f'<span class="muted">{T("немає")}</span>'
         for u in users:
             href, (cls, words, seen) = f'/users/{u["name"]}', self.user_state(u)
             wait = f'<span class="pill warn">{T("чекає на код")}</span>' if u.get("code") and not u["code"]["sent"] else ""
-            last = (u.get("last") or {}).get("ts", 0)
+            last, me = (u.get("last") or {}).get("ts", 0), online.get(u["name"])
+            if me and cls == "ok":
+                open_ = list(dict.fromkeys(x["site"] for x in me["now"]))
+                words = T("У системі")
+                seen = T("зараз: {0}", e(", ".join(open_[:3])) + (T(" і ще {0}", len(open_) - 3) if len(open_) > 3 else "")) if open_ else T("сесій: {0}", len(me["sessions"]))
 
             def chips(names, base):
                 out = "".join(f'<a class="mm all" href="{base}{e(n)}">{e(n)}</a>' for n in names[:4])
@@ -5623,24 +5659,24 @@ class H(http.server.BaseHTTPRequestHandler):
                 hero = self.hero(T("Новий користувач"), T("Обліковий запис для входу на сайти з SSO."), crumb=f'<a href="/users">{T("Користувачі SSO")}</a>')
                 return self.layout(s, T("Новий користувач"), hero, self.refused(s, err, self.user_form(s, f)), "users")
             raise Redirect("/users")
-        prefetch(("sso",), ("sso", "user", "list"))
-        sso, users = wgj("sso"), wgj("sso", "user", "list")
+        prefetch(("sso",), ("sso", "user", "list"), ("sso", "online"))
+        sso, users, online = wgj("sso"), wgj("sso", "user", "list"), self.online()["users"]
         own = sso.get("managed") or not sso.get("users_file")
         lead = T("Ці люди входять на сайти з SSO і на головну {0}.", e(sso["portal_host"])) if own else T("Користувачі SSO поки ведуться у файлі на сервері вручну.")
         week = time.time() - 7 * 86400
-        groups = {"": users, "week": [u for u in users if (u.get("last") or {}).get("ts", 0) > week], "never": [u for u in users if not u.get("last")],
+        groups = {"": users, "now": [u for u in users if u["name"] in online and not u["disabled"]], "week": [u for u in users if (u.get("last") or {}).get("ts", 0) > week], "never": [u for u in users if not u.get("last")],
                   "mfa": [u for u in users if u["mfa"]], "off": [u for u in users if u["disabled"]]}
         flt = self.flt(groups)
-        facts = [(T("{0} з {1}", len(users) - len(groups["off"]), len(users)), T("можуть входити")), (len(groups["week"]), T("входили за 7 днів")),
-                 (len(groups["mfa"]), T("з другим фактором")), (len({k for u in users for k in u["keys"]}), T("ключів призначено"))] if own and users else None
+        facts = [(T("{0} з {1}", len(users) - len(groups["off"]), len(users)), T("можуть входити")), (len(groups["now"]), T("зараз у системі")), (len(groups["week"]), T("входили за 7 днів")),
+                 (len(groups["mfa"]), T("з другим фактором"))] if own and users else None
         hero = self.hero(T("Користувачі SSO"), lead, (f'<a class="btn" data-tone="add" href="#add">{icon("plus")}{T("Додати користувача")}</a>' if own else "") +
                          f'<a class="btn" data-variant="outline" href="/apps">{T("Застосунки")}</a>', facts)
         if not own:
             return self.layout(s, T("Користувачі SSO"), hero, T("<section><div class=\"panel\"><p>Щоб створювати користувачів і змінювати паролі тут, перенесіть наявних користувачів Authelia під керування панелі. Їхні паролі й другий фактор збережуться.</p><form method=\"post\" class=\"row\">{0}<button class=\"btn\" data-tone=\"info\" name=\"act\" value=\"import\">Перенести користувачів</button></form></div></section>", self.csrf(s)), "users")
         if users:
-            names = (("", T("Усі")), ("week", T("Входили за 7 днів")), ("never", T("Ще не входили")), ("mfa", T("З 2FA")), ("off", T("Вимкнені")))
+            names = (("", T("Усі")), ("now", T("У системі")), ("week", T("Входили за 7 днів")), ("never", T("Ще не входили")), ("mfa", T("З 2FA")), ("off", T("Вимкнені")))
             lst = self.bar(self.flt_links("/users", flt, [(k, w, len(groups[k])) for k, w in names]), self.find(T("Знайти користувача, сайт, ключ"), len(users))) + \
-                (self.user_table(groups[flt]) if groups[flt] else T("<p class=muted>Нічого не знайдено.</p>"))
+                (self.user_table(groups[flt], online) if groups[flt] else T("<p class=muted>Нічого не знайдено.</p>"))
         else:
             lst = T("<p class=muted>Користувачів ще немає.</p>")
         return self.layout(s, T("Користувачі SSO"), hero, f"<section>{lst}</section>" + self.modal("add", T("Новий користувач"), self.user_form(s, {}, sso.get("groups") or [], sso.get("portal"))), "users")
@@ -5648,7 +5684,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def page_user(self, s, name, method, f):
         largs = self.log_args({"obj": f"users/{name}", "src": "sso"}, 1, 6)
         if method == "GET":
-            prefetch(("sso", "user", "list"), ("list",), ("site", "list"), ("sso",), largs)
+            prefetch(("sso", "user", "list"), ("list",), ("site", "list"), ("sso",), ("sso", "online"), largs)
         users = {u["name"]: u for u in wgj("sso", "user", "list")}
         u = users.get(name)
         if not u:
@@ -5751,8 +5787,9 @@ class H(http.server.BaseHTTPRequestHandler):
         remove = T("Видалити користувача")
         body = self.group(
             T("Вхід"), T("Як людина входить і чи були невдалі спроби."),
+            self.now_card(s, u, self.online(), by),
             self.card(T("Останні входи"), "", f'<div class="lines hist ins">{lines}</div>' if lines else f'<p class="muted">{T("У журналі входів ще немає.")}</p>',
-                      f'<div class="mms"><a class="btn" data-variant="outline" data-size="sm" href="/log?obj=users/{name}">{T("Журнал користувача")}</a>{self.go("#signout", T("Вийти скрізь"))}</div>'),
+                      f'<div class="mms"><a class="btn" data-variant="outline" data-size="sm" href="/log?obj=users/{name}">{T("Журнал користувача")}</a></div>'),
             self.modal("signout", T("Вийти скрізь"), form("signout", f'<p>{T("Наприклад, коли людина лишила вхід на чужому пристрої. Пароль не зміниться.")} {closes}</p>'
                                                           f'<div class="row"><button class="btn" data-tone="warn">{T("Вийти скрізь")}</button></div>')),
             self.password_card(s, u, closes),
