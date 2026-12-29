@@ -53,6 +53,8 @@ The home page is public, so what stands behind its forms is separate from the pa
 - Caddy passes only `/ask` of the home page, only after the SSO sign-in, up to 6 KB, and sets `Remote-User` from the portal's answer. **`wgctl-ask`** listens on `/run/wgctl-ask.sock`, which only user `caddy` may open (0600). It checks that the form came from the same page (`Origin`), and leaves one small file in its spool.
 - It runs as a user that exists only while it runs (`DynamicUser`), without network and capabilities, and may write only the spool. It cannot see `/etc/wgctl` or reach the agent.
 - `wgctl request take` (root, started by `wgctl-ask.path`) treats the spool as untrusted: only small ordinary files are read, links are not followed, every field is checked again. A request only waits for an admin; even a fully compromised `wgctl-ask` can do no more than file requests, within the daily limits.
+- Passwords go separately, through a spool in memory. `wgctl-ask` turns a new password into a PBKDF2 hash at once and passes on only the hash. `wgctl` takes it only with a live one-time link or with the right current password of that person, five attempts in 15 minutes.
+- `/join/<token>` is open without signing in, because the person cannot sign in yet. The token has 256 random bits, the state of the hub keeps only its SHA-256, the link works once and for a day, Caddy does not log its address, and the visitor's `Remote-*` headers are removed. It passes through Cloudflare like everything on the home page.
 - The home page and the "No access" pages have no scripts; the CSP of the home page allows forms only to itself.
 - In the panel, access with the group `admin` needs a fresh code or a passkey.
 

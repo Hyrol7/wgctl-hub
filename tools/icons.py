@@ -14,7 +14,7 @@ from pathlib import Path
 ICONS = ["layout-dashboard", "router", "key", "world", "plug-connected", "users", "lock-access", "settings",
          "search", "menu-2", "moon", "sun", "logout", "topology-star-3", "x", "plus", "alert-triangle", "circle-check",
          "info-circle", "circle-x", "server", "user", "shield-lock", "bell", "language", "database", "refresh",
-         "fingerprint", "lock", "check", "devices", "inbox"]
+         "fingerprint", "lock", "check", "devices", "inbox", "apps"]
 
 OUT = Path(__file__).resolve().parent.parent / "share" / "static" / "icons.svg"
 

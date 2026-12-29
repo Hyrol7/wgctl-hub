@@ -168,7 +168,10 @@ def test_upgrade_from_17_keeps_every_right(old):
     now, face = re.subn(r"(?m)^\thandle /\.wgctl-font/\* \{\n(?:\t\t.*\n)+\t\}\n\n", "", now)
     now, name = re.subn(r"(?m)^\t+header_up (?:-Remote-(?:User|Groups|Email|Name)|-Remote_\*|-X-Real-Ip|-Forwarded|-Via|Cookie .*|-(?:Proxy-)?Authorization)\n", "", now)
     now = re.sub(r"(?m)^\t+(@sso_hop_\w+ .*|request_header (@sso_hop_\w+ -Connection|-Remote_\*))\n", "", now)
-    assert face == 1 + sum(bool(s.get("public")) for s in st["sites"].values()) and name
+    # and one of 1.27: a one-time link for a password opens without sign-in, on the home page only, with the same font
+    now, join = re.subn(r"(?m)^\t@join path /join/\*\n\tlog_skip @join\n\thandle @join \{\n(?:\t\t.*\n)+\t\}\n", "", now)
+    assert join == 1
+    assert face == 2 + sum(bool(s.get("public")) for s in st["sites"].values()) and name
     assert strip.sub("", now) == strip.sub("", fixture_text(old, "etc/caddy/wgctl.caddy"))
     assert old.read("/etc/caddy/Caddyfile") == fixture_text(old, "etc/caddy/Caddyfile")
 

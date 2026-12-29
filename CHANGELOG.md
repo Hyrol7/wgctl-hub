@@ -2,6 +2,26 @@
 
 ## 1.27.0
 
+- SSO: the one-time code a person needs to add TOTP or a passkey comes to them in Signal at once. Nobody has to read Authelia's file on the
+  VPS any more. An SSO user has a Signal number of their own; without one the number of their key is used, and without any number, or when
+  Signal does not work, the code is on the person's page in the panel for the five minutes it is valid. It never gets into the group, the log
+  or the journal.
+- SSO: a new user can get an invitation instead of a password: a one-time link in Signal (or shown once to the admin), where the person sets
+  the password. It works for 24 hours. A forgotten password is recovered the same way (`wgctl sso user invite`).
+- Home page: everybody can change their own password. All their sessions end after that.
+- SSO: the sessions of Authelia can live in Redis on the hub (`sudo wgctl sso sessions on`). A restart of Authelia then signs nobody out, and a
+  new password, a reset second factor or a removed user ends only the sessions of that person. "Sign out everywhere" on the user's page.
+  Redis is an instance of its own without any network, open to Authelia only. Without Redis everything works as before.
+- SSO: when Authelia blocks a person after too many wrong passwords, the panel says so and until when, and one button lets them in again
+  (`wgctl sso user unblock`).
+- SSO: once 2FA is chosen per user, a new admin and a user given the role of admin have it at once. Admins who already work with a password
+  alone are marked in the table and stay as they are.
+- SSO: an account can have an end date, for guests and contractors. The person and the group get a reminder three days before; after the last
+  day sign-in and the open sessions close by themselves. The last admin who can sign in is never closed this way.
+- Applications (OIDC) have a page of their own in the panel: who may sign in to each, its address, the details to enter in it. They used to
+  be hidden in the settings.
+- Home page: applications stand together with the sites, for those who may sign in to them. The address is taken from the redirect URI or set
+  by hand (`wgctl sso oidc client set NAME --url`, `none` hides it). The page of a user lists their applications too.
 - Location page: the devices of the network are in an even table, and each one shows whether it may open the panel. Access is opened (with a code, after the address check) and closed right there.
 - TCP services (SSH, RDP, VNC) can be given to a whole location or to one device in it, not only to keys. A device gets a service only after
   the hub has seen its own address, and loses it when the address changes.

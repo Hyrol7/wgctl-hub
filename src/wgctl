@@ -18,6 +18,7 @@ import fnmatch
 import functools
 import glob
 import hashlib
+import hmac
 import html
 import io
 import ipaddress
@@ -25,6 +26,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import ssl
 import stat
 import subprocess
@@ -131,8 +133,15 @@ SSO_BASE = P("/etc/authelia/wgctl.yml")                            # what wgctl 
 SSO_TMPFILES = "tmpfiles.d/authelia.conf"                          # in /usr/lib: of the package, in /etc: of wgctl
 SSO_ASSETS = P("/etc/authelia/wgctl-assets")                       # logo.png and favicon.ico of the sign-in page
 PORTAL_DIR = P("/var/lib/wgctl/portal")
+SSO_NOTES = P(cfg("sso", "notification_file", "/var/lib/authelia/notification.txt"))    # one-time codes, written by Authelia
+SESS_UNIT = P("/etc/systemd/system/wgctl-sessions.service")        # Redis with the sessions of Authelia (sso sessions on)
+SESS_SOCK = P("/run/wgctl-sessions/redis.sock")
+SSO_CODES = P("/run/wgctl-codes.json")                             # who has a code now; in memory only, root-only
 ASK_DIR = P("/var/lib/private/wgctl-ask")            # requests from the home page, left there by wgctl-ask
 ASK_SOCK = "/run/wgctl-ask.sock"
+PASS_DIR = P("/run/wgctl-ask")                       # new passwords from the home page and from one-time links; in memory
+ANSWER_DIR = P("/run/wgctl-answers")                 # one word for wgctl-ask about each of them
+JOIN_DIR = P("/var/lib/wgctl/join")                  # the page of every live one-time link
 TEST_TLS = os.environ.get("WGCTL_TEST_TLS")          # e.g. "internal" in tests
 
 DOMAIN = cfg("network", "domain", "example.com")
@@ -600,6 +609,7 @@ EVENTS = {
     "site": ("net", T("Сайти й сервіси"), T("перестав відповідати або знову працює"), False, False),
     "log": ("sec", T("Вхід у панель"), T("хто й звідки увійшов"), False, True),
     "bad": ("sec", T("Невдалі входи"), T("хибний пароль чи код, блокування"), False, True),
+    "sso": ("sec", T("Коди для SSO"), T("одноразовий код, коли людина додає 2FA або ключ входу"), True, False),
     "adm": ("sec", T("Права й захист"), T("доступ до панелі, SSH, публічні сайти, ключі входу"), False, True),
     "srv": ("srv", T("Стан сервера"), T("диск, оновлення, сертифікат, нова версія wgctl"), False, True),
     "bak": ("srv", T("Резервні копії"), T("копія не створилась або застаріла"), False, True),
@@ -607,8 +617,8 @@ EVENTS = {
     "act": ("srv", T("Інші дії адміністратора"), T("локації, сайти, сервіси; у журналі є завжди"), False, False),
 }
 EVENT_GROUPS = {"keys": T("Ключі"), "net": T("Мережа"), "sec": T("Безпека"), "srv": T("Сервер")}
-QUIET_EVENTS = ("on", "net", "act", "ans")                      # not sent to the group until someone asks for them
-OWNER_EVENTS = ("iss", "sus", "two", "exp", "idle", "off", "ans")     # what owners get by default, when there is a text for them
+QUIET_EVENTS = ("on", "net", "act", "ans", "sso")                      # not sent to the group until someone asks for them
+OWNER_EVENTS = ("iss", "sus", "two", "exp", "idle", "off", "ans", "sso")     # what owners get by default, when there is a text for them
 GUARD_EVENTS = ("log", "bad", "adm", "lost")                     # the protection of the hub itself: the group is told when they are turned off
 SAME_THING = ("on", "net", "loc", "site")                # in these a newer event replaces the older one of the same object
 # Words a text may use: name -> (what it is, an example)
@@ -621,6 +631,8 @@ WORDS = {
     "old": (T("попередня адреса"), HUB_IP[:-1] + "50"), "time": (T("час"), "14:05"), "date": (T("дата"), "2026-01-28"),
     "how": (T("чим підтверджено вхід"), T("ключ «{0}»", "Touch ID")), "span": (T("на скільки заблоковано"), T("{0} хв", 15)), "tries": (T("невдалих спроб"), "5"),
     "who": (T("хто просить"), T("Олена")), "note": (T("коментар людини або відповідь адміністратора"), T("«Потрібні фото для звіту»")), "term": (T("на який час"), T("до {0}", "2026-01-31")),
+    "code": (T("одноразовий код"), "K7MWQ2HX"), "login": (T("логін людини"), "olena"),
+    "join": (T("одноразове посилання"), f"https://{DOMAIN}/join/..."),
     "hub": (T("назва хаба"), BRAND), "link": (T("посилання на сторінку в панелі"), f"https://{PANEL_HOST}/"),
 }
 _K = ("{name}", "{ip}")
@@ -653,6 +665,11 @@ MSGS = {
                  T("{0}: доступ пристрою «{1}» діє до {2}. Щоб продовжити, зверніться до адміністратора.", *_O, "{until}")),
     "exp.end": ("exp", T("Закінчився"), T("Минув термін дії: {0} ({1}), доступ вимкнено", "{name}", "{until}"),
                 T("{0}: термін дії доступу пристрою «{1}» закінчився ({2}). Щоб поновити, зверніться до адміністратора.", *_O, "{until}")),
+    "exp.accsoon": ("exp", T("Обліковий запис скоро закриється"), T("Обліковий запис SSO {0} діє до {1}, лишилося днів: {2}", "{who}", "{until}", "{days}"),
+                    T("{0}: ваш вхід на сайти діє до {1}. Щоб продовжити, зверніться до адміністратора.", "{hub}", "{until}")),
+    "exp.accend": ("exp", T("Обліковий запис закрито"), T("Минув термін облікового запису SSO {0} ({1}), вхід закрито", "{who}", "{until}"),
+                   T("{0}: термін вашого облікового запису закінчився ({1}). Щоб поновити вхід, зверніться до адміністратора.", "{hub}", "{until}")),
+    "exp.acclast": ("exp", T("Останній адмін SSO не закрито"), T("Термін облікового запису SSO {0} минув ({1}), але це останній адмін, тому вхід лишився. Змініть термін або додайте іншого адміна", "{who}", "{until}"), ""),
     "exp.guestsoon": ("exp", T("Гостьовий скоро закінчиться"), T("Гостьовий доступ {0} закінчиться о {1}. Продовжити: панель або wgctl extend {2} --hours 2", "{name}", "{until}", "{name}"), ""),
     "exp.guestend": ("exp", T("Гостьовий закінчився"), T("Гостьовий доступ завершився: {0}, ключ відкликано", "{name}"), ""),
     "idle.soon": ("idle", T("Скоро буде відкликано"), T("Увага: {0} не підключався {1} дн, буде відкликаний через {2} дн", "{name}", "{idle}", "{days}"),
@@ -693,6 +710,14 @@ MSGS = {
     "bad.second": ("bad", T("Пароль правильний, код ні"),
                    T("Вхід із {0} ({1}): пароль правильний, а код або ключ ні. Якщо це не ви, хтось знає ваш пароль: змініть його", *_K), ""),
     "bad.lock": ("bad", T("Вхід заблоковано"), T("Вхід із {0} ({1}) заблоковано на {2}: {3} невдалих спроб", *_K, "{span}", "{tries}"), ""),
+    "sso.code": ("sso", T("Код для 2FA"), T("{0} змінює спосіб входу в SSO: створено одноразовий код", "{who}"),
+                 T("{0}: ваш код {1}, діє до {2}. Введіть його на сторінці входу, щоб додати 2FA або ключ входу. Нікому його не кажіть. "
+                   "Якщо це робите не ви, повідомте адміністратора.", "{hub}", "{code}", "{until}")),
+    "sso.join": ("sso", T("Посилання для пароля"), T("{0} отримує одноразове посилання, щоб задати пароль для входу", "{who}"),
+                 T("{0}: задайте пароль для входу, ваш логін {1}: {2} Посилання діє один раз, до {3}. Нікому його не пересилайте.",
+                   "{hub}", "{login}", "{join}", "{until}")),
+    "sso.pass": ("sso", T("Пароль змінено"), T("{0} змінює пароль для входу", "{who}"),
+                 T("{0}: ваш пароль для входу змінено. Якщо це зробили не ви, одразу повідомте адміністратора.", "{hub}")),
     "adm.set": ("adm", T("Зміна прав чи захисту"), "{text}", ""),
     "srv.bad": ("srv", T("Проблема на сервері"), "{text}", ""),
     "srv.ok": ("srv", T("Проблема зникла"), "{text}", ""),
@@ -708,7 +733,9 @@ LOOK = {
     "iss.more": ("🔑", "info"), "iss.moreguest": ("🔑", "info"),
     "on.in": ("🟢", "info"), "on.out": ("⚪", "info"), "on.moved": ("🔀", "info"), "net.new": ("🌐", "info"),
     "sus.flag": ("🕵️", "critical"), "sus.trust": ("🤝", "info"), "two.flag": ("🕵️", "critical"), "two.off": ("👥", "critical"),
-    "exp.soon": ("📅", "warning"), "exp.end": ("⛔", "warning"), "exp.guestsoon": ("⏳", "warning"), "exp.guestend": ("⌛", "info"),
+    "exp.soon": ("📅", "warning"), "exp.end": ("⛔", "warning"), "exp.guestsoon": ("⏳", "warning"),
+    "exp.accsoon": ("📅", "warning", "/users/olena"), "exp.accend": ("⛔", "warning", "/users/olena"), "exp.acclast": ("⚠️", "warning", "/users/olena"),
+    "exp.guestend": ("⌛", "info"),
     "idle.soon": ("⏳", "warning"), "idle.end": ("🗑", "info"), "idle.admin": ("⚠️", "warning"), "rot.due": ("🔄", "warning"),
     "off.off": ("⏸", "info"), "off.block": ("🚫", "critical"), "off.on": ("▶️", "info"), "off.gone": ("🗑", "info"),
     "ask.site": ("🙋", "warning", "/requests"), "ask.more": ("🙋", "warning", "/requests"), "lost.key": ("🆘", "critical", "/requests"),
@@ -719,6 +746,7 @@ LOOK = {
     "site.tcpdown": ("⚠️", "warning", "/t/nas-ssh"), "site.tcpup": ("✅", "info", "/t/nas-ssh"),
     "log.in": ("🔓", "warning"), "log.first": ("🔓", "critical"),
     "bad.try": ("🔐", "warning"), "bad.second": ("🔐", "critical"), "bad.lock": ("⛔", "critical"),
+    "sso.code": ("🔢", "info", "/users/olena"), "sso.join": ("✉️", "info", "/users/olena"), "sso.pass": ("🔑", "info", "/users/olena"),
     "adm.set": ("👑", "critical", "/c/macbook"), "srv.bad": ("🔐", "warning", "/server"), "srv.ok": ("✅", "info"),
     "bak.bad": ("💾", "critical", "/server"), "bak.ok": ("✅", "info"), "act.do": ("🔑", "info"),
 }
@@ -733,6 +761,7 @@ EXAMPLES = {
     "loc.down": {"name": T("Офіс")}, "loc.up": {"name": T("Офіс")}, "site.down": {"name": "files"}, "site.up": {"name": "files"},
     "site.tcpdown": {"name": "nas-ssh"}, "site.tcpup": {"name": "nas-ssh"},
     **{m: {"name": "macbook"} for m in ("log.in", "log.first", "bad.try", "bad.second", "bad.lock")},
+    "sso.code": {"until": "14:10"}, "sso.join": {"until": "2026-01-29 14:05"},
     "adm.set": {"text": T("{0} доступ до панелі: {1}", T("Надано"), "macbook")},
     "srv.bad": {"text": T("Сертифікат *.{0} закінчиться через {1} дн", DOMAIN, 14)},
     "srv.ok": {"text": T("VPS: в нормі ({0})", T("сертифікат"))},
@@ -742,6 +771,7 @@ EXAMPLES = {
 }
 WORD_RE = re.compile(r"\{(\w+)\}")
 TEXT_MAX = 700
+SECRET_WORDS = {"code", "join"}                  # only for the person themselves: never in the group, the journal or the log
 
 
 def fill(tpl, v):
@@ -755,7 +785,7 @@ def msg_words(m, owner=False):
     out = set(WORD_RE.findall(admin + own)) | {"text", "time", "date", "hub"}
     if EVENTS[e][0] == "keys":
         out |= {"name", "title", "ip"}
-    return [w for w in WORDS if w in out | (set() if owner else {"link"})]
+    return [w for w in WORDS if w in (out if owner else out - SECRET_WORDS | {"link"})]
 
 
 def want(cfg, e, who):
@@ -778,14 +808,14 @@ def group_target(cfg):
     return {"to": cfg["group"], "group": True} if cfg.get("group") else None
 
 
-def ev(m, v=None, cat="access", client=None, level=None, icon=None, link=None, ip="", owner=True, tail=""):
+def ev(m, v=None, cat="access", client=None, level=None, icon=None, link=None, ip="", owner=True, tail="", user=None):
     """An event for tell(), kept until the state is saved."""
-    return dict(m=m, v=v or {}, cat=cat, client=client, level=level, icon=icon, link=link, ip=ip, owner=owner, tail=tail)
+    return dict(m=m, v=v or {}, cat=cat, client=client, level=level, icon=icon, link=link, ip=ip, owner=owner, tail=tail, user=user)
 
 
-def tell(m, v=None, cat="access", client=None, level=None, icon=None, link=None, ip="", owner=True, tail=""):
+def tell(m, v=None, cat="access", client=None, level=None, icon=None, link=None, ip="", owner=True, tail="", user=None):
     """Journal, log and Signal queue for one message of MSGS. v: its words; owner=False: nothing to the owner of the key;
-    tail: added to the standard text for admins. Never breaks the main action."""
+    tail: added to the standard text for admins; user: the SSO user it is about, who gets the text for owners. Never breaks the main action."""
     v = dict(v or {})
     if client and "/" not in client:
         v.setdefault("name", client)
@@ -802,7 +832,7 @@ def tell(m, v=None, cat="access", client=None, level=None, icon=None, link=None,
     record(msg, cat, level, about, ip=ip or (found.group() if found else ""))
     log(f"EVENT:{cat} {msg}")               # after the journal: a new journal takes over what is in the text log
     try:
-        send_event(m, v, msg, level, icon or (LOOK[m][0] if own_look else event_icon(cat, level)), client, link, owner, tail)
+        send_event(m, v, msg, level, icon or (LOOK[m][0] if own_look else event_icon(cat, level)), client, link, owner, tail, user)
     except Exception as e:
         log(f"notify error: {e!r}")
 
@@ -813,19 +843,20 @@ def compose(cfg, m, v, level, icon, url, tail=""):
     own = cfg.get("texts", {}).get(m, {})
     v = {**v, "link": url or f"https://{PANEL_HOST}/"}
     tpl = own.get("admin")
-    text = fill(tpl, v) + ("" if "{text}" in tpl else tail) if tpl else v["text"]
+    text = fill(tpl, {k: x for k, x in v.items() if k not in SECRET_WORDS}) + ("" if "{text}" in tpl else tail) if tpl else v["text"]
     mine = own.get("owner") or MSGS[m][3]
     return ({"kind": "admin", "text": text, "level": level, "icon": icon, "url": "" if "{link}" in (tpl or "") else url},
             f"{icon} {v['time']}  {fill(mine, v)}" if mine else "")
 
 
-def send_event(m, v, msg, level, icon, client, link, owner=True, tail=""):
-    cfg, e, c, panel_on = notify_cfg(), MSGS[m][0], None, False
+def send_event(m, v, msg, level, icon, client, link, owner=True, tail="", user=None):
+    cfg, e, c, panel_on, phone = notify_cfg(), MSGS[m][0], None, False, ""
     try:
         with open(STATE) as f:
             stj = json.load(f)
         panel_on = bool(stj.get("panel", {}).get("enabled"))
         c = stj["clients"].get(client) if client else None
+        phone = sso_phone(stj, user) if user else ""
     except (OSError, ValueError, KeyError):
         pass
     if link is None and c and level != "info":
@@ -839,6 +870,8 @@ def send_event(m, v, msg, level, icon, client, link, owner=True, tail=""):
     items = [{**group_target(cfg), **item}] if cfg.get("group") and want(cfg, e, "group") else []
     if owner and mine and c and c.get("phone") and owner_wants(cfg, c, e):
         items.append({**item, "to": c["phone"], "group": False, "kind": "user", "url": "", "text": mine})
+    if owner and mine and phone and cfg.get("users", True) and want(cfg, e, "owner"):
+        items.append({**item, "to": phone, "group": False, "kind": "user", "url": "", "text": mine})
     if items:
         enqueue(items, cfg=cfg)
 
@@ -1269,7 +1302,9 @@ h1{font-size:23px;line-height:1.25;font-weight:650;letter-spacing:-.015em;margin
 .go{display:inline-flex;align-items:center;min-height:44px;max-width:100%;margin-top:20px;padding:9px 18px;border-radius:9px;background:var(--ink);color:var(--card);font-weight:550;font-size:14.5px;text-decoration:none;overflow-wrap:anywhere}.go:hover{opacity:.86}.go:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 .two{background:none;color:var(--ink);box-shadow:inset 0 0 0 1px var(--line);margin-left:8px}@media (max-width:480px){.go{display:flex;justify-content:center}.two{margin:10px 0 0}}.wide{display:flex;justify-content:center;margin:10px 0 0}
 form{margin:18px 0 0;text-align:left}label{display:block;font-weight:600;font-size:14px;margin-bottom:6px}textarea{display:block;width:100%;min-height:96px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
-textarea:focus-visible{outline:2px solid var(--ink);outline-offset:1px}form .go{width:100%;justify-content:center;border:0;cursor:pointer;font-family:inherit}
+input{display:block;width:100%;min-height:44px;margin:5px 0 14px;padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font:inherit;font-weight:400}input[readonly]{color:var(--soft)}
+.err{display:none;margin:16px 0 0;padding:9px 12px;border-radius:9px;background:color-mix(in srgb,var(--bad) 10%,var(--card));color:var(--bad);text-align:left}.err:target{display:block}
+textarea:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-offset:1px}form .go{width:100%;justify-content:center;border:0;cursor:pointer;font-family:inherit}
 .art{display:block;width:100%;height:auto;margin:16px 0 0}.art *{transform-box:fill-box;transform-origin:center}
 .f{fill:var(--ink)}.c{fill:var(--card)}.o{fill:none;stroke:var(--ink);stroke-width:5;stroke-linecap:round;stroke-linejoin:round}.l{fill:none;stroke:var(--line);stroke-width:3;stroke-linecap:round}
 """
@@ -1321,7 +1356,7 @@ def page_icon():
     return '<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,' + base64.b64encode(svg.encode()).decode() + '">'
 
 
-def stub_html(title, text, art="", home=False, ask="", form=""):
+def stub_html(title, text, art="", home=False, ask="", form="", head=""):
     """A page the hub shows instead of a site. Everything is inside it: any address of the site answers with this file."""
     css, pic = STUB_ART.get(art, ("", ""))
     pic = pic and f'<svg class="art" viewBox="0 0 320 130" aria-hidden="true">{pic}</svg>\n'
@@ -1337,12 +1372,34 @@ def stub_html(title, text, art="", home=False, ask="", form=""):
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="light dark">
 <title>{title} · {html.escape(BRAND)}</title>
-{page_icon()}
+{page_icon()}{head}
 <style>{STUB_CSS}{css}</style></head><body><main>
 <p class="k"><i>{PORTAL_LOGO}</i>{html.escape(BRAND)}</p>
 {pic}<h1>{title}</h1><p>{text}</p>{form}{link}
 </main></body></html>
 """
+
+
+def pass_fields():
+    """The two fields of a new password."""
+    one = lambda name, words: (f'<label>{words}<input type="password" name="{name}" required minlength="10" maxlength="256" autocomplete="new-password"></label>')
+    return one("new", T("Новий пароль")) + one("again", T("Ще раз"))
+
+
+def pass_errors(prefix, *names):
+    """Shown by the address the form comes back to: the pages of the hub have no scripts."""
+    words = {"short": T("Паролі мають бути однакові й не коротші за 10 символів."), "busy": T("Не вдалося зберегти пароль. Спробуйте ще раз за хвилину."),
+             "wrong": T("Теперішній пароль неправильний. Пароль не змінено."), "later": T("Забагато спроб. Спробуйте за 15 хвилин.")}
+    return "".join(f'<p class="err" id="{prefix}{n}" role="alert">{words[n]}</p>' for n in names)
+
+
+def join_html(st, name, until):
+    """The page of a one-time link."""
+    e = html.escape
+    login = f'<label>{T("Ваш логін")}<input readonly name="username" autocomplete="username" value="{e(name)}"></label>'
+    form = (f'{pass_errors("", "short", "busy")}<form method="post">{login}{pass_fields()}'
+            f'<p>{T("Щонайменше 10 символів. Посилання діє один раз, до {0}.", f"{day_words(until)} {fmt_ts(until)[11:]}")}</p><button class="go">{T("Зберегти й увійти")}</button></form>')
+    return stub_html(T("Вітаємо, {0}", e(sso_users(st)[name].get("display") or name)), T("Задайте пароль, щоб входити на сайти {0}.", e(BRAND)), form=form)
 
 
 def write_stubs(st):
@@ -1352,6 +1409,8 @@ def write_stubs(st):
     for name, (title, text) in STUBS.items():
         write_file(f"{STUB_DIR}/{name}.html", stub_html(title, text, STUB_PICTURE.get(name, ""), portal_on(st) and name in STUB_PICTURE), 0o644)
     own = {"ask.html": stub_html(T("Доступ до {0}", "%SITE%"), T("Запит побачить адміністратор. Коли він відповість, відповідь буде на головній {0}.", DOMAIN), "", True, form=ASK_FORM)}
+    own["pass-yes.html"] = stub_html(T("Пароль збережено"), T("Увійдіть із новим паролем."), "", True, head='\n<meta http-equiv="refresh" content="3;url=/">')
+    own["pass-old.html"] = stub_html(T("Посилання вже не діє"), T("Воно працює один раз і лише добу. Попросіть адміністратора надіслати нове."), "lock", True)
     for site in st["sites"] if portal_on(st) else ():
         for kind in ("noaccess", "ssodeny"):
             page = deny_stub(st, kind, site)
@@ -1647,6 +1706,10 @@ def render_caddy(st):
               f"{DOMAIN} {{", f"\tbind {PUBLIC_IP}"] + pub_tls + caddy_log_lines(1) + [""]
         L += ["\theader {", f"\t\tContent-Security-Policy \"{PORTAL_CSP}\"", "\t\tX-Frame-Options DENY", "\t\tX-Content-Type-Options nosniff",
               "\t\tReferrer-Policy same-origin", "\t}", "\thandle_errors 502 503 504 {"] + stub_lines("unavailable", 503, 2) + ["\t}"]
+        # a one-time link: its visitor cannot sign in yet. The address is the secret, so it is never logged; what the portal
+        # would say about a visitor is removed
+        L += font_lines() + ["\t@join path /join/*", "\tlog_skip @join", "\thandle @join {"] + [f"\t\trequest_header -{h}" for h in (*SSO_HEADERS, SSO_ALIASES)] + [
+              "\t\trequest_body {", "\t\t\tmax_size 6KB", "\t\t}", f"\t\treverse_proxy unix/{ASK_SOCK}", "\t}"]
         L += ["\troute {"] + sso_auth_lines(sso_backend(st), "\t\t", "home") + [
             # only "/" serves a page, and always the signed-in user's own: /u/<other>.html is never reachable
             "\t\t@home path /", "\t\thandle @home {", "\t\t\trewrite * /u/{http.request.header.Remote-User}.html",
@@ -1692,6 +1755,7 @@ def caddy_log_owner():
 
 def apply_caddy(st):
     write_stubs(st)
+    write_joins(st)
     write_portal(st)
     write_sso_users(st)
     new = render_caddy(st)
@@ -2279,6 +2343,7 @@ def cmd_config(a):
             BRAND = name
             st = load()
             write_stubs(st)                     # pages that carry the name
+            write_joins(st)
             write_portal(st)
         log(T("EVENT:info Назва хаба: {0}", name))
     if a.ranges is not None:
@@ -2392,11 +2457,7 @@ def cmd_set(a):
                 msgs.append(T("SSH для адмінів: вимкнено ({0})", auto))
         if a.phone is not None:
             given = True
-            ph = clean_phone(a.phone)
-            if ph in ("", "none"):
-                ph = ""
-            elif not PHONE_RE.match(ph):
-                die(T("Телефон у міжнародному форматі, напр. +380671234567, або none"))
+            ph = parse_phone(a.phone)
             if ph != (c.get("phone") or ""):
                 c["phone"] = ph
                 msgs.append(T("телефон: {0}", ph or '-'))
@@ -2917,7 +2978,7 @@ def cmd_sso(a):
     if a.json:
         print(json.dumps({"backend": sso_backend(st), "sites": sites, "managed": bool(sso.get("managed")),
                           "users": len(sso.get("users") or {}), "portal": portal_on(st),
-                          "portal_host": DOMAIN, "choice_2fa": choice_2fa(st),
+                          "portal_host": DOMAIN, "choice_2fa": choice_2fa(st), "sessions": sessions_on(st),
                           "portal_site": sso_portal_site(st) or "",
                           "look": {"theme": sso_look(st).get("theme", ""),
                                    "logo": {"hub": "hub", "": ""}.get(sso_look(st).get("logo", ""), "own")},
@@ -3145,15 +3206,198 @@ def cmd_sso_user_add(a):
         if a.name in users:
             die(T("Користувач {0} вже є", a.name))
         pw, generated = read_password(a)
+        token = None
         users[a.name] = {"display": clean_note(a.display or a.name), "email": check_email(st, a.name, clean_email(a.email)),
                          "role": parse_role(a.role or "user"), "groups": parse_groups(a.groups),
-                         "hash": hash_password(pw), "disabled": False, "created": now()}
+                         "phone": parse_phone(a.phone or ""), "hash": hash_password(pw), "disabled": False, "created": now(), "expires": parse_date(a.expires)}
+        if choice_2fa(st) and users[a.name]["role"] == "admin":
+            users[a.name]["mfa"] = True                    # an admin never starts with a password alone
+        if a.invite:                                       # until then the password is a random one that nobody has seen
+            users[a.name]["pending"] = True
+            token = new_invite(st, a.name)
         save(st)
         apply(st, wg=False)
     log(T("EVENT:security Додано користувача SSO {0}", a.name))
     print(T("Користувача {0} додано.", a.name))
-    if generated:
+    if token:
+        print(give_invite(st, a.name, token))
+    elif generated:
         print(T("Пароль (показується один раз): {0}", pw))
+
+
+# ---- a password that only its owner knows ----
+# https://DOMAIN/join/<token>: the page where a person sets the password themselves, first time or after they forgot it. The state keeps
+# only the hash of the token; the link works once, for JOIN_SEC, and a new one cancels the one before. The page is public (its visitor
+# cannot sign in yet), so wgctl-ask serves it and leaves the hash of the new password in memory for `wgctl request take`.
+JOIN_SEC = 24 * 3600
+PASS_TRIES, PASS_SPAN = 5, 900                       # present passwords one person may try in so many seconds
+PASS_HASH = re.compile(r"\$pbkdf2-sha512\$310000\$[A-Za-z0-9./]{22}\$[A-Za-z0-9./]{86}")
+
+
+def invite_of(u):
+    """The live link of this user: {"mark", "until", "sent"}, or None."""
+    i = u.get("invite")
+    return i if i and i["until"] > now() and not u.get("disabled") else None
+
+
+def write_joins(st):
+    """The pages of the live links; the others go. The directory cannot be listed by the program that serves them."""
+    want = {f"{i['mark']}.html": (n, i["until"]) for n, u in sso_users(st).items() if (i := invite_of(u))} if portal_on(st) else {}
+    if not want and not os.path.isdir(JOIN_DIR):
+        return
+    os.makedirs(JOIN_DIR, exist_ok=True)
+    os.chmod(JOIN_DIR, 0o711)
+    for f in os.listdir(JOIN_DIR):
+        if f not in want:
+            os.remove(f"{JOIN_DIR}/{f}")
+    for f, (n, until) in want.items():
+        write_file(f"{JOIN_DIR}/{f}", join_html(st, n, until), 0o644)
+        os.utime(f"{JOIN_DIR}/{f}", (until, until))          # wgctl-ask reads from it when the link ends
+
+
+def new_invite(st, name):
+    """A new link; the caller saves, applies and then gives it to the person."""
+    if not portal_on(st):
+        die(T("Посилання відкривається на головній {0}: спершу увімкніть її (wgctl sso portal on)", DOMAIN))
+    if get_user(st, name).get("disabled"):
+        die(T("Користувач {0} вимкнений: спершу увімкніть вхід", name))
+    import secrets
+    token = secrets.token_urlsafe(32)
+    sso_users(st)[name]["invite"] = {"mark": hashlib.sha256(token.encode()).hexdigest(), "until": now() + JOIN_SEC, "sent": False}
+    return token
+
+
+def give_invite(st, name, token):
+    """To the person in Signal, or else printed once for the admin. Returns what to print."""
+    i = sso_users(st)[name]["invite"]
+    till = f"{day_words(i['until'])} {fmt_ts(i['until'])[11:]}"
+    v = {"login": name, "join": f"https://{DOMAIN}/join/{token}", "until": till}
+    if send_secret(st, name, "sso.join", v, i["until"]):
+        with Lock():
+            st = load()
+            u = sso_users(st).get(name) or {}
+            if (u.get("invite") or {}).get("mark") == i["mark"]:
+                u["invite"]["sent"] = True
+                save(st)
+        out = T("Посилання, щоб задати пароль, надіслано {0} в Signal. Воно діє до {1}.", name, till)
+    else:
+        out = T("Передайте {0} це посилання, щоб задати пароль. Воно показується один раз і діє до {1}: {2}", name, till, v["join"])
+    if name in sso_users(st):
+        tell_secret(st, name, "sso.join", v)
+    return out
+
+
+def cmd_sso_user_invite(a):
+    with Lock():
+        st = load()
+        managed(st)
+        token = new_invite(st, a.name)
+        save(st)
+        write_joins(st)
+    log(T("EVENT:security Створено посилання для пароля користувача SSO {0}", a.name))
+    print(give_invite(st, a.name, token))
+
+
+def set_password(u, hashed):
+    u["hash"] = hashed
+    u.pop("invite", None)
+    u.pop("pending", None)
+
+
+def right_password(st, name, pw):
+    """Is it the present password? True, False, or None: cannot tell now."""
+    m = re.fullmatch(r"\$pbkdf2-sha512\$([0-9]{1,8})\$([A-Za-z0-9./]+)\$([A-Za-z0-9./]+)", sso_users(st)[name]["hash"])
+    if m:
+        raw = lambda s: base64.b64decode(s.replace(".", "+") + "=" * (-len(s) % 4))
+        want = raw(m.group(3))
+        return hmac.compare_digest(hashlib.pbkdf2_hmac("sha512", pw.encode(), raw(m.group(2)), int(m.group(1)), len(want)), want)
+    # another kind of hash, brought from an older users file: Authelia itself says
+    q = urllib.request.Request(f"http://{sso_backend(st)}/api/firstfactor", json.dumps({"username": name, "password": pw, "keepMeLoggedIn": False}).encode(), {
+        "Content-Type": "application/json", "X-Forwarded-Proto": "https", "X-Forwarded-Host": f"{sso_portal_site(st) or 'auth'}.{DOMAIN}"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(q, timeout=8) as r:
+            return json.loads(r.read(4096)).get("status") == "OK"
+    except urllib.error.HTTPError as ex:
+        return False if ex.code == 401 else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def take_password(q):
+    """One new password from wgctl-ask: (answer, login or None). It faces the internet, so nothing it says is taken on trust: a link must
+    be live, and the present password right."""
+    if not isinstance(q, dict) or not isinstance(q.get("hash"), str) or not PASS_HASH.fullmatch(q["hash"]):
+        return "busy", None
+    if q.get("kind") == "join" and isinstance(q.get("token"), str):
+        with Lock():
+            st, mark = load(), hashlib.sha256(q["token"].encode()).hexdigest()
+            name = next((n for n, u in sso_users(st).items() if (i := invite_of(u)) and hmac.compare_digest(i["mark"], mark)), None)
+            if not name or not portal_on(st):
+                return "old", None
+            first = bool(sso_users(st)[name].get("pending"))
+            set_password(sso_users(st)[name], q["hash"])
+            save(st)
+            apply(st, wg=False)
+    elif q.get("kind") == "password" and isinstance(q.get("user"), str) and isinstance(q.get("old"), str) and 0 < len(q["old"]) <= 256:
+        name, first = q["user"], False
+        with Lock():
+            st = load()
+            u = sso_users(st).get(name)
+            if not u or u.get("disabled") or not portal_on(st) or not (st.get("sso") or {}).get("managed"):
+                return "busy", None
+            tries = [t for t in u.get("pass_tries") or [] if now() - t < PASS_SPAN]
+            if len(tries) >= PASS_TRIES:
+                return "later", None
+            u["pass_tries"] = tries + [now()]                # right or wrong: every one counts
+            save(st)
+        right = right_password(st, name, q["old"])
+        if not right:
+            if right is False:
+                record(T("{0} не вдалося змінити пароль: теперішній пароль неправильний", u.get("display") or name), "security", "warning", [f"users/{name}"], src="sso", who=name)
+            return "busy" if right is None else "wrong", None
+        with Lock():
+            was, st = u["hash"], load()
+            u = sso_users(st).get(name)
+            if not u or u.get("disabled") or u["hash"] != was:
+                return "busy", None
+            set_password(u, q["hash"])
+            save(st)
+            apply(st, wg=False)
+    else:
+        return "busy", None
+    who = sso_users(st)[name].get("display") or name
+    record(T("{0} задає пароль за посиланням", who) if q["kind"] == "join" else T("{0} змінює пароль на головній", who), "security", "info", [f"users/{name}"], src="sso", who=name)
+    if not first:                                            # a new person has no sessions to end
+        try:
+            authelia_sign_out(st, name)
+        except SystemExit:
+            pass                                             # the password is new; the reason is in the journal
+        tell("sso.pass", {"who": who, "hub": BRAND}, "security", level="info", link=f"/users/{name}", user=name)
+    return "yes", name
+
+
+def passwords_take():
+    """New passwords from the spool in memory. The answer to each goes back to the page that waits for it."""
+    if not os.path.isdir(PASS_DIR) or not os.listdir(PASS_DIR):
+        return 0
+    os.makedirs(ANSWER_DIR, exist_ok=True)
+    os.chmod(ANSWER_DIR, 0o711)
+    for f in os.listdir(ANSWER_DIR):
+        if time.time() - os.lstat(f"{ANSWER_DIR}/{f}").st_mtime > 60:
+            os.remove(f"{ANSWER_DIR}/{f}")
+    with Lock():
+        got = asks_spool(PASS_DIR)
+    n = 0
+    for q in got:
+        num, said = q.get("id") if isinstance(q, dict) else None, "busy"
+        try:
+            said, name = take_password(q)
+            n += bool(name)
+        except (Exception, SystemExit) as ex:
+            log(f"new password: {type(ex).__name__}")        # not its text: it could quote what was sent
+        if isinstance(num, str) and re.fullmatch(r"[0-9a-f]{32}", num):
+            write_file(f"{ANSWER_DIR}/{num}", said, 0o644)
+    return n
 
 
 def clean_email(v):
@@ -3161,6 +3405,19 @@ def clean_email(v):
     if v and not re.fullmatch(r"[^@\s]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}", v):
         die(T("Email у форматі ім'я@домен"))
     return v
+
+
+def parse_phone(v):
+    v = clean_phone(v)
+    if v in ("", "none"):
+        return ""
+    return v if PHONE_RE.match(v) else die(T("Телефон у міжнародному форматі, напр. +380671234567, або none"))
+
+
+def sso_phone(st, name):
+    """Where to write to this person: their own number, or else the one of a key of theirs."""
+    return sso_users(st).get(name, {}).get("phone") or next(
+        (c["phone"] for _, c in sorted(st["clients"].items()) if name in key_owners(c) and c["status"] == "active" and c.get("phone")), "")
 
 
 def check_email(st, name, email):
@@ -3233,18 +3490,38 @@ def cmd_sso_user_set(a):
         if a.email is not None:
             u["email"] = check_email(st, a.name, clean_email(a.email))
             msgs.append("email")
+        if a.phone is not None:
+            u["phone"] = parse_phone(a.phone)
+            msgs.append(T("телефон: {0}", u["phone"] or "-"))
         if a.role is not None and parse_role(a.role) != user_role(u):
             u["role"] = a.role
             msgs.append(T("роль: {0}", SSO_ROLE_UA[a.role]))
+            if a.role == "admin" and choice_2fa(st) and a.mfa is None and not u.get("mfa"):
+                u["mfa"] = True
+                msgs.append(T("другий фактор: {0}", T("потрібен")))
         if a.groups is not None:
             u["groups"] = parse_groups(a.groups)
             msgs.append(T("групи: {0}", ", ".join(u["groups"]) or "-"))
+        if a.expires is not None:
+            new = None if a.expires in ("", "none", "ні") else a.expires
+            if new != u.get("expires"):            # an unchanged (even past) date does not block saving
+                u["expires"], u["expiry_warned"] = parse_date(new), False
+                msgs.append(T("діє до: {0}", u["expires"] or T("без обмеження")))
+                if u.get("disabled_reason") == "expired":
+                    u["disabled"] = False
+                    msgs.append(T("увімкнено"))
         if a.disabled is not None:
             u["disabled"] = onoff(a.disabled)
+            if u["disabled"]:
+                u.pop("invite", None)              # a link given before must not work again when sign-in is allowed again
+            if not u["disabled"] and u.get("expires") and u["expires"] < today().isoformat():
+                die(T("Термін облікового запису {0} минув {1}. Спершу: wgctl sso user set {0} --expires РРРР-ММ-ДД|none", a.name, u["expires"]))
             msgs.append(T("вимкнено") if u["disabled"] else T("увімкнено"))
+        if a.disabled is not None or not u.get("disabled"):          # a decision of an admin: a new term alone does not undo it
+            u.pop("disabled_reason", None)
         if a.password_stdin or a.new_password:
             pw, generated = read_password(a)
-            u["hash"] = hash_password(pw)
+            set_password(u, hash_password(pw))
             msgs.append(T("новий пароль"))
         if a.mfa is not None and onoff(a.mfa) != needs_2fa(st, u):
             old = copy.deepcopy(st)
@@ -3264,12 +3541,12 @@ def cmd_sso_user_set(a):
             die(T("Нічого не змінено. Див. wgctl sso user set -h"))
         save(st)
         apply(st, wg=False)
-        if pw:
-            authelia_sign_out()
     log(T("EVENT:security Змінено користувача SSO {0}: {1}", a.name, "; ".join(msgs)))
     print(f"{a.name}: " + "; ".join(msgs))
     if generated:
         print(T("Пароль (показується один раз): {0}", pw))
+    if pw or a.disabled is not None and u.get("disabled"):
+        authelia_sign_out(st, a.name, others=bool(pw))
 
 
 def cmd_sso_user_rm(a):
@@ -3296,13 +3573,213 @@ def cmd_sso_user_rm(a):
     authelia_reset_2fa(a.name, quiet=True)
     log(T("EVENT:security Видалено користувача SSO {0}", a.name))
     print(T("Користувача {0} видалено", a.name))
+    authelia_sign_out(st, a.name, others=False)       # or a later user of the same name would inherit the sessions
 
 
-def authelia_sign_out():
-    """Ends every SSO session. Authelia keeps them in memory and cannot end those of one user, and after a new password a
-    session opened with the old one would live on for up to a month ("remember me")."""
-    if authelia_live():
+# ---- sessions of Authelia in Redis: they outlive its restart, and those of one user can be ended ----
+SESS_PREFIX = b"authelia-session:"
+
+
+def sessions_on(st):
+    """The unit is checked too: a copy restored on a new VPS without Redis must not leave Authelia without its sessions."""
+    return bool((st.get("sso") or {}).get("sessions")) and os.path.exists(SESS_UNIT)
+
+
+def sessions_unit():
+    """Redis of our own next to any other on the VPS. No network at all: a socket only the user of Authelia may open."""
+    exe = shutil.which("redis-server") or "/usr/bin/redis-server"
+    args = (f"--port 0 --unixsocket {SESS_SOCK} --unixsocketperm 700 --databases 1 --dir /var/lib/wgctl-sessions --dbfilename sessions.rdb "
+            "--save 60 1 --appendonly no --stop-writes-on-bgsave-error no --maxmemory 64mb --maxmemory-policy volatile-ttl")
+    return ("[Unit]\nDescription=wgctl: sessions of Authelia (Redis)\nBefore=authelia.service\n\n"
+            f"[Service]\nUser=authelia\nGroup={SSO_GROUP}\nUMask=0077\nExecStart={exe} {args}\nRestart=always\nRestartSec=2\n"
+            "RuntimeDirectory=wgctl-sessions\nRuntimeDirectoryMode=0700\nStateDirectory=wgctl-sessions\nStateDirectoryMode=0700\n"
+            "CapabilityBoundingSet=\nNoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\nPrivateNetwork=yes\n"
+            "ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\nRestrictAddressFamilies=AF_UNIX\nRestrictNamespaces=yes\n"
+            "LockPersonality=yes\nMemoryMax=192M\n\n[Install]\nWantedBy=multi-user.target\n")
+
+
+class Redis:
+    """The few commands needed here (RESP over the unix socket)."""
+    def __init__(self):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.settimeout(5)
+        try:
+            self.s.connect(SESS_SOCK)
+        except OSError:
+            self.s.close()
+            raise
+        self.f = self.s.makefile("rb")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+        self.s.close()
+
+    def __call__(self, *args):
+        args = [x if isinstance(x, bytes) else str(x).encode() for x in args]
+        self.s.sendall(b"*%d\r\n" % len(args) + b"".join(b"$%d\r\n%s\r\n" % (len(x), x) for x in args))
+        return self.answer()
+
+    def answer(self):
+        ln = self.f.readline()
+        if not ln.endswith(b"\r\n"):
+            raise OSError("redis: connection closed")
+        kind, rest = ln[:1], ln[1:-2]
+        if kind == b"-":
+            raise OSError("redis: " + rest.decode(errors="replace"))
+        if kind == b":":
+            return int(rest)
+        if kind == b"$":
+            return None if rest == b"-1" else self.f.read(int(rest) + 2)[:-2]
+        if kind == b"*":
+            return [self.answer() for _ in range(int(rest))]
+        return rest
+
+
+def session_user(decrypt, blob):
+    """Whose session it is: '' for a visitor who has not signed in, None if it cannot be read."""
+    from cryptography.exceptions import InvalidTag
+    try:
+        text = decrypt(blob[:12], blob[12:], None)
+    except (InvalidTag, ValueError):
+        return None
+    m = re.search(rb'"Username":"([^"\\]*)"', text)
+    if m:
+        return m[1].decode(errors="replace")
+    return None if b'"Username"' in text else ""
+
+
+def sessions_end(name):
+    """Ends the sessions of one user. A session that cannot be read is ended too: better one more sign-in than an old session
+    left open after a new password. Twice, because a request being served right now writes its session back."""
+    try:
+        with open(authelia_env()["AUTHELIA_SESSION_SECRET_FILE"], "rb") as f:
+            key = hashlib.sha256(f.read().strip()).digest()
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        decrypt = AESGCM(key).decrypt
+    except (OSError, ImportError):
+        decrypt = None
+    n = 0
+    with Redis() as r:
+        for again in (False, True):
+            if again:
+                time.sleep(0.3)
+            if decrypt is None:
+                n += r("DBSIZE")
+                r("FLUSHDB")
+                continue
+            cur = b"0"
+            while True:
+                cur, keys = r("SCAN", cur, "MATCH", SESS_PREFIX + b"*", "COUNT", 500)
+                for k in keys:
+                    blob = r("GET", k)
+                    if blob is not None and session_user(decrypt, blob) in (name, None):
+                        n += r("DEL", k)
+                if cur == b"0":
+                    break
+    return n
+
+
+def authelia_sign_out(st, name, others=True):
+    """Ends the sessions of a user: after a new password one opened with the old password would live on for up to a month
+    ("remember me"). With Redis only this user signs in again. Without it Authelia keeps sessions in memory and only a restart
+    ends them, all at once (others=False: then leave them)."""
+    if DRY:
+        return
+    if sessions_on(st):
+        try:
+            sessions_end(name)
+            return
+        except OSError as e:
+            log(f"sessions: {e}")
+            die(T("Зміну збережено, але відкриті входи не закрито: Redis не відповідає. Виконайте sudo systemctl restart wgctl-sessions, а потім sudo wgctl sso user sign-out {0}", name))
+    if others and authelia_live():
         run(["systemctl", "try-restart", "authelia"], check=False)
+
+
+def cmd_sso_user_sign_out(a):
+    st = load()
+    get_user(st, a.name)
+    authelia_sign_out(st, a.name)
+    log(T("EVENT:security Закрито всі входи користувача SSO {0}", a.name))
+    print(T("Усі входи {0} закрито", a.name) if sessions_on(st) else T("Authelia перезапущено: усі користувачі SSO увійдуть заново"))
+
+
+def redis_up(wait=5.0):
+    end = time.time() + wait
+    while True:
+        try:
+            with Redis() as r:
+                return r("PING") == b"PONG"
+        except OSError:
+            if time.time() >= end:
+                return False
+            time.sleep(0.2)
+
+
+def cmd_sso_sessions(a):
+    """Moves the sessions of Authelia to Redis and back. Redis itself is installed by the owner of the VPS."""
+    st = load()
+    if a.state is None:
+        print(T("Сесії Authelia: {0}", (T("у Redis, працює") if redis_up(0) else T("у Redis, але він не відповідає")) if sessions_on(st) else T("у пам'яті Authelia")))
+        return
+    want = a.state == "on"
+    with Lock():
+        st = load()
+        managed(st)
+        if want == sessions_on(st) and (not want or redis_up(0)):
+            print(T("Без змін"))
+            return
+        if want:
+            if not DRY and not shutil.which("redis-server"):
+                die(T("Потрібна програма Redis: sudo apt install redis-server && sudo systemctl disable --now redis-server (wgctl запускає власний екземпляр)"))
+            try:
+                with open(SSO_CONFIG) as f:
+                    own = re.search(r"^\s+redis:", f.read(), re.M)
+            except OSError:
+                own = None
+            if own:
+                die(T("У {0} вже задано redis: приберіть його, щоб сесіями керував wgctl", SSO_CONFIG))
+            write_file(SESS_UNIT, sessions_unit(), 0o644)
+            if not DRY:
+                run(["systemctl", "daemon-reload"])
+                run(["systemctl", "enable", "wgctl-sessions"], check=False)
+                run(["systemctl", "restart", "wgctl-sessions"], check=False)
+                if not redis_up():
+                    sessions_remove()
+                    die(T("Redis не запустився: journalctl -u wgctl-sessions"))
+        st["sso"]["sessions"] = want
+        try:
+            authelia_apply(st)
+            if want and authelia_live():                 # a restart succeeds even when Authelia stops a second later
+                time.sleep(3)
+                if run(["systemctl", "is-active", "authelia"], check=False).stdout.strip() != "active":
+                    die(T("Authelia не запустилася із сесіями в Redis, повернуто попередні налаштування"))
+        except SystemExit:
+            if want:
+                st["sso"]["sessions"] = False
+                try:
+                    authelia_apply(st)
+                finally:
+                    sessions_remove()
+            raise
+        save(st)
+        if not want:
+            sessions_remove()
+    log(T("EVENT:security Сесії Authelia: {0}", T("у Redis") if want else T("у пам'яті Authelia")))
+    print(T("Сесії Authelia тепер у Redis: перезапуск нікого не виводить, а вихід стосується лише однієї людини") if want else T("Сесії Authelia знову в її пам'яті"))
+
+
+def sessions_remove():
+    if not DRY:
+        run(["systemctl", "disable", "--now", "wgctl-sessions"], check=False)
+    for p in (SESS_UNIT, P("/var/lib/wgctl-sessions/sessions.rdb")):
+        if os.path.exists(p):
+            os.remove(p)
+    if not DRY:
+        run(["systemctl", "daemon-reload"], check=False)
 
 
 def authelia_reset_2fa(name, quiet=False):
@@ -3329,22 +3806,117 @@ def authelia_reset_2fa(name, quiet=False):
     return out
 
 
+# ---- one-time codes ----
+# To add TOTP or a passkey a person enters a code from Authelia, which without a mail server writes it to a file on the VPS. wgctl reads
+# the file as soon as it changes (wgctl-code.path) and sends the code to that very person in Signal; without a number, or when Signal
+# does not work, the code is on the person's page in the panel while it is valid.
+class CodeLock(Lock):
+    def __enter__(self):
+        self.f = open(SSO_CODES + ".lock", "w")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+
+CODE_SEC = 300                           # identity_validation.elevated_session.code_lifespan of Authelia
+CODE_TO = re.compile(r"^Recipient: \{.*?([^\s{}]+@[^\s{}]+)\}$", re.M)
+CODE_IN = re.compile(r"^-{20,}\n\n([A-Z0-9]{6,20})\n\n-{20,}$", re.M)
+
+
+def read_note():
+    """(when, email, code) of the last message of Authelia, or None. The file belongs to Authelia: no links, no pipes, no long reads."""
+    try:
+        fd = os.open(SSO_NOTES, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with open(fd, "rb") as f:
+        s = os.fstat(f.fileno())
+        if not stat.S_ISREG(s.st_mode):
+            return None
+        text = f.read(20000).decode("utf-8", "replace").replace("\r\n", "\n")
+    to, code = CODE_TO.search(text), CODE_IN.search(text)
+    return (s.st_mtime, to.group(1).lower(), code.group(1)) if to and code else None
+
+
+def load_codes():
+    try:
+        with open(SSO_CODES) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def live_codes():
+    """{login: {"until", "sent": to Signal?, "code": only when it was not sent}} for the panel."""
+    return {n: {k: x[k] for k in ("until", "sent", "code") if k in x} for n, x in load_codes().items() if x["until"] > now()}
+
+
+def send_secret(st, who, m, v, until):
+    """Something only this person may see, to their own number, at once and only while it is valid. True: Signal took it."""
+    cfg, phone = notify_cfg(), sso_phone(st, who)
+    if not (phone and cfg.get("sender") and cfg.get("users", True) and want(cfg, MSGS[m][0], "owner")):
+        return False
+    day, hour = fmt_ts(now()).split(" ")
+    mine = compose(cfg, m, {**v, "who": sso_users(st)[who].get("display") or who, "hub": BRAND, "text": "", "time": hour, "date": day}, *LOOK[m][1::-1], "")[1]
+    enqueue([{"to": phone, "group": False, "kind": "user", "text": mine, "level": "info", "icon": "", "url": "", "until": until}])
+    flush_outbox()
+    return not any(q.get("text") == mine for q in load_outbox()["queue"])
+
+
+def tell_secret(st, who, m, v):
+    """The same for the group and the journal, without the secret."""
+    tell(m, {**{k: x for k, x in v.items() if k not in SECRET_WORDS}, "who": sso_users(st)[who].get("display") or who, "hub": BRAND}, "security",
+         level="info", link=f"/users/{who}")
+
+
+def codes_take():
+    """The code from Authelia's file -> its owner. Returns the login, or None: nothing new."""
+    with CodeLock():
+        note = read_note()
+        if not note:
+            return None
+        ts, email, code = note
+        old = {n: x for n, x in load_codes().items() if x["until"] > now()}
+        mark = hashlib.sha256(f"{ts}|{email}|{code}".encode()).hexdigest()
+        until = int(ts) + CODE_SEC
+        if until <= now() or any(x["mark"] == mark for x in old.values()):
+            return None
+        st = load()
+        who = next((n for n, u in sso_users(st).items() if (u.get("email") or f"{n}@{DOMAIN}").lower() == email and not u.get("disabled")), None)
+        if not who:
+            return None
+        m, v = "sso.code", {"code": code, "until": fmt_ts(until)[11:]}
+        sent = send_secret(st, who, m, v, until)
+        write_file(SSO_CODES, json.dumps({**old, who: {"mark": mark, "until": until, "sent": sent, **({} if sent else {"code": code})}}), 0o600)
+    tell_secret(st, who, m, v)
+    return who
+
+
+def cmd_sso_code(a):
+    """Run by wgctl-code.service. A code written while this one was being sent would not start the service again: look once more."""
+    got = 0
+    while got < 20 and codes_take():
+        got += 1
+    print(T("Нових кодів: {0}", got))
+
+
 def cmd_sso_user_reset(a):
     st = load()
     get_user(st, a.name)
     authelia_reset_2fa(a.name)
-    authelia_sign_out()
     log(T("EVENT:security Скинуто другий фактор користувача SSO {0}", a.name))
     print(T("Другий фактор {0} скинуто: при наступному вході користувач додасть його знову", a.name))
+    authelia_sign_out(st, a.name)
 
 
 def user_view(st, n):
     u = sso_users(st)[n]
-    return {"name": n, "display": u.get("display") or n, "email": u.get("email", ""), "groups": u.get("groups", []),
+    return {"name": n, "display": u.get("display") or n, "email": u.get("email", ""), "phone": u.get("phone", ""), "phone_to": sso_phone(st, n), "groups": u.get("groups", []),
             "role": user_role(u), "mfa": needs_2fa(st, u),
             "disabled": bool(u.get("disabled")), "created": u.get("created", 0),
+            "pending": bool(u.get("pending")), "invite": {"until": i["until"], "sent": bool(i.get("sent"))} if (i := invite_of(u)) else None,
+            "expires": u.get("expires"), "expired": bool(u.get("disabled")) and u.get("disabled_reason") == "expired",
             "keys": sorted(k for k, c in st["clients"].items() if n in key_owners(c) and c["status"] != "revoked"),
-            "sites": [x["name"] for x in portal_sites(st, n)]}
+            "sites": [x["name"] for x in portal_sites(st, n)], "apps": [{k: x[k] for k in ("id", "name", "host")} for x in portal_apps(st, n)]}
 
 
 def last_signins():
@@ -3361,12 +3933,45 @@ def last_signins():
         return {}
 
 
+def sso_bans():
+    """{login: {"until"}}: whom Authelia does not let in now after too many wrong passwords (0: until somebody unblocks them)."""
+    import sqlite3
+    if not os.path.exists(SSO_DB):
+        return {}
+    try:
+        db = sqlite3.connect(f"file:{SSO_DB}?mode=ro", uri=True, timeout=2)
+        try:
+            return {str(u).lower(): {"until": till or 0} for u, till in db.execute(
+                "SELECT username, CAST(strftime('%s', substr(expires, 1, 19)) AS INTEGER) AS e FROM banned_user "
+                "WHERE NOT revoked AND (expires IS NULL OR e > ?) ORDER BY e", (now(),))}
+        finally:
+            db.close()
+    except sqlite3.Error:                    # an older Authelia without this table
+        return {}
+
+
+def cmd_sso_user_unblock(a):
+    st = load()
+    get_user(st, a.name)
+    if a.name not in sso_bans():
+        print(T("Вхід {0} не заблоковано", a.name))
+        return
+    if authelia_live():
+        r = run(["runuser", "-u", "authelia", "--", SSO_BIN, "storage", "bans", "user", "revoke", a.name, *authelia_configs()], check=False, env=authelia_env())
+        if r.returncode or a.name in sso_bans():
+            die(T("Authelia не зняла блокування: {0}", (r.stderr or r.stdout).strip()[-400:]))
+    log(T("EVENT:security Розблоковано вхід користувача SSO {0}", a.name))
+    print(T("Вхід {0} розблоковано", a.name))
+
+
 def cmd_sso_user_list(a):
     st = load()
     out = [user_view(st, n) for n in sorted(sso_users(st))]
-    seen = last_signins()
+    seen, codes, bans = last_signins(), live_codes(), sso_bans()
     for u in out:
         u["last"] = seen.get(u["name"])
+        u["code"] = codes.get(u["name"])
+        u["blocked"] = bans.get(u["name"])
     if a.json:
         print(json.dumps(out, ensure_ascii=False))
         return
@@ -3376,7 +3981,7 @@ def cmd_sso_user_list(a):
         return
     rows = [(T("КОРИСТУВАЧ"), T("ІМ'Я"), T("РОЛЬ"), T("ГРУПИ"), T("КЛЮЧІ"), T("САЙТИ"))]
     for u in out:
-        rows.append((u["name"] + (T(" [вимкнено]") if u["disabled"] else ""), u["display"], SSO_ROLE_UA[u["role"]] + (" + 2FA" if u["mfa"] else ""),
+        rows.append((u["name"] + (T(" [вимкнено]") if u["disabled"] else T(" [заблоковано]") if u["blocked"] else ""), u["display"], SSO_ROLE_UA[u["role"]] + (" + 2FA" if u["mfa"] else ""),
                      ", ".join(u["groups"]) or "-",
                      ", ".join(u["keys"]) or "-", ", ".join(u["sites"]) or "-"))
     table(rows)
@@ -3655,8 +4260,9 @@ details{grid-column:1/-1;border-top:1px dashed var(--line);margin-top:8px;paddin
 .do{display:contents}.do>details{border:0;margin:0;padding:0;grid-column:auto}.do>details[open]{grid-column:1/-1;flex:1 1 100%}
 .do>details[open]>summary{margin-bottom:10px}
 form{display:grid;gap:10px;max-width:520px;padding:14px;border-radius:11px;background:var(--hover);text-align:left}form p{color:var(--soft);font-size:13.5px}
-label{display:grid;gap:5px;font-weight:550;font-size:13.5px}select,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:9px;padding:8px 11px;width:100%}
-textarea{min-height:64px;resize:vertical;font-weight:400}form .btn{justify-self:start}
+label{display:grid;gap:5px;font-weight:550;font-size:13.5px}select,textarea,input:not([type=hidden]){font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:9px;padding:8px 11px;width:100%}
+textarea{min-height:64px;resize:vertical;font-weight:400}input{min-height:42px}.pass{margin-top:14px;max-width:420px}
+.err{display:none;margin-top:12px;padding:9px 12px;border-radius:9px;background:color-mix(in srgb,var(--bad) 10%,var(--card));color:var(--bad);font-size:14px}.err:target{display:block}form .btn{justify-self:start}
 .empty{margin-top:16px;padding:28px;border:1px dashed var(--line);border-radius:13px;background:var(--card);color:var(--soft);text-align:center}
 @media (max-width:640px){.who{display:none}h1{font-size:24px}.bar{padding:10px 14px}main{padding:22px 14px 40px}.grid{grid-template-columns:1fr}.box{padding:15px 15px 16px}.btn{min-height:42px}
 .row{grid-template-columns:1fr}.acts{justify-content:stretch}.acts>details,.note .do>details{flex:1}.acts summary.btn,.note summary.btn{width:100%}.row>.badge{justify-self:start}form .btn{width:100%}}
@@ -3823,6 +4429,15 @@ def portal_requests(st, user, e):
     return (f'<section class="box" id="requests"><h2>{e(T("Мої запити"))}</h2><p>{e(T("Відповіді зберігаються 30 днів."))}</p><div class="rows">{rows}</div></section>') if rows else ""
 
 
+def portal_password(st, e):
+    if not (st.get("sso") or {}).get("managed"):
+        return ""
+    return (f'<section class="box" id="password"><h2>{e(T("Мій пароль"))}</h2><p>{e(T("Після зміни вхід на всіх пристроях закриється, і ви увійдете з новим паролем."))}</p>'
+            f'{pass_errors("pass-", "wrong", "short", "later", "busy")}<form class="pass" method="post" action="/ask"><input type="hidden" name="kind" value="password">'
+            f'<label>{e(T("Теперішній пароль"))}<input type="password" name="old" required maxlength="256" autocomplete="current-password"></label>{pass_fields()}'
+            f'<button class="btn info">{e(T("Змінити пароль"))}</button></form></section>')
+
+
 def portal_html(st, user):
     import html as _h
     e = _h.escape
@@ -3834,16 +4449,20 @@ def portal_html(st, user):
         return (f'<a class="card{" v" if x["vpn"] else ""}" href="https://{x["host"]}"><span class="ltr" aria-hidden="true">{e(x["name"][:1].upper())}</span>'
                 f'<b>{e(x["name"])}</b><span class="host">{e(x["note"] or x["host"])}</span>'
                 + (f'<span class="badges">{"".join(tags)}</span>' if tags else "") + "</a>")
+    def app(x):
+        return (f'<a class="card{" v" if x["vpn"] else ""}" href="{e(x["url"])}" rel="noopener"><span class="ltr" aria-hidden="true">{e(x["name"][:1].upper())}</span>'
+                f'<b>{e(x["name"])}</b><span class="host">{e(x["host"])}</span></a>')
     sites = portal_sites(st, user)
+    apps = [x for x in portal_apps(st, user) if x["host"] not in {s["host"] for s in sites}]       # its site has a card already
     body = portal_notes(st, user, e)
     for vpn, title, hint in ((False, T("Відкриваються звідусіль"), T("Досить увійти, VPN не потрібен.")),
                              (True, T("Через VPN"), T("Спершу підключіть свій ключ WireGuard."))):
-        part = [card(x) for x in sites if x["vpn"] == vpn]
+        part = [c for _, c in sorted([(x["name"].lower(), card(x)) for x in sites if x["vpn"] == vpn] + [(x["name"].lower(), app(x)) for x in apps if x["vpn"] == vpn])]
         if part:
             body += f'<section class="box"><h2>{e(title)}</h2><p>{e(hint)}</p><div class="grid">{"".join(part)}</div></section>'
-    if not sites:
+    if not sites and not apps:
         body += f'<p class="empty">{e(T("Вам ще не відкрито жодного сайту."))}</p>'
-    body += portal_devices(st, user, e) + portal_requests(st, user, e)
+    body += portal_devices(st, user, e) + portal_requests(st, user, e) + portal_password(st, e)
     auth = f"https://{sso_portal_site(st) or 'auth'}.{DOMAIN}"
     day = festive_day(st)
     css, top, end = (PORTAL_CSS + FESTIVE_CSS, FESTIVE_TOP, FESTIVE_END) if day else (PORTAL_CSS, "", "")
@@ -4021,6 +4640,54 @@ def oidc_who(st, c):
     return subj, refused, everyone
 
 
+APP_URL = re.compile(r"https://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::\d{1,5})?(?:/[A-Za-z0-9._~!$&()*+,;=:@%/?-]*)?")
+
+
+def app_url(c):
+    """Where the application opens: the address given, or else the host it comes back to. Empty: Cloudflare Access, which is
+    not a page, and one that lives on somebody's own computer."""
+    if c.get("url") is not None:
+        return c["url"]
+    for r in c["redirects"]:
+        m = re.match(r"https://([^/?#]+)", r)
+        if m and not c.get("cloudflare") and m.group(1).split(":")[0] not in ("localhost", "127.0.0.1"):
+            return f"https://{m.group(1)}/"
+    return ""
+
+
+def parse_app_url(v):
+    v = (v or "").strip()
+    if v in ("", "none"):
+        return ""
+    return v if len(v) <= 300 and APP_URL.fullmatch(v) else die(T("Адреса застосунку: https://ім'я/шлях, або none"))
+
+
+def app_allows(st, c, user):
+    """May this user sign in to the application? The same answer as the policy given to Authelia."""
+    u = sso_users(st).get(user)
+    if not u or u.get("disabled"):
+        return False
+    if c.get("site"):
+        s = oidc_linked(st, c)
+        return grant_for(st, s, user) is not None if s else user_role(u) == "admin"
+    allow = c.get("allow") or []
+    return not allow or user in allow or any(f"group:{g}" in allow for g in user_groups(u))
+
+
+def portal_apps(st, user):
+    """Applications on the user's page: those they may sign in to and that have an address."""
+    if not oidc_on(st):
+        return []
+    out = []
+    for cid, c in oidc_clients(st).items():
+        url = app_url(c)
+        if url and app_allows(st, c, user):
+            host = re.match(r"https://([^/?#:]+)", url).group(1).lower()
+            own = st["sites"].get(host[:-len(DOMAIN) - 1]) if host.endswith("." + DOMAIN) else None
+            out.append({"id": cid, "name": c.get("name") or cid, "url": url, "host": host, "vpn": bool(own) and not own.get("public")})
+    return sorted(out, key=lambda x: x["name"].lower())
+
+
 def oidc_policy(st, c):
     """Same rule as the sites: a second factor for those who need it, a password for everyone else;
     only the users and groups with access get in, the rest are refused."""
@@ -4169,16 +4836,18 @@ def authelia_dropin(st):
         return None
     exe = shutil.which(SSO_BIN) or "/usr/bin/authelia"
     return ("# wgctl: users, OIDC clients and the look of the sign-in page"
+            + ("\n[Unit]\nWants=wgctl-sessions.service\nAfter=wgctl-sessions.service" if sessions_on(st) else "")
             + "\n[Service]\nExecStart=\n" + f"ExecStart={exe} " + " ".join(f"--config {x}" for x in [SSO_CONFIG, *extra]) + "\n")
 
 
-def render_sso_base():
+def render_sso_base(st):
     """The users file is wgctl's: Authelia reads it again after every change and asks it at every request, so a disabled user
     is out at once, not after a restart or five minutes. A password changed in Authelia itself would be lost with the next
     change in wgctl (the old one would work again), so it is changed here only."""
     return (T("# Згенеровано wgctl. Не редагуйте вручну: зміни зітруться.") + "\n"
             "authentication_backend:\n  refresh_interval: 'always'\n  password_change:\n    disable: true\n"
-            "  password_reset:\n    disable: true\n  file:\n    watch: true\n")
+            "  password_reset:\n    disable: true\n  file:\n    watch: true\n"
+            + (f"session:\n  redis:\n    host: '{SESS_SOCK}'\n    port: 0\n" if sessions_on(st) else ""))
 
 
 def sso_base_apply(st):
@@ -4280,7 +4949,7 @@ def authelia_apply(st, conf=None):
     were. False: nothing changed, no restart."""
     want = {SSO_OIDC_DROPIN: (authelia_dropin(st) or "").encode() or None}
     if (st.get("sso") or {}).get("managed"):
-        want[SSO_BASE] = render_sso_base().encode()
+        want[SSO_BASE] = render_sso_base(st).encode()
     if oidc_on(st):
         want[SSO_OIDC] = render_oidc(st).encode()
     want.update(look_files(st))
@@ -4419,7 +5088,8 @@ def oidc_client_view(st, cid):
     s = oidc_linked(st, c)
     grants = site_grants(s) if s else {}
     hosts = {urlsplit(x).hostname for x in c["redirects"]}
-    return {"id": cid, "name": c.get("name") or cid, "redirects": c["redirects"], "public": bool(c.get("public")),
+    return {"id": cid, "name": c.get("name") or cid, "url": app_url(c), "url_own": c.get("url") is not None,
+            "who": [n for n in sorted(sso_users(st)) if app_allows(st, c, n)], "redirects": c["redirects"], "public": bool(c.get("public")),
             "site": c.get("site") or "", "everyone": oidc_who(st, c)[2],
             # an SSO site at the same address: most likely the site of this application
             "suggest": "" if c.get("site") else next((n for n, x in sorted(st["sites"].items())
@@ -4525,6 +5195,8 @@ def cmd_oidc_client_add(a):
             oidc_link(st, c, a.site)
         if a.cloudflare:
             c["cloudflare"] = True
+        if a.url:
+            c["url"] = parse_app_url(a.url)
         if secret:
             c["hash"] = hash_password(secret)
             c["auth_method"] = a.auth_method or OIDC_AUTH_METHODS[0]
@@ -4556,6 +5228,12 @@ def cmd_oidc_client_set(a):
         if a.title is not None:
             c["name"] = clean_note(a.title) or a.id
             msgs.append(T("назва"))
+        if a.url is not None:
+            if a.url == "auto":
+                c.pop("url", None)
+            else:
+                c["url"] = parse_app_url(a.url)
+            msgs.append(T("адреса: {0}", app_url(c) or "-"))
         if a.redirect:
             c["redirects"] = parse_redirects(",".join(a.redirect))
             msgs.append(T("адреси повернення"))
@@ -5383,7 +6061,9 @@ def cmd_monitor(a):
                 s["health"] = since(s.get("health"), h)
         over = temp_over(st, t)
         events += over
-        caddy_changed = caddy_changed or bool(over)
+        ended, closed = accounts_over(st)
+        events += ended
+        caddy_changed = caddy_changed or bool(over or closed)
         if asks_tidy(st, t):
             caddy_changed = caddy_changed or portal_on(st)
         save(st)
@@ -5392,6 +6072,15 @@ def cmd_monitor(a):
         elif portal_on(st):
             write_portal(st)                   # the festive look comes, changes and goes by date; writes only what differs
     notify_events(events)
+    for n in closed:
+        try:
+            authelia_sign_out(st, n, others=False)
+        except SystemExit as ex:
+            log(f"sso {n}: {ex}")
+    try:
+        codes_take()                           # normally wgctl-code.path has seen the code at once
+    except (Exception, SystemExit) as ex:
+        log(f"sso code: {ex!r}")
     try:
         asks_take()                            # normally wgctl-ask.path has taken them at once
     except Exception as ex:
@@ -6729,8 +7418,9 @@ def systemd_units():
         svc = {s: "active" for s in SERVICES}
         tim = {t: {"active": "active", "last": now() - 60, "next": now() + 60} for t in TIMERS}
         return svc, tim
-    r = run(["systemctl", "is-active"] + SERVICES, check=False)
-    svc = dict(zip(SERVICES, (r.stdout.split() + ["unknown"] * len(SERVICES))[:len(SERVICES)]))
+    names = SERVICES + (["wgctl-sessions"] if os.path.exists(SESS_UNIT) else [])
+    r = run(["systemctl", "is-active"] + names, check=False)
+    svc = dict(zip(names, (r.stdout.split() + ["unknown"] * len(names))[:len(names)]))
     tim = {}
     r = run(["systemctl", "show", "--timestamp=unix", "-p", "Id,ActiveState,LastTriggerUSec,NextElapseUSecRealtime"]
             + [f"{t}.timer" for t in TIMERS], check=False)
@@ -7470,6 +8160,7 @@ def flush_outbox(force=False, held=False):
                 drop_attach(q)
             ob["queue"] = [q for q in ob["queue"] if q not in old]
             log(T("signal: {0} повідомлень старші за 24 год, не надіслано", len(old)))
+        ob["queue"] = [q for q in ob["queue"] if q.get("until", t) >= t]          # a code that is no longer valid
         sender = cfg.get("sender")
         if not sender or not (SIGNAL_FAKE or signal_bin()):
             save_outbox(ob)
@@ -7829,7 +8520,7 @@ def cmd_notify(a):
     out = {**cfg, "signal_cli": bool(b or SIGNAL_FAKE), "ready": bool(cfg.get("sender") and (b or SIGNAL_FAKE)),
            "queue": len(ob["queue"]), "last_sent": ob.get("last_sent", 0), "last_error": ob.get("last_error", ""),
            "sent_total": ob.get("sent_total", 0),
-           "pending": [{"ts": q["ts"], "to": q["to"], "kind": q["kind"], "text": q["text"][:120], "err": q["err"]}
+           "pending": [{"ts": q["ts"], "to": q["to"], "kind": q["kind"], "text": T("одноразовий код або посилання") if q.get("until") else q["text"][:120], "err": q["err"]}
                        for q in ob["queue"][-20:]],
            "quiet": {**QUIET_DEFAULT, **cfg.get("quiet", {})}, "merge": cfg.get("merge", True), "report_at": cfg.get("report_at", REPORT_AT),
            "waiting": sum(q.get("after", 0) > now() for q in ob["queue"]), "groups": EVENT_GROUPS,
@@ -9055,11 +9746,11 @@ def ask_add(st, q, t):
               None if kind == "site" else name, link="/requests", owner=False)
 
 
-def asks_spool():
+def asks_spool(path=ASK_DIR):
     """Everything in the spool, oldest first; it is emptied. Its files belong to a program that faces the internet: no links are
     followed, nothing but small ordinary files is read, nothing outside the directory is touched."""
     try:
-        d = os.open(ASK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        d = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except (FileNotFoundError, NotADirectoryError):
         return []
     out = []
@@ -9091,6 +9782,7 @@ def asks_spool():
 
 def asks_take():
     """The spool -> st["requests"], the home pages and the messages. Returns how many were accepted."""
+    passwords_take()
     if not os.path.isdir(ASK_DIR) or not os.listdir(ASK_DIR):
         return 0
     events = []
@@ -9240,6 +9932,32 @@ def cmd_request_refuse(a):
     print(T("Запит {0} закрито без змін", a.id))
 
 
+def accounts_over(st):
+    """SSO accounts past their last day: closes them. Returns (events, logins closed now). The last admin who can still
+    sign in is not closed, or nobody could open what only an admin may. The caller saves and applies."""
+    out, gone, day, users = [], [], today().isoformat(), sso_users(st)
+    for n, u in users.items():
+        if not u.get("expires") or u.get("disabled"):
+            continue
+        v = {"who": u.get("display") or n, "until": day_words(u["expires"])}
+        if u["expires"] < day:
+            if user_role(u) == "admin" and not any(o != n and user_role(x) == "admin" and not x.get("disabled") for o, x in users.items()):
+                if u.get("expiry_warned") != "last":
+                    u["expiry_warned"] = "last"
+                    out.append(ev("exp.acclast", v, "warn", link=f"/users/{n}"))
+                continue
+            u["disabled"], u["disabled_reason"] = True, "expired"
+            u.pop("invite", None)
+            gone.append(n)
+            out.append(ev("exp.accend", v, "access", link=f"/users/{n}", user=n))
+        elif not u.get("expiry_warned"):
+            left = (dt.date.fromisoformat(u["expires"]) - today()).days
+            if left <= EXPIRY_WARN_DAYS:
+                u["expiry_warned"] = True
+                out.append(ev("exp.accsoon", {**v, "days": left}, "warn", link=f"/users/{n}", user=n))
+    return out, gone
+
+
 def temp_over(st, t):
     """Access that was opened for a time and is over: closes it, returns the events. The caller saves and applies."""
     out, before, gone = [], oidc_policies(st), set()
@@ -9276,7 +9994,7 @@ PANEL_CMDS = {"status", "addresses", "activity", "list", "show", "move", "rename
 PANEL_SUBCMDS = {"update": {"status", "check", "pre", "start", "rollback"}, "location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf", "device-wake", "device-state", "wake-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "list"},
              "notify": {"show", "set", "apply", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "access": {"apply"}, "request": {"list", "approve", "refuse"}}
-PANEL_SSO_USER = {"list", "import", "add", "set", "rm", "reset-2fa"}
+PANEL_SSO_USER = {"list", "import", "invite", "add", "set", "rm", "reset-2fa", "sign-out", "unblock"}
 
 
 def from_panel():
@@ -9447,19 +10165,27 @@ def main():
     q = us.add_parser("add", help=T("додати; пароль зі stdin (--password-stdin) або випадковий"))
     q.add_argument("name")
     q.add_argument("--display", help=T("ім'я для показу"))
+    q.add_argument("--phone", help=T("номер Signal, напр. +380671234567"))
     q.add_argument("--email")
     q.add_argument("--role", choices=SSO_ROLES, help=T("admin, user, viewer (лише перегляд); типово user"))
     q.add_argument("--groups", help=T("додаткові групи через кому"))
+    q.add_argument("--expires", help=T("термін дії РРРР-ММ-ДД"))
     q.add_argument("--password-stdin", action="store_true")
+    q.add_argument("--invite", action="store_true", help=T("без пароля: людина задасть його сама за одноразовим посиланням"))
     q.set_defaults(uf=cmd_sso_user_add)
+    q = us.add_parser("invite", help=T("одноразове посилання, за яким людина сама задає пароль (також забутий)"))
+    q.add_argument("name")
+    q.set_defaults(uf=cmd_sso_user_invite)
     q = us.add_parser("set", help=T("змінити"))
     q.add_argument("name")
     q.add_argument("--display")
+    q.add_argument("--phone", help=T("номер Signal або none"))
     q.add_argument("--email")
     q.add_argument("--2fa", dest="mfa", metavar="on/off", help=T("чи питати другий фактор (TOTP або ключ доступу) при вході"))
     q.add_argument("--role", choices=SSO_ROLES)
     q.add_argument("--groups", help=T("додаткові групи через кому або none"))
     q.add_argument("--disabled", help="on/off")
+    q.add_argument("--expires", help=T("РРРР-ММ-ДД або none"))
     q.add_argument("--password-stdin", action="store_true", help=T("новий пароль зі stdin"))
     q.add_argument("--new-password", action="store_true", help=T("згенерувати новий випадковий пароль"))
     q.set_defaults(uf=cmd_sso_user_set)
@@ -9469,6 +10195,17 @@ def main():
     q = us.add_parser("reset-2fa", help=T("скинути TOTP і ключі доступу: користувач додасть їх знову"))
     q.add_argument("name")
     q.set_defaults(uf=cmd_sso_user_reset)
+    q = us.add_parser("sign-out", help=T("закрити всі відкриті входи людини"))
+    q.add_argument("name")
+    q.set_defaults(uf=cmd_sso_user_sign_out)
+    q = us.add_parser("unblock", help=T("зняти блокування входу після невдалих спроб"))
+    q.add_argument("name")
+    q.set_defaults(uf=cmd_sso_user_unblock)
+    q = ssp.add_parser("sessions", help=T("сесії Authelia в Redis: переживають перезапуск, вихід стосується однієї людини"))
+    q.add_argument("state", nargs="?", choices=("on", "off"))
+    q.set_defaults(uf=cmd_sso_sessions)
+    q = ssp.add_parser("code", help=T("передати людині одноразовий код Authelia (запускає wgctl-code.service)"))
+    q.set_defaults(uf=cmd_sso_code)
     q = ssp.add_parser("oidc", help=T("вхід через Authelia (OpenID Connect) для застосунків поза VPN: Cloudflare Access, власні проєкти"))
     q.add_argument("--json", action="store_true")
     q.set_defaults(uf=cmd_sso_oidc)
@@ -9484,6 +10221,7 @@ def main():
         q = oc.add_parser(verb, help=T("додати; секрет покажеться один раз") if verb == "add" else T("змінити"))
         q.add_argument("id")
         q.add_argument("--name", dest="title", help=T("назва для показу"))
+        q.add_argument("--url", help=T("адреса, за якою застосунок відкривається з головної; none — не показувати, auto — з адреси повернення"))
         q.add_argument("--redirect", action="append", metavar="URL",
                        help=T("адреса повернення застосунку (https://...); кілька через кому або кількома прапорцями"))
         q.add_argument("--cloudflare", metavar=T("КОМАНДА"),

@@ -226,14 +226,14 @@ def test_units_pass_systemd_analyze_verify():
     d = Path(tempfile.mkdtemp())
     try:
         units = ("vpnadmin.service", "wgctl-agent.service", "wgctl-agent.socket", "wgctl-ask.service", "wgctl-ask.socket",
-                 "wgctl-ask.path", "wgctl-ask-take.service")
+                 "wgctl-ask.path", "wgctl-ask-take.service", "wgctl-code.path", "wgctl-code.service")
         for n in units:
             text = (REPO / "systemd" / n).read_text()
             # the programs are not installed here: point ExecStart at an executable that exists
             text = re.sub(r"/usr/local/sbin/(vpnadmin|wgctl-agent|wgctl-ask|wgctl)\b", sys.executable, text)
             (d / n).write_text(text)
         r = subprocess.run(["systemd-analyze", "verify", *(str(d / n) for n in units)], capture_output=True, text=True)
-        bad = [l for l in (r.stderr + r.stdout).splitlines() if any(x in l for x in ("vpnadmin.service", "wgctl-agent", "wgctl-ask"))]
+        bad = [l for l in (r.stderr + r.stdout).splitlines() if any(x in l for x in ("vpnadmin.service", "wgctl-agent", "wgctl-ask", "wgctl-code"))]
         assert not bad, bad
     finally:
         shutil.rmtree(d)

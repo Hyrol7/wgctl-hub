@@ -1,0 +1,9 @@
+[Unit]
+Description=wgctl: send the one-time code of Authelia to its owner
+# never "failed: too fast", which would stop wgctl-code.path for good: the pause below keeps the pace instead
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wgctl sso code
+ExecStopPost=/bin/sleep 1

@@ -69,7 +69,9 @@ sudo wgctl site set nas --sso on
 
 If a public site is behind SSO, the portal must be public too: `sudo wgctl site set auth --public on`.
 
-First sign-in: open the site, sign in with the password, add TOTP or a passkey. Until mail is set up, Authelia writes the one-time code for that to `/var/lib/authelia/notification.txt` (`sudo tail /var/lib/authelia/notification.txt`).
+First sign-in: open the site, sign in with the password, add TOTP or a passkey. Authelia asks for a one-time code for that. The hub sends it to the person in Signal at once: to the number in the SSO profile (`sudo wgctl sso user set anna --phone +380…` or *User details* in the panel), or else to the number of a key of theirs. Without a number, or when Signal does not work, the code is on the user's page in the panel for five minutes. The code itself never gets into the admin group, the journal or the log.
+
+The hub takes the codes from `/var/lib/authelia/notification.txt` (`notifier.filesystem`), and only for users managed by wgctl. If Authelia sends mail, the codes go by mail and the hub does not see them. To check the service: `systemctl status wgctl-code.path`.
 
 ## Users, access and the home page
 
@@ -112,7 +114,15 @@ echo '{"sites": {"nas": {"grant": {"bob": {"role": "user", "groups": ["uploaders
 
 **Upgrading from 1.x.** The first run of 1.9 turns every site's allow list into grants, so nobody gains or loses access: a listed user (or, with an empty list, every user wgctl manages) gets their current role and extra groups on that site, a listed group gets a `profile` grant, and with a users file kept by hand an empty list becomes `*`. The state from before is kept in `/etc/wgctl/backup/state.json.before-v4`.
 
-**Second factor per user.** At first every admin is asked for it (the rules below). `sudo wgctl sso user set anna --2fa on|off`, or the button in the user's card, sets it for each user: the first change rewrites the `group:admin` rule in `configuration.yml` to the service group `group:2fa` (a copy is kept, today's admins keep their second factor, Authelia restarts), later changes only touch the users file. New users, admins too, sign in without a second factor until you turn it on.
+**End date.** An account of a guest or a contractor can have a last day: the field **Valid until** in the panel or `sudo wgctl sso user set anna --expires 2027-01-31` (`none` removes it). Three days before, the hub reminds the person in Signal and the admin group; after that day it closes sign-in. To open it again, set a new date. The last admin who can still sign in is not closed this way, the hub only writes about it.
+
+**A password only its owner knows.** Instead of making up a password and passing it on, send an invitation: in the "New user" window or with `sudo wgctl sso user add ira --phone +380671234567 --invite`. The hub sends a Signal link to the home page, where the person sets the password. Without a number, or when Signal does not work, the link is shown to the admin once. It works for a day and only once; a new link cancels the one before. A forgotten password is recovered the same way: "Send a link" on the user's page or `sudo wgctl sso user invite ira`; the old password works until a new one is set, 2FA stays. The home page has to be on (`sudo wgctl sso portal on`).
+
+**Changing the password.** At the bottom of the home page there is "My password": the current password and the new one twice. After the change all sessions of that person close (without Redis, Authelia restarts and everybody signs in again). There are five attempts in 15 minutes.
+
+**Sign-in blocked.** After several wrong passwords in a row Authelia does not let a person in for a while even with the right one (`regulation` in `configuration.yml`). The panel shows it in the list and on the user's page, with the button **Unblock**; the same in the terminal: `sudo wgctl sso user unblock anna`. If it was not them, somebody is guessing the password: better wait and look at "Recent sign-ins".
+
+**Second factor per user.** At first every admin is asked for it (the rules below). `sudo wgctl sso user set anna --2fa on|off`, or the button in the user's card, sets it for each user: the first change rewrites the `group:admin` rule in `configuration.yml` to the service group `group:2fa` (a copy is kept, today's admins keep their second factor, Authelia restarts), later changes only touch the users file. A new admin, or a user given the group admin, has the second factor at once; the others sign in without it until you turn it on.
 
 **Look of the sign-in page.** `sudo wgctl sso look --theme dark --logo hub` sets the theme (`auto`, `light`, `dark`, `grey`, `oled`) and the logo; your own PNG: `base64 -w0 logo.png | sudo wgctl sso look --logo -`. Back to the original: `--reset`.
 
@@ -171,11 +181,22 @@ wgctl writes the `identity_providers.oidc` section to its own file `/etc/autheli
 
 **Your own application.** `sudo wgctl sso oidc client add grafana --name Grafana --redirect https://grafana.example.org/login/generic_oauth`. Configure the application with the discovery address `https://auth.example.com/.well-known/openid-configuration`, the client_id and the secret; scopes `openid profile email groups`, PKCE S256 is required. An application without a server (SPA, mobile): `--public`, no secret. The secret is sent with `client_secret_basic`; if the application can only POST it, `--auth-method client_secret_post`.
 
+**On the home page.** An application stands next to the sites for those who may sign in to it. Its address is taken from the redirect URI; set another with `sudo wgctl sso oidc client set grafana --url https://grafana.example.org/`, and `--url none` removes the card. Cloudflare Access has no page of its own, so it is not shown without `--url`. In the panel all of this is on the Applications page.
+
 **Who may sign in.** `--site SITE` lets in the same people as that SSO site, and the Access page then gives both with one cell. Or a list of its own: `--allow "anna,group:ops"` when adding, or `sudo wgctl sso oidc client set ID --allow ...`; without a list, every SSO user. Everyone else is refused by Authelia and never reaches the application. A new secret: `client set ID --new-secret` (the old one stops working at once). The same in the panel: SSO users → *Applications (OIDC)*; turning on, a new secret and deleting need a code.
 
 The application gets `preferred_username` (the login), `name`, `email` and `groups` in the ID token. For an application linked to a site (`--site`) the groups are the ones of that site; without a link they are the user's own role and groups. An application that checks the granted scopes strictly will see `wgctl_groups` there instead of `groups`; if it refuses to sign in because of that, unlink it (`--site none`). Per-site groups need Caddy 2.8 or newer. Tie the account in the application to `sub` or `preferred_username`. Do not give the login of a removed person to somebody else: applications would take the new user for the old one.
 
-**Ending access.** A disabled or removed user is out of the SSO sites at once and cannot sign in to an application again. A session already open in an application outside the hub is its own: end it there. A token it already has works for up to an hour. A new password or a reset of the second factor restarts Authelia, so everyone signs in again and no old session survives.
+**Ending access.** A disabled or removed user is out of the SSO sites at once and cannot sign in to an application again. A session already open in an application outside the hub is its own: end it there. A token it already has works for up to an hour. A new password, a reset of the second factor or the button **Sign out everywhere** ends the old sessions. With sessions in Redis (below) only that person signs in again; without Redis Authelia restarts and everyone does.
+
+**Sessions in Redis.** Authelia keeps sessions in its memory, so each restart signs everyone out. To avoid that, install Redis and move the sessions there:
+
+```bash
+sudo apt install redis-server && sudo systemctl disable --now redis-server
+sudo wgctl sso sessions on
+```
+
+The standard Redis service is not needed: wgctl runs an instance of its own, `wgctl-sessions`, without any network and with a socket only the user `authelia` can open. The sessions in it are encrypted with the secret of Authelia and outlive a reboot of the VPS. Everyone signs in again once during the move. Back to the old way: `sudo wgctl sso sessions off`. If `configuration.yml` already has a `redis` of its own, remove it first. Sessions are not part of a backup: on a new server run `sso sessions on` again.
 
 ## Good to know
 

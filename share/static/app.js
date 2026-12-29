@@ -18,7 +18,7 @@ if(window.PublicKeyCredential&&navigator.credentials)$$('[data-wa-confirm]',root
 if(matchMedia('(max-width:760px)').matches)$$('details[data-tidy]:not([data-on])',root).forEach(function(x){x.open=false});
 if(!window.HTMLDialogElement)return;
 $$('[data-m]',root).reverse().forEach(function(s,n){var kind=s.getAttribute('data-m'),form=s.nodeName==='FORM',h2=form?null:$('h2',s);s.removeAttribute('data-m');
-var acts=$$('[name=act]',s).map(function(a){return a.value}),subs=submits(s).filter(function(b){return !b.closest('[data-m],dialog')});if(!subs.length)return;
+var acts=$$('[name=act]',s).map(function(a){return a.value}),subs=submits(s).filter(function(b){return !b.closest('[data-m],dialog')});if(!subs.length&&kind!=='add')return;
 var one=subs.length===1?subs[0]:null,label=one?one.textContent.trim():'',title=form?label:h2.childNodes[0].textContent.trim();
 var risky=!one&&subs.every(function(b){return b.hasAttribute('data-tone')})&&subs.some(function(b){return b.getAttribute('data-tone')==='bad'});if(!label||label===L.save)label=risky?L.open:L.edit;if(form&&title===L.save)title=$('h2',s.closest('section')).textContent;
 var id=s.id||'m-'+(acts[0]||'f'+n),g=dialog(doc,id,title),b=$('.mdl-b',g);
