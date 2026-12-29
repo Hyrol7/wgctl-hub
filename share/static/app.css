@@ -5,7 +5,7 @@
 :root{color-scheme:light dark;--font-sans:Onest,ui-sans-serif,system-ui,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;
 --page:light-dark(#f6f6f7,#0c0c0d);--card:light-dark(#fff,#161617);--ink:light-dark(#111113,#f4f4f5);--soft:light-dark(#62626b,#a1a1aa);
 --line:light-dark(#e4e4e7,#2a2a2d);--hover:light-dark(#f0f0f2,#222225);
---ok:light-dark(#15803d,#4ade80);--info:light-dark(#1d4ed8,#7aa7ff);--warn:light-dark(#b45309,#fbbf24);--bad:light-dark(#c81e1e,#f87171);--violet:light-dark(#7c3aed,#a78bfa);
+--ok:light-dark(#127034,#4ade80);--info:light-dark(#1d4ed8,#7aa7ff);--warn:light-dark(#9d4807,#fbbf24);--bad:light-dark(#c81e1e,#f87171);--violet:light-dark(#7c3aed,#a78bfa);
 --idle:light-dark(#a1a1aa,#71717a);--off:light-dark(#d4d4d8,#3f3f46);--c1:light-dark(#2563eb,#3b82f6);--c2:#0d9488;
 --r:13px;--ease:cubic-bezier(.2,.8,.2,1);--t:.18s;--shadow:0 8px 28px rgb(0 0 0/.14)}
 html.light{color-scheme:light}html.dark{color-scheme:dark}
@@ -697,10 +697,10 @@ input[role=switch]:checked{background:var(--ok)}input[role=switch]:checked::afte
 .t-list h3{font-size:15px;line-height:1.35;font-weight:700;color:var(--ink);margin:14px 0 6px;padding-top:14px;border-top:1px solid var(--line)}.t-list h3:first-child{margin-top:0;padding-top:0;border:0}.t-list div{display:grid;gap:1px;margin-left:2px;padding-left:8px;border-left:2px solid var(--line)}
 .t-list a{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;text-decoration:none;color:var(--soft)}.t-list a:hover,.t-list a.on{background:var(--hover);color:var(--ink)}.t-list a.on{font-weight:600}
 .t-list i{width:7px;height:7px;border-radius:50%;background:var(--warn);flex:none}.t-pick{display:none}.words{margin-top:10px}.words button{cursor:pointer;font:inherit;font-size:13px}
-.msg{margin-top:14px;background:var(--hover);border-radius:12px;padding:12px}.msg p{margin:0;background:var(--info);color:#fff;border-radius:16px 16px 16px 4px;padding:9px 14px;font-size:14.5px;line-height:1.45;white-space:pre-line;width:fit-content;max-width:460px;overflow-wrap:anywhere}
+.msg{margin-top:14px;background:var(--hover);border-radius:12px;padding:12px}.msg p{margin:0;background:#1d4ed8;color:#fff;border-radius:16px 16px 16px 4px;padding:9px 14px;font-size:14.5px;line-height:1.45;white-space:pre-line;width:fit-content;max-width:460px;overflow-wrap:anywhere}
 @media (max-width:860px){.texts{grid-template-columns:minmax(0,1fr)}.t-list{display:none}.t-pick{display:block}}
 @media (max-width:640px){.evt th:not(:first-child),.evt td:not(:first-child){width:74px;padding-inline:6px}.lines.own .ln{grid-template-columns:minmax(0,1fr) 150px}}
-.card-action{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}.card :is(dl,p)+.mms{margin-top:14px}.words .mm::before{display:none}.words .mm{padding-inline:10px}
+.card-action{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}.card :is(dl,p)+.mms{margin-top:14px}.words .mm::before{display:none}.words .mm{padding-inline:10px}@media (max-width:760px){.words .mm{min-height:32px}}
 @media (max-width:640px){.evt th:not(:first-child){font-size:11.5px;padding-inline:2px}}
 .evs:not(:has(tr[data-guard] input[name^=group]:not(:checked))) .guard-c{display:none}
 
@@ -743,7 +743,7 @@ input[role=switch]:checked{background:var(--ok)}input[role=switch]:checked::afte
 .rqd td small{display:block;margin-top:2px}.rqd td:last-child{max-width:340px;color:var(--soft);overflow-wrap:anywhere}
 @media (max-width:640px){.rq{grid-template-columns:1fr}.rq .acts{justify-content:stretch}.rq .acts>*{flex:1}.rq .acts .btn{width:100%;min-height:42px}.rqd :is(th,td):last-child{display:none}}
 div:has(>#uph){margin-bottom:12px}
-.pwh>.hint{margin-top:8px}.pwh .if-password{display:none;margin-top:14px}.pwh:has([value=password]:checked) .if-password{display:block}.pwh:has([value=password]:checked) .if-invite{display:none}form>.pwh{margin-top:16px}form>.pwh+.check{margin-top:14px}
+.pwh>.hint{margin-top:8px}.pwh .if-password{display:none;margin-top:14px}.pwh:has([value=password]:checked) .if-password{display:block}.pwh:has([value=password]:checked) .if-invite{display:none}form>.g2+.g2,form>input+div:has(>.code-row){margin-top:14px}form>div:has(>.code-row)+.row{margin-top:14px}.if-admin{display:none;margin-top:14px}form:has([name=role][value=admin]:checked) .if-admin{display:block}form>.pwh{margin-top:16px}form>.pwh+.check{margin-top:14px}
 div:has(>#uex)+fieldset{margin-top:16px}
 .table.aps th:nth-child(1){width:23%}.table.aps th:nth-child(2){width:24%}.table.aps th:nth-child(3){width:14%}.table.aps th:nth-child(4){width:29%}.table.aps th:nth-child(5){width:10%}
 .apf .if-cf{display:none}.apf:has([value=cloudflare]:checked) .if-cf{display:block}.apf:has([value=cloudflare]:checked) .if-app{display:none}.apf:has(#as option:not([value=""]):checked) .if-list{display:none}

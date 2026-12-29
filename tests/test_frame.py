@@ -1,4 +1,6 @@
 """The frame of the panel: grouped menu with counters, notifications and their log, one style sheet."""
+import socket
+import time
 import json
 import re
 
@@ -37,3 +39,30 @@ def test_no_inline_style_or_foreign_source(panel):
         assert ' style="' not in t and "<style" not in t, path
     css = c.req("GET", "/static/app.css")[2]
     assert "url(http" not in css and "@import" not in css
+
+
+def test_closed_page_frees_its_live_place(panel):
+    """24 pages may listen at once; a closed one must not keep its place until the next line of data (15 seconds)."""
+    c = Client(panel)
+    c.login()
+    req = f"GET /api/live HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: {c.ip}\r\nCookie: {c.cookie}\r\n\r\n".encode()
+
+    def listen():
+        s = socket.create_connection(("127.0.0.1", panel.port), 10)
+        s.sendall(req)
+        return s, s.recv(12)
+    pages = [listen() for _ in range(24)]
+    assert {x for _, x in pages} == {b"HTTP/1.0 200"} or {x for _, x in pages} == {b"HTTP/1.1 200"}
+    extra, line = listen()
+    extra.close()
+    assert line.endswith(b"503")
+    for s, _ in pages:
+        s.close()
+    end = time.time() + 8
+    while time.time() < end:
+        s, line = listen()
+        s.close()
+        if line.endswith(b"200"):
+            break
+        time.sleep(.3)
+    assert line.endswith(b"200")

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.28.1
+
+- Panel, security: a new password or a password link for an SSO user, a new admin, making a user an admin and changing the Signal number of an
+  admin now need a fresh code or a passkey, as the group admin on the Access page does. Until now a panel left open was enough to sign in to
+  the sites as another person.
+- Panel: a closed page frees its place among the pages with live numbers at once, not after 15 seconds.
+- Panel, home page and the pages for refused access: green and amber words are darker in the light theme and easier to read; so is the sample message among
+  the message templates in the dark theme. Rows of fields in windows no longer stick together.
+
 ## 1.28.0
 
 - SSO users: the panel shows who is signed in right now and which sites they have opened in the last five minutes, and from which key. The page
