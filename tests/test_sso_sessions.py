@@ -4,6 +4,8 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
+import runpy
 import socket
 import sqlite3
 import tempfile
@@ -262,3 +264,12 @@ def test_page_without_redis(panel):
     assert "signed in now" in c.req("GET", "/users")[2]
     out = json.loads(panel.hub.run("sso", "online", "--json").stdout)
     assert out == {"visible": False, "redis": False, "users": {}}
+
+
+def test_reading_never_clears_the_cache():
+    """What the panel reads with wgj() must count as a read: anything else empties the page cache at every visit."""
+    src = (REPO / "src/vpnadmin").read_text()
+    mod = runpy.run_path(str(REPO / "src/vpnadmin"))
+    calls = {tuple(re.findall(r'"([^"]*)"', m[1])) for m in re.finditer(r'\bwgj\(((?:\s*"[^"]*"\s*,?)+)', src)}
+    assert ("sso", "online") in calls and len(calls) > 15
+    assert [c for c in sorted(calls) if not mod["_is_read"]([*c, "--json"])] == []

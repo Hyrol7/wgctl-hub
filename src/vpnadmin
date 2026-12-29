@@ -622,7 +622,7 @@ def cli_backup_codes():
 CACHE_SEC = 3
 _cache, _cache_lock = {}, threading.Lock()
 _READ = {"status", "list", "show", "log", "conf", "qr", "server", "config", "history", "visits", "addresses", "activity"}
-_READ2 = {("site", "list"), ("site", "check"), ("notify", "show"), ("notify", "groups"), ("tcp", "list"), ("request", "list"), ("sso", "--json"), ("sso", "user"), ("sso", "oidc"), ("location", "list"),
+_READ2 = {("site", "list"), ("site", "check"), ("notify", "show"), ("notify", "groups"), ("tcp", "list"), ("request", "list"), ("sso", "--json"), ("sso", "user"), ("sso", "oidc"), ("sso", "online"), ("location", "list"),
           ("location", "device-conf"), ("location", "device-state"), ("location", "wake-conf"), ("update", "status")}
 
 
