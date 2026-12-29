@@ -36,7 +36,7 @@ import threading
 import time
 import tomllib
 
-VERSION = "1.28.0"
+VERSION = "1.28.1"
 
 SOCK = os.environ.get("WGCTL_AGENT_SOCKET", "/run/wgctl/agent.sock")
 WGCTL = shlex.split(os.environ.get("WGCTL_AGENT_WGCTL", "/usr/local/sbin/wgctl"))

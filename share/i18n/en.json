@@ -1270,6 +1270,7 @@
  "Код для 2FA": "Code for 2FA",
  "Код не підходить. Перевірте час на телефоні і спробуйте ще раз": "The code is wrong. Check the time on your phone and try again",
  "Код потрібен, лише якщо зміни дають групу admin або відкривають сайт ширше.": "A code is needed only if the changes give the group admin or open a site wider.",
+ "Код потрібен, щоб дати групу admin або змінити номер адміна.": "A code is needed to give the group admin or to change an admin's number.",
  "Код із застосунку": "Code from the app",
  "Код із застосунку (лише для ролі адмін)": "Code from the app (admin role only)",
  "Коди для SSO": "Codes for SSO",

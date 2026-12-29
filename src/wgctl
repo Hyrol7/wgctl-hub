@@ -38,7 +38,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.28.0"
+VERSION = "1.28.1"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -1293,7 +1293,7 @@ FONT_PATH = "/.wgctl-font"             # on every address of the hub: the pages 
 STUB_CSS = f"""
 @font-face{{font-family:Onest;src:url({FONT_PATH}/onest-cyr.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0400-04FF,U+2116}}
 @font-face{{font-family:Onest;src:url({FONT_PATH}/onest-lat.woff2) format("woff2");font-weight:100 900;font-display:swap}}""" + """
-:root{--bg:#f6f6f7;--card:#fff;--ink:#111113;--soft:#62626b;--line:#e4e4e7;--ghost:#c9c9ce;--bad:#c81e1e;--warn:#b45309;--ok:#15803d}
+:root{--bg:#f6f6f7;--card:#fff;--ink:#111113;--soft:#62626b;--line:#e4e4e7;--ghost:#c9c9ce;--bad:#c81e1e;--warn:#9d4807;--ok:#127034}
 @media (prefers-color-scheme:dark){:root{--bg:#0c0c0d;--card:#161617;--ink:#f4f4f5;--soft:#a1a1aa;--line:#2a2a2d;--ghost:#4a4a50;--bad:#f87171;--warn:#fbbf24;--ok:#4ade80}}
 *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:15px/1.55 Onest,ui-sans-serif,system-ui,sans-serif;padding:16px}
 main{width:100%;max-width:440px;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:13px;padding:24px;text-align:center}
@@ -4311,7 +4311,7 @@ def portal_sites(st, user):
 PORTAL_CSS = """
 @font-face{font-family:Onest;src:url(/f/onest-cyr.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0400-04FF,U+2116}
 @font-face{font-family:Onest;src:url(/f/onest-lat.woff2) format("woff2");font-weight:100 900;font-display:swap}
-:root{--page:#f6f6f7;--card:#fff;--ink:#111113;--soft:#62626b;--line:#e4e4e7;--hover:#f0f0f2;--ok:#15803d;--info:#1d4ed8;--warn:#b45309;--bad:#c81e1e;--violet:#7c3aed;--idle:#a1a1aa}
+:root{--page:#f6f6f7;--card:#fff;--ink:#111113;--soft:#62626b;--line:#e4e4e7;--hover:#f0f0f2;--ok:#127034;--info:#1d4ed8;--warn:#9d4807;--bad:#c81e1e;--violet:#7c3aed;--idle:#a1a1aa}
 @media (prefers-color-scheme:dark){:root{--page:#0c0c0d;--card:#161617;--ink:#f4f4f5;--soft:#a1a1aa;--line:#2a2a2d;--hover:#222225;--ok:#4ade80;--info:#7aa7ff;--warn:#fbbf24;--bad:#f87171;--violet:#a78bfa;--idle:#71717a}html{color-scheme:dark}}
 *,::before,::after{box-sizing:border-box;min-width:0}body,h1,h2,p{margin:0}
 body{background:var(--page);color:var(--ink);font:15px/1.55 Onest,ui-sans-serif,system-ui,sans-serif;-webkit-text-size-adjust:100%}

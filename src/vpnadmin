@@ -24,6 +24,7 @@ import math
 import os
 import re
 import secrets
+import select
 import socket
 import socketserver
 from concurrent.futures import ThreadPoolExecutor
@@ -44,7 +45,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.28.0"
+VERSION = "1.28.1"
 
 
 def _load_config():
@@ -1723,6 +1724,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 with _live_cond:
                     _live_cond.wait_for(lambda: _live["n"] != n, timeout=5)
                     n, ok, v, p = _live["n"], _live["ok"], _live["v"], _live["p"]
+                if select.select([self.connection], [], [], 0)[0] and not self.connection.recv(1, socket.MSG_PEEK):
+                    return                              # the page is closed: its place is free at once
                 s = SESSIONS.get(tok)
                 if not s or min(session_left(s, time.time())) < 0:
                     self.wfile.write(b"event: bye\ndata: {}\n\n")
@@ -5578,6 +5581,15 @@ class H(http.server.BaseHTTPRequestHandler):
         return (f'<div><label class="f" for="uex">{W_UNTIL}</label><input type="date" id="uex" name="expires" value="{v}">'
                 f'<p class="hint">{T("Для гостей і підрядників. Після цього дня вхід закриється сам, за 3 дні хаб нагадає.")}</p></div>')
 
+    @staticmethod
+    def is_admin(role, groups):
+        """The group admin, chosen or typed among the others."""
+        return role == "admin" or "admin" in re.split(r"[\s,]+", str(groups).lower())
+
+    def admin_code(self, cid):
+        """The code for what makes an admin of the sites; the styles show it only while the group admin is chosen."""
+        return f'<div class="if-admin">{self.code_field(cid)}<p class="hint">{T("Код потрібен, щоб дати групу admin або змінити номер адміна.")}</p></div>'
+
     def user_code(self, u):
         """A code from Authelia that the person is waiting for right now."""
         c = u.get("code")
@@ -5628,7 +5640,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 f'<p class="hint if-invite">{T("Хаб надішле в Signal посилання, за яким людина сама задасть пароль. Без номера посилання покажеться вам, щоб скопіювати.")}</p>'
                 f'<div class="if-password"><label class="f" for="up">{T("Пароль (порожньо — згенерувати)")}</label><input type="password" id="up" name="password" minlength="10" maxlength="256" autocomplete="new-password">'
                 f'<p class="hint">{T("Згенерований пароль покажеться один раз.")}</p></div></fieldset>'
-                f'<label class="check"><input type="checkbox" name="mfa" value="1"{" checked" if f.get("mfa") else ""}>{T("Вимагати другий фактор: код із застосунку або ключ входу")}</label>'
+                f'<label class="check"><input type="checkbox" name="mfa" value="1"{" checked" if f.get("mfa") else ""}>{T("Вимагати другий фактор: код із застосунку або ключ входу")}</label>{self.admin_code("uac")}'
                 f'<p class="hint">{T("Сайти відкриваються користувачу в «Доступах».")}</p>'
                 f'<div class="row"><button class="btn" data-tone="add">{T("Додати користувача")}</button></div></form>')
 
@@ -5645,6 +5657,9 @@ class H(http.server.BaseHTTPRequestHandler):
                             opt("email", f.get("email", "")), opt("phone", f.get("phone", "")), opt("role", role), opt("groups", f.get("groups", ""))]
                     if f.get("expires"):
                         args.append(opt("expires", f["expires"]))
+                    if self.is_admin(role, f.get("groups", "")) and not self.need_code(s, f):
+                        hero = self.hero(T("Новий користувач"), T("Обліковий запис для входу на сайти з SSO."), crumb=f'<a href="/users">{T("Користувачі SSO")}</a>')
+                        return self.layout(s, T("Новий користувач"), hero, self.refused(s, T("Потрібен правильний код із застосунку"), self.user_form(s, f)), "users")
                     pw = str(f.get("password", "")) if f.get("how") != "invite" else ""
                     if f.get("how") == "invite":
                         args.append("--invite")
@@ -5693,6 +5708,10 @@ class H(http.server.BaseHTTPRequestHandler):
             a = f.get("act")
             if a == "save":
                 role = f.get("role") if f.get("role") in ("admin", "user", "viewer") else u["role"]
+                if (self.is_admin(role, f.get("groups", "")) and (not self.is_admin(u["role"], " ".join(u["groups"])) or str(f.get("phone", "")).strip() != u["phone"])
+                        and not self.need_code(s, f)):
+                    self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
+                    raise Redirect(f"/users/{name}")
                 self.act(s, ["sso", "user", "set", name, opt("display", f.get("display", "") or name),
                              opt("email", f.get("email", "")), opt("phone", f.get("phone", "") or "none"), opt("role", role),
                              opt("groups", f.get("groups", "") or "none")] + ([opt("expires", f["expires"] or "none")] if "expires" in f else []),
@@ -5700,6 +5719,8 @@ class H(http.server.BaseHTTPRequestHandler):
                                       (T("діє до"), u.get("expires"), f.get("expires")),
                                       (T("групи"), [u["role"], *sorted(x for x in u["groups"] if x not in SSO_ROLE_NAMES)],
                                        [role, *sorted(x for x in re.split(r"[\s,]+", f.get("groups", "")) if x and x not in SSO_ROLE_NAMES)])))
+            elif a in ("password", "invite") and not self.need_code(s, f):     # whoever sets a password can sign in as this person
+                self.flash(s, "bad", T("Потрібен правильний код із застосунку"))
             elif a == "password":
                 pw = str(f.get("password", ""))
                 rc, out, err = (wg_in(["sso", "user", "set", name, "--password-stdin"], pw + "\n") if pw else
@@ -5795,9 +5816,9 @@ class H(http.server.BaseHTTPRequestHandler):
             self.password_card(s, u, closes),
             self.modal("invite", T("Посилання для пароля"), form("invite", f'<p>{T("Людина сама задасть пароль за одноразовим посиланням, воно діє добу. Попереднє посилання перестане працювати, а теперішній пароль діятиме, доки не задано новий.")}</p>'
                                                                            f'<p>{T("Посилання піде в Signal на {0}.", e(u["phone_to"])) if u["phone_to"] else T("Номера Signal немає, тож посилання покажеться вам один раз, щоб скопіювати.")}</p>'
-                                                                           f'<div class="row"><button class="btn" data-tone="info">{T("Створити посилання")}</button></div>')),
+                                                                           f'{self.code_field("inc", True)}<div class="row"><button class="btn" data-tone="info">{T("Створити посилання")}</button></div>')),
             self.modal("password", T("Змінити пароль"), form("password", f'<label class="f" for="up">{T("Новий пароль (порожньо — згенерувати)")}</label><input type="password" id="up" name="password" minlength="10" maxlength="256" autocomplete="new-password">'
-                                                             f'<div class="row"><button class="btn" data-tone="warn">{T("Змінити пароль")}</button></div>')),
+                                                             f'{self.code_field("pwc", True)}<div class="row"><button class="btn" data-tone="warn">{T("Змінити пароль")}</button></div>')),
             *mfa) + self.group(
             T("Доступи"), T("Що ця людина може відкрити і які пристрої її."),
             self.card(T("Сайти з SSO"), T("Групи, які отримує кожен сайт, коли цей користувач увійшов."),
@@ -5817,7 +5838,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 (T("Діє до"), self.day(u["expires"]) if u.get("expires") else T("без обмеження"), 0), (T("Створено"), fmt_ts(u["created"]) if u.get("created") else "", 0))), self.go("#edit", T("Змінити"))),
             self.modal("edit", T("Дані користувача"), form("save", f'<div class="g2"><div><label class="f" for="ud">{W_SHOWN}</label><input type="text" id="ud" name="display" maxlength="80" value="{e(u["display"])}"></div>'
                                                            f'<div><label class="f" for="ue">Email</label><input type="email" id="ue" name="email" maxlength="120" value="{e(u["email"])}"></div></div><div class="g2">{self.phone_field(e(u["phone"]))}{self.term_field(e(u.get("expires") or ""))}</div>'
-                                                           + self.group_fields(u["role"], extra) + f'<div class="row"><button class="btn">{T("Зберегти")}</button></div>')),
+                                                           + self.group_fields(u["role"], extra) + self.admin_code("uec") + f'<div class="row"><button class="btn">{T("Зберегти")}</button></div>')),
             self.card(remove, T("Доступи до сайтів зникнуть, ключі WG лишаться. Щоб закрити вхід тимчасово, вимкніть його."), f'<div class="mms">{self.go("#remove", remove, "bad")}</div>'),
             code("remove", "delete", remove, "bad", T("Обліковий запис {0} і його доступи до сайтів буде видалено назавжди.", e(name))))
         return self.layout(s, u["display"], hero, self.user_blocked(s, u) + self.user_code(u) + body, "users")

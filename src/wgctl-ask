@@ -28,7 +28,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.28.0"
+VERSION = "1.28.1"
 
 SOCK = os.environ.get("WGCTL_ASK_SOCKET", "/run/wgctl-ask.sock")
 SPOOL = os.environ.get("WGCTL_ASK_SPOOL") or os.environ.get("STATE_DIRECTORY", "/var/lib/wgctl-ask")

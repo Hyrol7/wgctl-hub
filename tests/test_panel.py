@@ -365,7 +365,7 @@ def test_users_section(panel):
     st, _, t, _ = c.req("GET", "/users")
     assert st == 200 and "SSO users" in t and 'value="add"' in t      # no users file yet: the panel manages them
     c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "display": "Anna K", "groups": "team, ops",
-                             "role": "admin", "password": "correct horse battery"})
+                             "role": "admin", "password": "correct horse battery", "code": panel.code()})
     yml = panel.hub.read("/etc/authelia/users.yml")
     assert "anna:" in yml and '"Anna K"' in yml and "$pbkdf2-sha512$310000$" in yml and 'groups: ["admin", "ops", "team"]' in yml
     assert "correct horse" not in yml
@@ -392,12 +392,33 @@ def test_users_section(panel):
     assert "bob" in panel.hub.state()["sso"]["users"]
 
 
+def test_user_admin_needs_code(panel):
+    """Whoever sets a password or makes an admin gets into the sites: it needs a code, like the group admin on the Access page."""
+    c, tok = logged_in(panel)
+    users = lambda: panel.hub.state().get("sso", {}).get("users") or {}
+    add = {"csrf": tok, "act": "add", "display": "X", "password": "correct horse battery"}
+    st, _, t, _ = c.req("POST", "/users", {**add, "name": "boss", "role": "admin"})
+    assert st == 200 and 'class="note bad"' in t and 'value="boss"' in t and "boss" not in users()
+    c.req("POST", "/users", {**add, "name": "boss", "role": "user", "groups": "team, Admin"})
+    assert "boss" not in users()
+    c.req("POST", "/users", {**add, "name": "anna", "role": "user"})
+    was = users()["anna"]
+    for act in ({"act": "password", "password": "another long password"}, {"act": "invite"}, {"act": "save", "role": "admin"}, {"act": "save", "role": "user", "groups": "admin"}):
+        c.req("POST", "/users/anna", {"csrf": tok, **act})
+        c.req("POST", "/users/anna", {"csrf": tok, **act, "code": ""})
+    assert users()["anna"] == was
+    c.req("POST", "/users/anna", {"csrf": tok, "act": "save", "role": "user", "phone": "+380671112233"})
+    assert users()["anna"]["phone"] == "+380671112233", "an ordinary change needs no code"
+    c.req("POST", "/users/anna", {"csrf": tok, "act": "save", "role": "admin", "phone": "+380671112233", "code": panel.code()})
+    assert users()["anna"]["role"] == "admin"
+
+
 def test_apps_oidc(panel):
     """Applications outside the VPN (OIDC): turning on needs a code; add a Cloudflare Access client and an app
     with a secret; the secret is shown once; a new secret and deleting need a code."""
     c, tok = logged_in(panel)
     panel.hub.run("site", "add", "auth", "http://127.0.0.1:9091")
-    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "role": "admin", "password": "correct horse battery"})
+    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "role": "admin", "password": "correct horse battery", "code": panel.code()})
     st, _, t, _ = c.req("GET", "/apps")
     assert st == 200 and 'value="oidc_on"' in t and 'action="/apps"' in t
     c.req("POST", "/apps", {"csrf": tok, "act": "oidc_on", "code": "000000"})

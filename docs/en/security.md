@@ -56,7 +56,7 @@ The home page is public, so what stands behind its forms is separate from the pa
 - Passwords go separately, through a spool in memory. `wgctl-ask` turns a new password into a PBKDF2 hash at once and passes on only the hash. `wgctl` takes it only with a live one-time link or with the right current password of that person, five attempts in 15 minutes.
 - `/join/<token>` is open without signing in, because the person cannot sign in yet. The token has 256 random bits, the state of the hub keeps only its SHA-256, the link works once and for a day, Caddy does not log its address, and the visitor's `Remote-*` headers are removed. It passes through Cloudflare like everything on the home page.
 - The home page and the "No access" pages have no scripts; the CSP of the home page allows forms only to itself.
-- In the panel, access with the group `admin` needs a fresh code or a passkey.
+- In the panel, access with the group `admin` needs a fresh code or a passkey. So do a new password or a password link for any SSO user, a new admin, making a user an admin and changing the Signal number of an admin: otherwise a panel left open would let somebody sign in to the sites as another person.
 
 ### The panel and wgctl-agent
 
