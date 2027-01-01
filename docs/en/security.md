@@ -14,7 +14,7 @@
 |---|---|
 | Client config | `AllowedIPs = 10.77.0.1/32`: the device routes only the hub's address into the tunnel. |
 | Hub WireGuard | Each client peer has `AllowedIPs = <its /32>`; spoofed sources are dropped by WireGuard. |
-| Hub firewall (nftables) | Input policy `drop`; `forward` policy `drop` — the hub routes nothing between peers or to home networks. Clients may reach only TCP 80/443 on the hub and the TCP service ports allowed to them. |
+| Hub firewall (nftables) | Input policy `drop`; `forward` policy `drop` — between peers and to home networks only what the rules of [networks](networks.md) allow. Clients may reach only TCP 80/443 on the hub and the TCP service ports allowed to them. |
 | Caddy | Every site has an allow-list of client VPN addresses (`remote_ip`); other keys get a "no access" page. The panel host is allowed only for admin keys. On the VPN path `CF-Connecting-IP` and similar headers are removed, so a backend can trust them only from Cloudflare. With `wgctl cloudflare --aop on`, public sites accept only TLS connections with your zone's Cloudflare client certificate (Authenticated Origin Pulls, own CA in `/etc/wgctl/aop`). |
 | Location router | Accepts from the tunnel only `src 10.77.0.1` to listed LAN ports; router management from the tunnel is dropped. |
 | TCP services | `systemd-socket-proxyd` per service, `DynamicUser`, sandboxed, plus an nftables rule with the addresses of allowed keys, locations and checked devices. |

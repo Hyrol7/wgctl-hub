@@ -36,7 +36,7 @@ import threading
 import time
 import tomllib
 
-VERSION = "1.28.2"
+VERSION = "1.29.0"
 
 SOCK = os.environ.get("WGCTL_AGENT_SOCKET", "/run/wgctl/agent.sock")
 WGCTL = shlex.split(os.environ.get("WGCTL_AGENT_WGCTL", "/usr/local/sbin/wgctl"))
@@ -90,6 +90,7 @@ ALLOW = {
     ("site", "check"): Spec(NAME, {"--external": B, **J}),
     ("location", "list"): Spec(opts=J),
     ("location", "conf"): Spec(NAME, {"--format": V}),
+    ("location", "rules"): Spec(NAME),
     ("tcp", "list"): Spec(opts=J),
     ("addresses",): Spec(opts=J),
     ("sso",): Spec(opts=J),                                   # never --backend: the portal address stays SSH-only
@@ -142,6 +143,18 @@ ALLOW = {
     ("site", "revoke"): Spec((2, 2)),
     ("access", "apply"): Spec(stdin="always"),
     # TCP services (setup changes the firewall: SSH only)
+    # networks (setup changes the firewall: SSH only)
+    ("net", "list"): Spec(opts=J),
+    ("net", "check"): Spec((3, 3), J),
+    ("net", "conf"): Spec(NAME, J),
+    ("net", "add"): Spec(NAME, {"--title": V, "--members": V}),
+    ("net", "set"): Spec(NAME, {"--title": V, "--add": V, "--rm": V}),
+    ("net", "rename"): Spec((2, 2)),
+    ("net", "rm"): Spec(NAME, {"--yes": B}),
+    ("net", "rule"): Spec((3, 3), {"--ports": V, "--both": B, "--to-net": V}),
+    ("net", "turn"): Spec((2, 2)),
+    ("net", "unrule"): Spec(NAME),
+    ("net", "done"): Spec(NAME),
     ("tcp", "add"): Spec((2, 2), {"--note": V}),
     ("tcp", "set"): Spec(NAME, {"--target": V, "--note": V}),
     ("tcp", "rm"): Spec(NAME),
@@ -378,7 +391,7 @@ def allowed_uids():
 def polled(argv):
     """Plain reads an open page repeats every few seconds: they would bury the changes in the journal."""
     return argv[:1] in (["status"], ["list"], ["log"], ["server"], ["history"], ["visits"], ["activity"]) and argv[-1:] == ["--json"] \
-        or argv[:1] == ["history"] or argv == ["config", "--json"] or argv[:2] in (["site", "list"], ["tcp", "list"], ["location", "list"], ["update", "status"], ["location", "device-state"], ["sso", "--json"], ["notify", "show"]) \
+        or argv[:1] == ["history"] or argv == ["config", "--json"] or argv[:2] in (["site", "list"], ["tcp", "list"], ["net", "list"], ["location", "list"], ["update", "status"], ["location", "device-state"], ["sso", "--json"], ["notify", "show"]) \
         or argv[:3] in (["sso", "user", "list"], ["sso", "oidc", "--json"], ["sso", "online", "--json"])
 
 

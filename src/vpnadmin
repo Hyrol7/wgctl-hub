@@ -45,7 +45,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.28.2"
+VERSION = "1.29.0"
 
 
 def _load_config():
@@ -144,6 +144,7 @@ NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,29}[a-z0-9])?$")   # like a DNS l
 NAME_PATTERN = r"[a-z0-9](?:[a-z0-9\-]{0,29}[a-z0-9])?"            # the same for the browser (pattern attribute)
 NAME_HINT = T("Латиниця a-z, цифри, дефіс; до 31 символу, без дефіса на початку і в кінці. Великі літери стануть малими.")
 KEY_RE = re.compile(r"^[a-z0-9](?:[a-z0-9_-]{0,29}[a-z0-9])?$")    # key names: as in wgctl, "_" allowed too
+NET_SIDE_RE = re.compile(r"^(?:\*|[a-z0-9](?:[a-z0-9_-]{0,29}[a-z0-9])?(?:/[a-z0-9](?:[a-z0-9-]{0,29}[a-z0-9])?)?)$")     # a side of a rule: key, location, its device, *
 KEY_PATTERN = r"[a-z0-9](?:[a-z0-9_\-]{0,29}[a-z0-9])?"
 KEY_HINT = T("Латиниця a-z, цифри, дефіс і _; до 31 символу, без них на початку і в кінці. Великі літери стануть малими.")
 ROLE_NAME = {"admin": T("адмін"), "server": T("сервер"), "client": T("клієнт")}
@@ -623,8 +624,8 @@ def cli_backup_codes():
 CACHE_SEC = 3
 _cache, _cache_lock = {}, threading.Lock()
 _READ = {"status", "list", "show", "log", "conf", "qr", "server", "config", "history", "visits", "addresses", "activity"}
-_READ2 = {("site", "list"), ("site", "check"), ("notify", "show"), ("notify", "groups"), ("tcp", "list"), ("request", "list"), ("sso", "--json"), ("sso", "user"), ("sso", "oidc"), ("sso", "online"), ("location", "list"),
-          ("location", "device-conf"), ("location", "device-state"), ("location", "wake-conf"), ("update", "status")}
+_READ2 = {("site", "list"), ("site", "check"), ("notify", "show"), ("notify", "groups"), ("tcp", "list"), ("net", "list"), ("net", "conf"), ("net", "check"), ("request", "list"), ("sso", "--json"), ("sso", "user"), ("sso", "oidc"), ("sso", "online"), ("location", "list"),
+          ("location", "device-conf"), ("location", "rules"), ("location", "device-state"), ("location", "wake-conf"), ("update", "status")}
 
 
 def _is_read(args):
@@ -1071,7 +1072,7 @@ def btn_cls(kind):
 
 # what a button does -> its colour: add green, info blue, warn orange, bad red; saving stays black
 TONE = {"unblock": "add", "guest_more": "info", "extend": "info", "enable": "add", "trust": "add", "clear": "info", "reissue": "warn", "move": "warn",
-        "mfa_on": "add", "wake": "add", "wake_off": "bad", "check_new": "info", "disable": "bad", "block": "bad", "panel_off": "bad", "admin_off": "bad", "guest_end": "bad", "delete": "bad", "revoke": "bad", "backup": "info", "notify_test": "info"}
+        "mfa_on": "add", "wake": "add", "wake_off": "bad", "check_new": "info", "disable": "bad", "block": "bad", "panel_off": "bad", "admin_off": "bad", "guest_end": "bad", "delete": "bad", "revoke": "bad", "rule_rm": "bad", "leave": "bad", "backup": "info", "notify_test": "info"}
 
 
 def icon(name, cls="ic"):
@@ -1500,6 +1501,7 @@ class H(http.server.BaseHTTPRequestHandler):
             # names as in wgctl: start with a letter or digit, so "/c/--admin" never becomes a wgctl option
             m = re.fullmatch(rf"/c/({KEY_PATTERN})(/conf)?", path)
             ms = re.fullmatch(rf"/s/({NAME_PATTERN})", path)
+            mn = re.fullmatch(rf"/n/({NAME_PATTERN})", path)
             mt = re.fullmatch(rf"/t/({NAME_PATTERN})", path)
             ml = re.fullmatch(rf"/l/({NAME_PATTERN})(/conf)?", path)
             md = re.fullmatch(rf"/l/({NAME_PATTERN})/({NAME_PATTERN})", path) if not (ml and ml.group(2)) else None
@@ -1559,6 +1561,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 body = self.page_sites(s, method, f)
             elif ms:
                 body = self.page_site(s, ms.group(1), method, f)
+            elif path == "/nets":
+                body = self.page_nets(s, method, f)
+            elif mn:
+                body = self.page_net(s, mn.group(1), method, f)
             elif path == "/services":
                 body = self.page_services(s)
             elif mt:
@@ -1652,7 +1658,7 @@ class H(http.server.BaseHTTPRequestHandler):
 
     # a string starts a group
     NAV = (T("Мережа"), ("home", "/", "layout-dashboard", T("Огляд")), ("locations", "/locations", "router", T("Локації")),
-           ("keys", "/keys", "key", T("Ключі WG")),
+           ("keys", "/keys", "key", T("Ключі WG")), ("nets", "/nets", "affiliate", T("Мережі")),
            T("Доступ"), ("sites", "/sites", "world", T("Сайти")), ("services", "/services", "plug-connected", T("Сервіси")),
            ("users", "/users", "users", T("Користувачі SSO")), ("apps", "/apps", "apps", T("Застосунки")), ("access", "/access", "lock-access", T("Доступи")),
            ("requests", "/requests", "inbox", T("Запити")),
@@ -3493,6 +3499,309 @@ class H(http.server.BaseHTTPRequestHandler):
             lst = T("<p class=\"muted\">Сервісів ще немає.</p>")
         return self.layout(s, T("Сервіси"), hero, f'<section id="tcp">{ready}{lst}</section>' + self.modal("add-tcp", T("Новий сервіс"), self.svc_form(s)), "services", self.sys_state()[0])
 
+    # -- networks: keys and locations that see each other by rules
+    NET_PRESETS = (("ssh", "SSH (22)"), ("rdp", "RDP (3389)"), ("files", T("Файли (445)")), ("web", T("Сайт (80, 443)")), ("ping", "ping"), ("any", T("усі порти")))
+    PORT_WORDS = {"tcp/22": "SSH 22", "tcp/3389": "RDP 3389", "tcp/445": T("файли 445"), "icmp": "ping"}
+
+    def nets(self):
+        try:
+            return wgj("net", "list")
+        except (RuntimeError, ValueError):
+            return {"ready": True, "networks": [], "joins": []}
+
+    @staticmethod
+    def net_setup_note(v):
+        return "" if v["ready"] else (T("<div class=\"note warn\">Правила ще не діють. Один раз виконайте на VPS через SSH: <span class=\"mono\">sudo wgctl net setup</span>. Команда покаже зміни в брандмауері й попросить підтвердження.</div>"))
+
+    def ports_html(self, ports):
+        if not ports:
+            return f'<span class="pill warn">{T("усі порти")}</span>'
+        if "tcp/3389" in ports:                         # RDP is one thing for people, though it uses both protocols
+            ports = [p for p in ports if p != "udp/3389"]
+        word = lambda p: self.PORT_WORDS.get(p) or p[4:] + ("/udp" if p.startswith("udp") else "")
+        return "".join(f'<span class="pill">{e(word(p))}</span>' for p in ports)
+
+    @staticmethod
+    def net_names(nets):
+        """Every side a rule can have: name -> (title, what it is, address of its page)."""
+        out = {}
+        for x in nets:
+            for m in x["members"]:
+                key = m["kind"] == "key"
+                out[m["name"]] = (m["name"] if key else m["title"], (T("ключ") if m["active"] else T("ключ вимкнено")) if key else T("уся мережа локації"), f'/{"c" if key else "l"}/{m["name"]}')
+                for d in m["devices"]:
+                    out[f'{m["name"]}/{d["name"]}'] = (d["title"], T("пристрій у локації {0}", m["title"]), f'/l/{m["name"]}/{d["name"]}')
+        out["*"] = (T("Усі учасники"), T("кожен у мережі"), "")
+        return out
+
+    def net_rules(self, s, rules, names, back, titles=None):
+        """Rules as rows: who, which way, to whom, ports. titles: names of the networks, for rules between them."""
+        def side(who, net):
+            t, k, href = names.get(who, (who, "", ""))
+            return (f'<div>{f"<a href={chr(34)}{href}{chr(34)}><b>{e(t)}</b></a>" if href else f"<b>{e(t)}</b>"}'
+                    f'<small>{e(k)}{" · " + e(titles.get(net, net)) if titles else ""}</small></div>')
+        rows = ""
+        for r in rules:
+            rows += (f'<div class="nrl">{side(r["from"], r.get("net"))}'
+                     f'<form method="post" action="{back}">{self.csrf(s)}<input type="hidden" name="act" value="turn"><input type="hidden" name="id" value="{r["id"]}"><input type="hidden" name="both" value="{"" if r["both"] else 1}">'
+                     f'<button class="btn" data-size="sm" data-variant="outline" title="{T("Змінити напрямок")}">{T("↔ у два боки") if r["both"] else T("→ в один бік")}</button></form>'
+                     f'{side(r["to"], r.get("to_net"))}<div class="mms">{self.ports_html(r["ports"])}</div>'
+                     f'<form method="post" action="{back}">{self.csrf(s)}<input type="hidden" name="act" value="rule_rm"><input type="hidden" name="id" value="{r["id"]}">'
+                     f'<button class="btn" data-size="sm" data-tone="bad">{T("Видалити")}</button></form></div>')
+        return f'<div class="nrls">{rows}</div>'
+
+    def net_rule_form(self, s, a, b, back, join=""):
+        """a, b: options of the two sides, [(value, words)]."""
+        opts = lambda items: "".join(f'<option value="{e(k)}">{e(t)}</option>' for k, t in items)
+        pid = "j" if join else "r"
+        boxes = "".join(f'<label class="check"><input type="checkbox" name="p" value="{k}">{e(t)}</label>' for k, t in self.NET_PRESETS)
+        return (f'<form method="post" action="{back}">{self.csrf(s)}<input type="hidden" name="act" value="rule">{join}<div class="g2">'
+                f'<div><label class="f" for="{pid}a">{T("Хто підключається")}</label><select id="{pid}a" name="src" required>{opts(a)}</select></div>'
+                f'<div><label class="f" for="{pid}b">{T("До кого")}</label><select id="{pid}b" name="dst" required>{opts(b)}</select></div></div>'
+                f'<fieldset><legend class="f">{T("Порти")}</legend><div class="checks">{boxes}</div></fieldset>'
+                f'<div class="g2"><div><label class="f" for="{pid}p">{T("Інші порти")}</label><input type="text" id="{pid}p" name="ports" maxlength="200" autocomplete="off" placeholder="5432, 53/udp, 8000-8100"></div>'
+                f'<div><label class="f" for="{pid}d">{T("Напрямок")}</label><select id="{pid}d" name="both"><option value="">{T("в один бік")}</option><option value="1">{T("у два боки")}</option></select></div></div>'
+                f'<p class="hint">{T("Напрямок визначає, хто може почати з’єднання. Відповіді проходять завжди.")}</p>'
+                f'<div class="row"><button class="btn" data-tone="add">{T("Додати правило")}</button></div></form>')
+
+    def net_rule_act(self, s, f, net):
+        """The actions both pages have: a new rule, its direction, its removal."""
+        a, rid = f.get("act"), str(f.get("id", ""))
+        if a == "rule":
+            picked = f.get("p") or []
+            ports = ",".join(([picked] if isinstance(picked, str) else list(picked)) + [str(f.get("ports", "")).strip()]).strip(",")
+            src, dst = str(f.get("src", "")), str(f.get("dst", ""))
+            to_net = ""
+            if not net:                                # between networks: each side is "network:member"
+                (net, _, src), (to_net, _, dst) = src.partition(":"), dst.partition(":")
+            if not NAME_RE.match(net) or not NET_SIDE_RE.match(src) or not NET_SIDE_RE.match(dst) or to_net and not NAME_RE.match(to_net):
+                self.flash(s, "bad", T("Виберіть обидві сторони правила"))
+            elif to_net == net:
+                self.flash(s, "bad", T("Обидві сторони в одній мережі: додайте це правило на її сторінці"))
+            elif not ports:
+                self.flash(s, "bad", T("Виберіть хоча б один порт"))
+            else:
+                self.act(s, ["net", "rule", net, src, dst, opt("ports", ports)] + (["--both"] if f.get("both") else []) + ([opt("to-net", to_net)] if to_net else []),
+                         T("Правило додано й уже діє. Якщо в учасника є позначка «оновіть конфіг», оновіть його на пристрої."))
+        elif rid.isdigit() and len(rid) < 10:
+            if a == "turn":
+                self.act(s, ["net", "turn", rid, "both" if f.get("both") else "one"], T("Напрямок змінено"))
+            elif a == "rule_rm":
+                self.act(s, ["net", "unrule", rid], T("Правило видалено, доступ закрито"))
+
+    def page_nets(self, s, method, f):
+        if method == "POST":
+            if f.get("act") == "new":
+                name, who = norm_name(f.get("name", "")), f.get("m") or []
+                who = [who] if isinstance(who, str) else who
+                if not NAME_RE.match(name) or not all(KEY_RE.match(w) for w in who):
+                    self.flash(s, "bad", T("Ім'я мережі: малі латинські літери, цифри, дефіс"))
+                elif self.act(s, ["net", "add", name, opt("title", f.get("title", "")), opt("members", ",".join(who))], T("Мережу {0} створено. Поки немає правил, у ній усе закрито.", name)):
+                    raise Redirect(f"/n/{name}")
+                raise Redirect("/nets#add-net")
+            self.net_rule_act(s, f, "")
+            raise Redirect("/nets#joins")
+        prefetch(("net", "list"), ("list",), ("location", "list"))
+        v = self.nets()
+        nets, joins, titles = v["networks"], v["joins"], {x["name"]: x["title"] for x in v["networks"]}
+        people = {m["name"]: m for x in nets for m in x["members"]}
+        due = [n for n, m in people.items() if m["due"]]
+        cards = ""
+        for x in nets:
+            late = [m for m in x["members"] if m["due"]]
+            n = len(x["rules"])
+            mark = (f'<span class="pill warn">{T("оновіть конфіг: {0}", len(late))}</span>' if late else f'<span class="pill">{T("усе закрито")}</span>' if not n
+                    else f'<span class="pill ok">{T("працює")}</span>' if v["ready"] else f'<span class="pill warn">{T("не діє")}</span>')
+            keys = sum(m["kind"] == "key" for m in x["members"])
+            who = "".join(f'<span class="mm">{e(m["name"] if m["kind"] == "key" else m["title"])}</span>' for m in x["members"][:12]) + (f'<span class="mm">+{len(x["members"]) - 12}</span>' if len(x["members"]) > 12 else "")
+            cards += self.card(f'<a href="/n/{x["name"]}">{e(x["title"])}</a>', T("Локацій: {0}, ключів: {1}, правил: {2}", len(x["members"]) - keys, keys, n),
+                               f'<div class="mms">{who}</div>' if who else f'<p class="muted">{T("Учасників ще немає.")}</p>', mark, "ncard")
+        facts = [(len(nets), T("мереж")), (sum(m["kind"] == "location" for m in people.values()), T("локацій")), (sum(m["kind"] == "key" for m in people.values()), T("ключів")),
+                 (sum(len(x["rules"]) for x in nets) + len(joins), T("правил"))] if nets else None
+        hero = self.hero(T("Мережі"), T("Об’єднують ключі й локації напряму. Учасники бачать одне одного лише за вашими правилами."),
+                         f'<a class="btn" data-tone="add" href="#add-net">{icon("plus")}{T("Нова мережа")}</a>', facts, chip=T("Оновіть конфіг: {0}", len(due)) if due else "", chip_cls="s-warn")
+        body = self.net_setup_note(v) + (f'<div class="ncards">{cards}</div>' if cards else f'<p class="muted">{T("Мереж ще немає. Сайти, сервіси й «Доступи» працюють і без них.")}</p>')
+        body = f"<section>{body}</section>"
+        if len(nets) > 1 or joins:
+            sides = [(f'{x["name"]}:{k}', f'{x["title"]}: {t[0]}') for x in nets for k, t in self.net_names([x]).items()]
+            body += self.group(T("Між мережами"), T("Мережі ізольовані одна від одної, доки тут немає правила."), self.card(
+                T("Правила між мережами"), "", self.net_rules(s, joins, self.net_names(nets), "/nets", titles) if joins else f'<p class="muted">{T("Правил немає.")}</p>',
+                self.go("#join", T("Поєднати мережі"), "add"), cid="joins"), self.modal("join", T("Поєднати мережі"), self.net_rule_form(s, sides, sides[::-1], "/nets", " ")))
+        form = (f'<form method="post" action="/nets">{self.csrf(s)}<input type="hidden" name="act" value="new"><div class="g2">'
+                f'<div><label class="f" for="nt">{T("Назва")}</label><input type="text" id="nt" name="title" maxlength="80" placeholder="{T("Дім і офіс")}"></div>'
+                f'<div><label class="f" for="nn">{T("Ім’я латиницею")}</label><input type="text" id="nn" name="name" required data-name maxlength="31" autocapitalize="none" autocomplete="off" spellcheck="false" '
+                f'pattern="{NAME_PATTERN}" title="{NAME_HINT}" placeholder="home-office"></div></div>{self.net_pick(set())}'
+                f'<div class="row"><button class="btn" data-tone="add">{T("Створити мережу")}</button></div></form>')
+        return self.layout(s, T("Мережі"), hero, body + self.modal("add-net", T("Нова мережа"), form), "nets", self.sys_state()[0])
+
+    def net_pick(self, have):
+        """Boxes with the keys and locations that are not in the network yet."""
+        box = lambda n, t: f'<label class="check"><input type="checkbox" name="m" value="{e(n)}">{e(t)}</label>'
+        locs = "".join(box(l["name"], l["title"]) for l in wgj("location", "list") if l["managed"] and l["name"] not in have)
+        keys = "".join(box(c["name"], c["name"]) for c in wgj("list") if c["status"] != "revoked" and c["name"] not in have)
+        return "".join(f'<fieldset><legend class="f">{t}</legend><div class="checks npick">{x}</div></fieldset>' for t, x in ((T("Локації"), locs), (T("Ключі"), keys)) if x) \
+            or f'<p class="muted">{T("Усі ключі й локації вже в цій мережі.")}</p>'
+
+    @staticmethod
+    def net_map(rules, names, members):
+        """Who may connect to whom: an arrow per rule. Left out when there are too many to read."""
+        import math
+        nodes = [m["name"] for m in members]
+        nodes += sorted({w for r in rules for w in (r["from"], r["to"])} - set(nodes))
+        if not rules or len(nodes) > 12:
+            return ""
+        W, H, bw, bh = 780, 250 if len(nodes) < 4 else 330 if len(nodes) < 7 else 430, 156, 52
+        xy = {n: (W / 2 + (W / 2 - bw / 2 - 6) * math.cos(a), H / 2 + (H / 2 - bh / 2 - 6) * math.sin(a))
+              for i, n in enumerate(nodes) for a in (math.pi + 2 * math.pi * i / len(nodes),)}
+        out = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{T("Хто до кого може підключитися")}"><defs><marker id="nar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z"/></marker></defs>']
+        for r in rules:
+            if r["from"] == r["to"]:
+                continue
+            (x1, y1), (x2, y2) = xy[r["from"]], xy[r["to"]]
+            dx, dy = x2 - x1, y2 - y1
+            k = min((bw / 2 + 5) / max(abs(dx), .01), (bh / 2 + 5) / max(abs(dy), .01))
+            if k < .5:
+                out.append(f'<path class="nl" d="M{x1 + dx * k:.0f} {y1 + dy * k:.0f}L{x2 - dx * k:.0f} {y2 - dy * k:.0f}" marker-end="url(#nar)"{" marker-start=" + chr(34) + "url(#nar)" + chr(34) if r["both"] else ""}/>')
+        cut = lambda t, n: t if len(t) <= n else t[:n - 1] + "…"
+        for n, (x, y) in xy.items():
+            t, k, href = names.get(n, (n, "", ""))
+            k = T("локація") if href.count("/") == 2 and href.startswith("/l/") else k
+            box = (f'<rect class="{"nloc" if href.startswith("/l/") else "nkey"}" x="{x - bw / 2:.0f}" y="{y - bh / 2:.0f}" width="{bw}" height="{bh}" rx="12"/>'
+                   f'<text x="{x:.0f}" y="{y - 3:.0f}">{e(cut(t, 18))}</text><text class="s" x="{x:.0f}" y="{y + 14:.0f}">{e(cut(k, 24))}</text>')
+            out.append(f'<a href="{href}">{box}</a>' if href else box)
+        return f'<div class="nmap">{"".join(out)}</svg></div>'
+
+    def net_how(self, s, m, back):
+        """What to change on a member's device, and the button that says it is done."""
+        done = (f'<form method="post" action="{back}" class="row">{self.csrf(s)}<input type="hidden" name="act" value="done"><input type="hidden" name="who" value="{e(m["name"])}">'
+                f'<button class="btn" data-tone="add">{T("Готово, конфіг оновлено")}</button></form>') if m["due"] else ""
+        line = f'<pre class="code">AllowedIPs = {e(m["allowed"])}</pre>'
+        if m["kind"] == "key":
+            return (f'<p>{T("Відкрийте тунель у застосунку WireGuard, «Редагувати», і замініть один рядок у розділі [Peer]:")}</p>{line}'
+                    f'<p class="hint">{T("Або імпортуйте конфіг заново зі сторінки ключа: там уже новий рядок.")}</p>{done}')
+        return (f'<p>{T("Для MikroTik виконайте в терміналі роутера, увімкнувши Safe Mode. Команди можна запускати повторно.")}</p><pre class="code">{e(m["mikrotik"])}</pre>'
+                f'<details><summary>{T("Інший роутер")}</summary><p>{T("Змініть рядок у розділі [Peer], додайте маршрути до цих мереж через тунель і дозвольте в брандмауері трафік між ними та вашою мережею:")}</p>{line}</details>{done}')
+
+    def page_net(self, s, name, method, f):
+        base = f"/n/{name}"
+        if method == "POST":
+            a, who = f.get("act"), f.get("m") or []
+            who = [w for w in ([who] if isinstance(who, str) else who) if KEY_RE.match(w)]
+            if a == "save":
+                new, ok = norm_name(f.get("name", "") or name), self.act(s, ["net", "set", name, opt("title", f.get("title", ""))], T("Назву змінено"))
+                if ok and new != name:
+                    if not NAME_RE.match(new):
+                        self.flash(s, "bad", T("Ім'я мережі: малі латинські літери, цифри, дефіс"))
+                    elif self.act(s, ["net", "rename", name, new], T("Мережа {0} тепер {1}", name, new)):
+                        raise Redirect(f"/n/{new}")
+            elif a == "join" and who:
+                self.act(s, ["net", "set", name, opt("add", ",".join(who))], T("Додано: {0}. Тепер дайте їм правила.", ", ".join(who)))
+                raise Redirect(base + "#members")
+            elif a == "leave" and who:
+                self.act(s, ["net", "set", name, opt("rm", who[0])], T("{0} більше не в мережі, доступ закрито", who[0]))
+                raise Redirect(base + "#members")
+            elif a == "done" and KEY_RE.match(str(f.get("who", ""))):
+                self.act(s, ["net", "done", f["who"]], T("{0}: конфіг оновлено", f["who"]))
+                raise Redirect(base + "#members")
+            elif a == "delete":
+                if self.act(s, ["net", "rm", name, "--yes"], T("Мережу {0} видалено, доступ за її правилами закрито", name)):
+                    raise Redirect("/nets")
+            else:
+                self.net_rule_act(s, f, name)
+                raise Redirect(base + "#rules")
+            raise Redirect(base)
+        v = self.nets()
+        x = next((n for n in v["networks"] if n["name"] == name), None)
+        if not x:
+            return self.layout(s, name, self.hero(T("Мережу не знайдено")), "", "nets")
+        ms, rules, cs, names = x["members"], x["rules"], self.csrf(s), self.net_names([x])
+        late = [m for m in ms if m["due"]]
+        facts = [(len(ms), T("учасників")), (len(rules), T("правил")), (T("{0} з {1}", len(ms) - len(late), len(ms)), T("конфіги оновлено")), (T("закрито"), T("усе, чого немає в правилах"))]
+        hero = self.hero(x["title"], T("Учасники підключаються одне до одного напряму, за власними адресами. Хаб пропускає лише те, що дозволяють правила."),
+                         f'<a class="btn" data-variant="outline" href="#edit">{T("Змінити назву")}</a>' + self.bform(s, "delete", T("Видалити мережу"), "btn", T("Видалити мережу {0} з усіма правилами? Доступ закриється одразу.", x["title"])), facts,
+                         chip=T("Оновіть конфіг: {0}", len(late)) if late else T("Працює") if rules and v["ready"] else T("Усе закрито"), chip_cls="s-warn" if late else "s-ok" if rules and v["ready"] else "",
+                         crumb=f'<a href="/nets">{T("Мережі")}</a>')
+        sides = [(k, t[0] + (f" ({t[1]})" if k != "*" else "")) for k, t in names.items()] if ms else []
+        pic = self.net_map(rules, names, ms)
+        joins = [r for r in v["joins"] if name in (r["net"], r["to_net"])]
+        out = f"<section>{self.net_setup_note(v)}</section>" if not v["ready"] else ""
+        out += self.group(T("Доступ"), T("Хто, до кого й на яких портах."),
+                          self.card(T("Хто кого бачить"), T("Стрілка показує, хто може почати з’єднання."), pic) if pic else "",
+                          self.card(T("Правила"), T("Усе інше закрито. Натисніть напрямок, щоб його змінити."), self.net_rules(s, rules, names, base) if rules else
+                                    f'<p class="muted">{T("Правил немає: учасники не бачать одне одного.")}</p>', self.go("#add-rule", T("Додати правило"), "add") if len(ms) > 0 else "", cid="rules"),
+                          self.card(T("Правила з іншими мережами"), T("Поєднують цю мережу з іншою."),
+                                    self.net_rules(s, joins, self.net_names(v["networks"]), base, {n["name"]: n["title"] for n in v["networks"]})) if joins else "",
+                          self.modal("add-rule", T("Нове правило"), self.net_rule_form(s, sides, sides[1:] + sides[:1], base)) if sides else "",
+                          self.net_check_card(base, sides) if rules else "")
+        rows = mods = ""
+        for i, m in enumerate(ms):
+            t, k, href = names[m["name"]]
+            mark = (f'<a class="btn" data-size="sm" data-tone="warn" href="#how-{i}">{T("Оновіть конфіг")}</a>' if m["due"] else f'<span class="pill ok">{T("конфіг оновлено")}</span>' if m["active"] else f'<span class="pill">{T("вимкнено")}</span>')
+            odd = "".join(f'<small class="bad">{e(y)}</small>' for y in m["conflicts"] + [T("Зараз сам у локації {0}: його трафік до неї йде через хаб", z) for z in m["inside"]])
+            rows += (f'<div class="nrl nmem"><div><a href="{href}"><b>{e(t)}</b></a><small>{e(k)}</small>{odd}</div><div class="mono">{e(", ".join(m["networks"] or [m["ip"]]))}</div><div>{mark}</div>'
+                     f'<form method="post" action="{base}" data-confirm="{e(T("Прибрати {0} з мережі? Правила з цим учасником видаляться.", t))}">{cs}<input type="hidden" name="act" value="leave"><input type="hidden" name="m" value="{e(m["name"])}">'
+                     f'<button class="btn" data-size="sm" data-tone="bad">{T("Прибрати")}</button></form></div>')
+            if m["due"]:
+                mods += self.modal(f"how-{i}", T("Оновити конфіг: {0}", e(t)), self.net_how(s, m, base))
+        out += self.group(T("Учасники"), T("Ключі й локації. Після першого правила конфіг учасника треба один раз оновити. Учасник може бути і в інших мережах: вони через нього не бачать одна одну."),
+                          self.card(T("Хто в мережі"), "", f'<div class="nrls">{rows}</div>' if rows else f'<p class="muted">{T("Учасників ще немає.")}</p>', self.go("#add-member", T("Додати учасників"), "add"), cid="members"), mods,
+                          self.modal("add-member", T("Додати учасників"), f'<form method="post" action="{base}">{cs}<input type="hidden" name="act" value="join">{self.net_pick({m["name"] for m in ms})}'
+                                     f'<div class="row"><button class="btn" data-tone="add">{T("Додати")}</button></div></form>'),
+                          self.modal("edit", T("Назва мережі"), f'<form method="post" action="{base}">{cs}<input type="hidden" name="act" value="save"><div class="g2">'
+                                     f'<div><label class="f" for="nt">{T("Назва")}</label><input type="text" id="nt" name="title" maxlength="80" value="{e(x["title"])}"></div>'
+                                     f'<div><label class="f" for="nn">{T("Ім’я латиницею")}</label><input type="text" id="nn" name="name" required maxlength="31" autocapitalize="none" autocomplete="off" spellcheck="false" pattern="{NAME_PATTERN}" title="{NAME_HINT}" value="{name}"></div></div>'
+                                     f'<div class="row"><button class="btn">{T("Зберегти")}</button></div></form>'))
+        return self.layout(s, x["title"], hero, out, "nets", "s-warn" if late else "s-ok" if rules else "s-idle")
+
+    def net_check_card(self, base, sides):
+        """Would a connection pass: answered by the same rules the firewall has."""
+        g = lambda k: str((getattr(self, "qs", {}).get(k) or [""])[0])[:60]
+        a, b, port = g("from"), g("to"), g("port")
+        ans = ""
+        if a and b and port:
+            if not NET_SIDE_RE.match(a) or not NET_SIDE_RE.match(b) or "*" in (a, b) or not re.fullmatch(r"[a-z0-9/]{1,12}", port):
+                ans = f'<div class="note bad">{T("Вкажіть двох учасників і один порт, напр. 22, 53/udp або ping")}</div>'
+            else:
+                try:
+                    r = wgj("net", "check", a, b, port)
+                    ans = (f'<div class="note ok"><b>{T("Так, дозволено.")}</b> {T("Правило: {0}", e(r["text"]))}</div>' if r["ok"] else f'<div class="note bad"><b>{T("Ні, закрито.")}</b> {e(r["why"][:1].upper() + r["why"][1:])}.</div>')
+                except (RuntimeError, ValueError) as ex:
+                    ans = f'<div class="note bad">{e(str(ex))}</div>'
+        opts = lambda cur, items: "".join(f'<option value="{e(k)}"{" selected" if k == cur else ""}>{e(t)}</option>' for k, t in items if k != "*")
+        return self.card(T("Перевірити доступ"), T("Чи пройде з’єднання, ще до проби на пристрої."),
+                         f'<form method="get" action="{base}#check" class="nchk"><div><label class="f" for="ca">{T("Звідки")}</label><select id="ca" name="from">{opts(a, sides)}</select></div>'
+                         f'<div><label class="f" for="cb">{T("Куди")}</label><select id="cb" name="to">{opts(b, sides[1:] + sides[:1])}</select></div>'
+                         f'<div><label class="f" for="cp">{T("Порт")}</label><input type="text" id="cp" name="port" required maxlength="12" value="{e(port)}" placeholder="22"></div>'
+                         f'<button class="btn" data-tone="info">{T("Перевірити")}</button></form>{ans}', cid="check")
+
+    def in_net(self, who):
+        return any(m["name"] == who for x in self.nets()["networks"] for m in x["members"])
+
+    def net_group(self, s, who):
+        """On the page of a key or a location: its networks and what they give it."""
+        v = self.nets()
+        mine = [x for x in v["networks"] if any(m["name"] == who for m in x["members"])]
+        if not mine:
+            return ""
+        names, cards, me = self.net_names(v["networks"]), "", None
+        ours = lambda w: w == "*" or w.split("/")[0] == who
+        for x in mine:
+            me = next(m for m in x["members"] if m["name"] == who)
+            rules = [r for r in x["rules"] if ours(r["from"]) or ours(r["to"])]
+            rules += [r for r in v["joins"] if r["net"] == x["name"] and ours(r["from"]) or r["to_net"] == x["name"] and ours(r["to"])]
+            rows = ""
+            for r in rules:
+                out, inn = (ours(r["from"]), ours(r["to"])) if not r.get("net") else (r["net"] == x["name"] and ours(r["from"]), r["to_net"] == x["name"] and ours(r["to"]))
+                for yes, label, other in ((out or inn and r["both"], T("Може до"), r["to"] if out else r["from"]),
+                                          (inn or out and r["both"], T("До нього може"), r["from"] if inn else r["to"])):
+                    if yes:
+                        rows += f'<div class="ln"><span class="when">{label}</span><span>{e(names.get(other, (other,))[0])}</span><span class="mms">{self.ports_html(r["ports"])}</span></div>'
+            cards += self.card(e(x["title"]), "", f'<div class="lines">{rows}</div>' if rows else f'<p class="muted">{T("Правил для нього немає: усе закрито.")}</p>', self.go(f'/n/{x["name"]}', T("Відкрити мережу")))
+        if me["due"]:
+            cards += self.card(T("Конфіг для мереж"), T("Конфіг на пристрої ще не знає адрес цієї мережі."), "", self.go("#net-how", T("Оновити"), "warn")) + \
+                self.modal("net-how", T("Оновити конфіг: {0}", e(names[who][0])), self.net_how(s, me, f'/n/{mine[0]["name"]}'))
+        return self.group(T("Мережі"), T("Прямий доступ до інших ключів і локацій."), cards)
+
     # -- access (2.0): who may reach what, on one page
     ACCESS_TABS = (("keys", T("Ключі й локації")), ("users", T("Користувачі SSO")), ("check", T("Перевірити доступ")))
 
@@ -3972,13 +4281,14 @@ class H(http.server.BaseHTTPRequestHandler):
         out += [{"t": t, "u": u, "k": T("налаштування")} for u, t in self.SETTINGS_TABS]
         out.append({"t": T("Видати ключ"), "u": "/keys#new", "k": T("дія")})
         out.append({"t": T("Оновлення wgctl"), "u": "/update", "k": T("налаштування")})
-        prefetch(("list",), ("site", "list"), ("location", "list"), ("tcp", "list"), ("sso", "user", "list"), ("sso", "oidc"))
+        prefetch(("list",), ("site", "list"), ("location", "list"), ("tcp", "list"), ("net", "list"), ("sso", "user", "list"), ("sso", "oidc"))
         for args, conv in ((("list",), lambda x: [{"t": c["name"], "u": f"/c/{c['name']}", "k": T("ключ"), "d": c.get("note") or ""}
                                                 for c in x if c["status"] != "revoked"]),
                            (("site", "list"), lambda x: [{"t": c["name"], "u": f"/s/{c['name']}", "k": T("сайт"), "d": c.get("host", "")} for c in x]),
                            (("location", "list"), lambda x: [{"t": c.get("title") or c["name"], "u": f"/l/{c['name']}", "k": T("локація")} for c in x]
                             + [{"t": v["title"], "u": f"/l/{c['name']}/{v['name']}", "k": T("пристрій локації")} for c in x for v in c.get("devices") or []]),
                            (("tcp", "list"), lambda x: [{"t": c["name"], "u": f"/t/{c['name']}", "k": T("сервіс")} for c in x["services"]]),
+                           (("net", "list"), lambda x: [{"t": c["title"], "u": f"/n/{c['name']}", "k": T("мережа")} for c in x["networks"]]),
                            (("sso", "user", "list"), lambda x: [{"t": c["display"], "u": f"/users/{c['name']}", "k": T("користувач"), "d": c["name"]} for c in x]),
                            (("sso", "oidc"), lambda x: [{"t": c["name"], "u": f"/apps/{c['id']}", "k": T("застосунок"), "d": c["id"]} for c in x["clients"]])):
             try:
@@ -4102,7 +4412,7 @@ class H(http.server.BaseHTTPRequestHandler):
         parts = [self.key_note(c)] if live else []
         parts.append(self.key_device(s, c, place_, log))
         if live:
-            parts += [self.key_rights(s, c), *([] if c.get("guest") else [self.key_notify(s, c)]), self.key_itself(s, c)]
+            parts += [self.key_rights(s, c), self.net_group(s, name), *([] if c.get("guest") else [self.key_notify(s, c)]), self.key_itself(s, c)]
         return self.layout(s, name, hero, "".join(parts), "keys", state)
 
     OWN_KEY = T("Ви зараз підключені цим ключем: після цього панель на цьому пристрої не відкриється.")
@@ -4368,6 +4678,7 @@ class H(http.server.BaseHTTPRequestHandler):
             rows.append(
                 f'<tr data-href="/l/{l["name"]}"><td data-down="{e(bad)}"><a href="/l/{l["name"]}"><b>{e(l["title"])}</b></a><small class="mono">{e(l["name"])}</small>'
                 + (f'<small>{e(l["note"])}</small>' if l.get("note") else "")
+                + "".join(f'<small class="bad">{e(x)}</small>' for x in l["conflicts"])
                 + "</td>"
                 f'<td data-s="{("bad", "warn", "idle", "off", "ok").index(cls) if cls in ("bad", "warn", "idle", "off", "ok") else 9}"><span class="pill {cls if cls != "idle" else ""}">{e(text)}</span><small>{e(when)}</small></td>'
                 f'<td><dl class="adr">{adr}</dl></td>'
@@ -4515,6 +4826,11 @@ class H(http.server.BaseHTTPRequestHandler):
         hero = self.hero(l["title"], (f"{e(note)}. " if note else "") + (T("Мережа за роутером: {0}.", e(nets)) if nets else T("Мережі за роутером не задано.")), "", facts,
                          chip=text[:1].upper() + text[1:], crumb=f'<a href="/locations">{T("Локації")}</a>')
 
+        notes = "".join(f'<div class="note bad">{e(x)}. {T("Частина адрес недоступна або веде не туди. Змініть мережу на роутері й тут.")}</div>' for x in l["conflicts"])
+        if l["common"]:
+            notes += f'<div class="note">{T("Мережу {0} має багато роутерів. Якщо ноутбук із доступом до цієї локації опиниться в чужому Wi-Fi з такими самими адресами, вони сплутаються. Надійніше змінити її на рідкіснішу.", e(", ".join(l["common"])))}</div>' if self.in_net(name) else ""
+        notes = f"<section>{notes}</section>" if notes else ""
+
         # what is in the network
         marks = "".join(f'<a class="mm {self.item_cls(x)}{" svc" if x.get("svc") else ""}" href="{item_href(x)}">{e(x["name"])}</a>' for x in hosted)
         h = self.hist(f"loc:{name}")
@@ -4563,7 +4879,7 @@ class H(http.server.BaseHTTPRequestHandler):
         else:
             fmts = T("<button class=\"btn\" data-tone=\"info\" name=\"fmt\" value=\"mikrotik\">MikroTik</button><button class=\"btn\" data-tone=\"info\" data-variant=\"outline\" name=\"fmt\" value=\"openwrt\">OpenWrt</button><button class=\"btn\" data-tone=\"info\" data-variant=\"outline\" name=\"fmt\" value=\"wg\">Файл WireGuard</button></form>")
             form = f'<form method="post" action="/l/{name}/conf" class="row">{cs}'
-            wall = T("Після підключення налаштуйте брандмауер роутера: з тунелю пускати лише {0} і лише на потрібні порти. Докладно в документації, розділ «Локації».", HUB_IP)
+            wall = T("Команди для MikroTik налаштовують і тунель, і брандмауер. На іншому роутері брандмауер налаштуйте самі: з тунелю пускати лише {0} і лише на потрібні порти, див. документацію, розділ «Локації».", HUB_IP)
             if not l["has_conf"]:
                 router.append(self.card(T("Конфіг роутера"), "", T("<p class=\"muted\">Конфіг роутера не збережено. «Нові ключі для роутера» нижче створять новий.</p>")))
             elif self.loc_grace(s, name):
@@ -4572,6 +4888,11 @@ class H(http.server.BaseHTTPRequestHandler):
                 router += [self.card(T("Конфіг роутера"), "", f'<p class="muted small">{wall}</p>', self.go("#conf", T("Отримати конфіг"), "info")),
                            self.modal("conf", T("Конфіг роутера"), f'<p class="muted small">{T("Конфіг містить приватний ключ роутера, тому потрібен код із застосунку.")}</p>'
                                  + form + self.code_field("lcc") + fmts)]
+            rc, rules, _ = wg("location", "rules", name)
+            if rc == 0:
+                router += [self.card(T("Брандмауер MikroTik"), T("Оновіть на роутері після нового сайту, сервісу, порту чи правила мережі."), "", self.go("#rules", T("Показати команди"), "info")),
+                           self.modal("rules", T("Брандмауер MikroTik"), f'<p>{T("Увімкніть Safe Mode й вставте все в термінал роутера. Ключів тут немає, запускати повторно можна: старі правила wgctl замінюються.")}</p>'
+                                      f'<div class="row">{self.copy_all(rules)}</div><pre class="code">{e(rules)}</pre>')]
             router.append(self.modal("edit", T("Назви й мережі"), T("<form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"lt\">Назва</label><input type=\"text\" id=\"lt\" name=\"title\" maxlength=\"80\" value=\"{1}\"></div>\n<div><label class=\"f\" for=\"lna\">Ім'я латиницею</label><input type=\"text\" id=\"lna\" name=\"name\" required data-name maxlength=\"31\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" pattern=\"{5}\" value=\"{6}\"></div></div>\n<label class=\"f\" for=\"lno\">Опис</label><input type=\"text\" id=\"lno\" name=\"note\" maxlength=\"80\" value=\"{2}\">\n<p class=\"hint\">Ім'я латиницею видно в адресі сторінки, журналі й командах wgctl. Ключі, адреса й доступи після перейменування ті самі.</p>\n<label class=\"f\" for=\"lnet\">Мережі за роутером (через кому)</label><input type=\"text\" id=\"lnet\" name=\"networks\" value=\"{3}\">\n<p class=\"hint\">Зміна мереж потребує коду із застосунку.</p>\n<div class=\"row\">{4}<button class=\"btn\">Зберегти</button></div></form>",
                                                                        cs, e(l["title"]), e(note), e(nets), self.code_field("lsc"), NAME_PATTERN, name)))
             sure = (T("Створити нові ключі? Роутер утратить зв'язок, доки ви не налаштуєте на ньому новий конфіг."), T("Видалити локацію {0}? Хаб утратить зв'язок з її мережами.", l["title"]))
@@ -4580,7 +4901,7 @@ class H(http.server.BaseHTTPRequestHandler):
             for cid, act, words, tone, ask in (("reissue", "reissue", T("Нові ключі для роутера"), "warn", sure[0]), ("remove", "rm", T("Видалити локацію"), "bad", sure[1])):
                 router.append(self.modal(cid, words, f'<p>{e(ask)}</p><form method="post" class="row">{cs}{self.code_field("c-" + cid, True)}'
                                                 f'<button class="btn" data-tone="{tone}" name="act" value="{act}">{words}</button></form>'))
-        parts = [inside, rights, self.group(T("Роутер"), T("Назви, адреси, конфіг і ключі самого роутера."), *router)]
+        parts = [notes, inside, rights, self.net_group(s, name), self.group(T("Роутер"), T("Назви, адреси, конфіг і ключі самого роутера."), *router)]
         state = {"ok": "s-ok", "warn": "s-warn", "bad": "s-bad"}.get(cls, "s-idle")
         return self.layout(s, l["title"], hero, "".join(parts), "locations", state)
 
@@ -4827,6 +5148,10 @@ class H(http.server.BaseHTTPRequestHandler):
         l = next((x for x in wgj("location", "list") if x["name"] == loc), None)
         return l, next((d for d in (l or {}).get("devices") or [] if d["name"] == dev), None)
 
+    @staticmethod
+    def copy_all(text):
+        return f'<button type="button" class="btn only-js" data-size="sm" data-variant="outline" data-copy="{e(text)}" data-done="{T("Скопійовано")}">{T("Копіювати")}</button>'
+
     def location_conf(self, s, name, f):
         """Router config holds the router's private key: POST only, TOTP code (or just created), logged."""
         fmt = f.get("fmt", "")
@@ -4847,7 +5172,13 @@ class H(http.server.BaseHTTPRequestHandler):
         hero = self.hero(T("Конфіг роутера: {0}", what),
                          T("Вставте ці команди в термінал роутера. Вони містять приватний ключ: не пересилайте їх і закрийте сторінку після налаштування."),
                          T("<a class=\"btn\" href=\"/l/{0}\">Готово</a>", name), crumb=f'<a href="/locations">{T("Локації")}</a> / <a href="/l/{name}">{e(name)}</a>')
-        body = f'<section><div class="panel"><pre class="code">{e(out)}</pre></div></section>'
+        steps = [T("Зробіть резервну копію: <code>/system backup save name=before-wgctl</code>"),
+                 T("Відкрийте <b>New Terminal</b> у WinBox і ввімкніть <b>Safe Mode</b>: якщо зв'язок із роутером обірветься, він сам поверне все назад."),
+                 T("Скопіюйте команди нижче й вставте всі разом. Вони створюють тунель і пускають із нього лише те, що потрібно сайтам, сервісам і мережам. Запускати повторно можна."),
+                 T("Перевірте, що в <b>IP → Firewall</b> з'явилися два правила drop із коментарем wgctl, а WinBox працює. Потім вимкніть Safe Mode, щоб зберегти зміни."),
+                 T("Поверніться до локації: за хвилину її стан стане «На зв'язку».")] if fmt == "mikrotik" else []
+        body = (f'<section>{"<div class=panel><ol class=steps>" + "".join(f"<li><p>{x}</p></li>" for x in steps) + "</ol></div>" if steps else ""}'
+                f'<div class="panel"><div class="row">{self.copy_all(out)}</div><pre class="code">{e(out)}</pre></div></section>')
         return self.send(200, self.layout(s, T("Конфіг роутера"), hero, body, "locations"))
 
     # -- issuing

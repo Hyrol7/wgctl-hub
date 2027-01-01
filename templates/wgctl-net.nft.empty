@@ -1,0 +1,5 @@
+# Managed by wgctl (wgctl net ...). Empty until the first rule of a network is added.
+table inet filter {
+    chain wgctl_net {
+    }
+}

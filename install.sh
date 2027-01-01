@@ -239,6 +239,7 @@ else
     grep -q '/' /etc/nftables.d/cloudflare.nft.new || die "could not download the Cloudflare ranges"
     mv /etc/nftables.d/cloudflare.nft.new /etc/nftables.d/cloudflare.nft
     [ -e /etc/nftables.d/wgctl-tcp.nft ] || install -m 0644 "$SRC/templates/wgctl-tcp.nft.empty" /etc/nftables.d/wgctl-tcp.nft
+    [ -e /etc/nftables.d/wgctl-net.nft ] || install -m 0644 "$SRC/templates/wgctl-net.nft.empty" /etc/nftables.d/wgctl-net.nft
     sed -e "s|@WAN@|$WAN|g" -e "s|@CLIENTS@|$CLIENTS|g" -e "s|@LOCATIONS@|$LOCATIONS|g" \
         -e "s|@SSH_PORT@|$SSH_PORT|g" -e "s|@WG_PORT@|$WG_PORT|g" -e "s|@IFACE@|$IFACE|g" \
         "$SRC/templates/nftables.conf.in" > /etc/nftables.conf.new

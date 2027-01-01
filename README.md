@@ -29,7 +29,7 @@ The project is called **wgctl-hub**; the commands on the server are `wgctl` (Wir
                                  └─ only for keys allowed ─► reverse proxy ─► 192.168.1.10:5000
 ```
 
-The hub never forwards packets between interfaces (`forward` policy is `drop`). A client talks only to Caddy on `10.77.0.1`; Caddy checks the client's VPN address against the site's allow-list and proxies the request to the home network through the router's tunnel. The router accepts from the tunnel only the hub's address and only the ports you allow.
+By default the hub forwards no packets (`forward` policy is `drop`); the one exception is what you allow by the rules of [networks](docs/en/networks.md) between keys and locations. A client talks only to Caddy on `10.77.0.1`; Caddy checks the client's VPN address against the site's allow-list and proxies the request to the home network through the router's tunnel. The router accepts from the tunnel only the hub's address and only the ports you allow.
 
 Details: [architecture and security model](docs/en/security.md).
 
@@ -59,7 +59,7 @@ sudo wgctl backup init
 
 Locations are your own list: a home, an office, a summer house — any router that speaks WireGuard. Each one gets a ready config for MikroTik, OpenWrt or a plain WireGuard file, from the CLI or the **Locations** page of the panel.
 
-Full guide: [installation](docs/en/install.md) · [locations and routers](docs/en/locations.md) · [everyday use](docs/en/usage.md) · [TCP services](docs/en/tcp-services.md) · [Signal](docs/en/signal.md) · [backups](docs/en/backups.md) · [single sign-on (SSO)](docs/en/sso.md) · [security](docs/en/security.md) · [updating](docs/en/install.md#updating)
+Full guide: [installation](docs/en/install.md) · [locations and routers](docs/en/locations.md) · [everyday use](docs/en/usage.md) · [TCP services](docs/en/tcp-services.md) · [networks](docs/en/networks.md) · [Signal](docs/en/signal.md) · [backups](docs/en/backups.md) · [single sign-on (SSO)](docs/en/sso.md) · [security](docs/en/security.md) · [updating](docs/en/install.md#updating)
 
 ## Screenshots
 
