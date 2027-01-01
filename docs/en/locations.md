@@ -23,6 +23,8 @@ The router always dials out to the hub (`persistent-keepalive`), so **no ports n
 
 Networks must be private IPv4 ranges that do not overlap the VPN, another location or the VPS's own networks.
 
+**Same addresses.** If two locations have the same network (often `192.168.1.0/24`), the hub refuses and suggests a free one: change the network on one of the routers, or give only the addresses you need, e.g. `192.168.1.20/32`, if they do not repeat. If a clash appears later (e.g. Docker with such a network was added on the VPS), the page of the location and `wgctl location list` show it.
+
 | Command | What it does |
 |---|---|
 | `wgctl location list` | all locations with their state |
@@ -42,32 +44,32 @@ Before any change: make a backup and turn on **Safe Mode** (Ctrl+X in the termin
 /system backup save name=before-wgctl
 ```
 
-### 1. Tunnel
+### 1. Tunnel and firewall
 
-Paste the three commands that `wgctl location add` printed (`/interface wireguard add …`, `/interface wireguard peers add …`, `/ip address add …`). Check:
+Paste into the router's terminal all the commands that `wgctl location add` or the config page of the panel showed. They are safe to run again. They:
+
+- create the interface `wg-hub` with a key, an address and the hub as the only peer;
+- close the router itself from the tunnel (`wgctl: no router management from the tunnel`);
+- let the hub reach only the addresses and ports of your sites and [TCP services](tcp-services.md), and the members of [networks](networks.md) only the network of the location;
+- drop the rest from the tunnel (`wgctl: nothing else from the tunnel`).
+
+Check:
 
 ```
 /interface wireguard peers print detail
 ```
 
-`last-handshake` should be a few seconds; on the hub `sudo wgctl status` shows `Location home  normal`.
+`last-handshake` should be a few seconds; on the hub `sudo wgctl status` shows the location as fine. Turn Safe Mode off (Ctrl+X again) only after you have checked that WinBox/SSH to the router works.
 
-### 2. Firewall: only the hub, only the ports you need
+### 2. After a new site, service or network rule
 
-The tunnel must not give access to the router itself or to anything you did not choose. Add three rules and move them **above** the default `defconf` rules (right after "accept established,related"):
+The router lets in only the ports it knows, so update its firewall. There are no keys in these commands:
 
-```
-/ip firewall filter
-add chain=input in-interface=wg-hub action=drop comment="wgctl: no router management from the tunnel"
-add chain=forward in-interface=wg-hub src-address=10.77.0.1 dst-address=192.168.1.0/24 protocol=tcp dst-port=80,443,5000 action=accept comment="wgctl: hub to allowed services"
-add chain=forward in-interface=wg-hub action=drop comment="wgctl: nothing else from the tunnel"
-/ip firewall filter print
-/ip firewall filter move [find comment~"wgctl"] destination=1
+```bash
+sudo wgctl location rules home
 ```
 
-List in `dst-port` exactly the ports your sites and [TCP services](tcp-services.md) use (for example `80,443,5000,22,3389`). When you add a site on a new port, extend this rule.
-
-Leave Safe Mode (Ctrl+X again) only after checking that WinBox/SSH to the router still works and a site opens through the VPN.
+The same in the panel: the page of the location → *MikroTik firewall* → *Show commands*. Old rules with the comments `wgctl: …` are replaced, other rules of the router do not change.
 
 ### 3. Optional: devices with their own firewall
 

@@ -7,6 +7,10 @@
   until a rule joins them. A map of who sees whom and a check "would this connection pass" are on the page of a network.
 - Hubs installed earlier need `sudo wgctl net setup` once (it shows the firewall changes and asks). Nothing changes for keys and locations outside networks.
 - Members need a one-time config change; the panel shows the exact line for a key and ready commands for a MikroTik router.
+- A location's MikroTik is set up in one paste: the tunnel and a firewall that lets in only what your sites, services and networks need.
+  `wgctl location rules` and the page of the location give the firewall again, without keys, after a new site or rule.
+- Clashing addresses: a refusal names a free network to use, later clashes (Docker on the VPS, a peer added by hand) show on the page of the location,
+  very common networks and a key that is inside the location it connects to get a warning.
 - Security: forwarding is on only inside the tunnel and only while some rule exists; a deleted rule or a disabled key cuts open connections at once.
 
 ## 1.28.2

@@ -2419,7 +2419,7 @@ def cmd_set(a):
         if role and role != c["role"]:
             if c.get("guest_until") and role != "client":
                 die(T("Гостьовий ключ завжди має роль клієнт"))
-            new_sites = parse_sites(st, a.sites) if a.sites is not None else c.get("sites")
+            new_sites = (parse_sites(st, a.sites) or []) if a.sites is not None else c.get("sites")
             if new_sites == "*" and role != "admin":
                 die(T("У {0} зараз «усі сайти». Для ролі {1} задайте список: --role {2} --sites сайт1,сайт2 (або none)", a.name, ROLE_UA[role], role))
             c["role"], c["admin"] = role, role == "admin"
@@ -2430,7 +2430,7 @@ def cmd_set(a):
             if a.admin is not None:
                 msgs.append(T("адмін: {0}", T("так") if c['admin'] else T("ні")))
         if a.sites is not None:
-            new = parse_sites(st, a.sites)
+            new = parse_sites(st, a.sites) or []           # --sites "": none
             if new == "*" and c.get("sites") != "*":
                 check_all_sites(c["role"], new)
             if not (new == "*" and c.get("sites") == "*"):
@@ -8856,7 +8856,7 @@ AUDIT = {
     "cloudflare": (T("Змінено налаштування Cloudflare"), "system"), "geo update": (T("Оновлено бази геолокації"), "system"),
     "panel": (T("Змінено стан вебпанелі"), "security"), "ssh": (T("Змінено доступ SSH"), "security"), "access apply": (T("Змінено доступи"), "access"),
     "site": (T("Змінено сайт"), "access"), "tcp": (T("Змінено TCP-сервіс"), "access"), "net": (T("Змінено мережу"), "access"), "net conf": ("", ""), "location": (T("Змінено локацію"), "access"),
-    "location conf": (T("Показано конфіг роутера"), "security"), "location device-conf": ("", ""), "location device-check": ("", ""),
+    "location conf": (T("Показано конфіг роутера"), "security"), "location device-conf": ("", ""), "location rules": ("", ""), "location device-check": ("", ""),
     "sso": (T("Змінено налаштування SSO"), "system"), "sso user": (T("Змінено користувача SSO"), "access"),
     "sso oidc": (T("Змінено застосунок SSO"), "access"), "notify": (T("Змінено налаштування сповіщень"), "system"),
     "notify test": (T("Надіслано пробне сповіщення"), "system"), "notify flush": ("", ""), "notify show": ("", ""), "notify groups": ("", ""),
@@ -9150,7 +9150,7 @@ def net_dropin():
     """Forwarding for the tunnel after a restart, and only when the firewall is in place: otherwise it stays off."""
     return ("[Unit]\nAfter=nftables.service\n\n[Service]\n"
             f"ExecStartPost=-/bin/sh -c 'nft list chain inet filter forward | grep -q \"policy drop\" && "
-            f"nft list chain inet filter forward | grep -q \"{NET_JUMP}\" && echo 1 > /proc/sys/net/ipv4/conf/{IFACE}/forwarding'\n")
+            f"nft list chain inet filter forward | grep -q \"{NET_JUMP}\" && for i in all {IFACE}; do echo 0 > /proc/sys/net/ipv4/conf/$$i/send_redirects; done && echo 1 > /proc/sys/net/ipv4/conf/{IFACE}/forwarding'\n")
 
 
 def net_forwarding(on):
@@ -9167,6 +9167,13 @@ def net_forwarding(on):
         return
     if on != had:
         run(["systemctl", "daemon-reload"], check=False)
+    if on:                                      # in and out through one interface: the kernel would tell peers to go round the hub
+        for i in ("all", IFACE):
+            try:
+                with open(P(f"/proc/sys/net/ipv4/conf/{i}/send_redirects"), "w") as f:
+                    f.write("0")
+            except OSError:
+                pass
     try:
         with open(NET_FORWARD, "r+") as f:
             if f.read().strip() != str(int(on)):
@@ -9531,8 +9538,20 @@ def cmd_net_check(a):
         print(T("Ні, закрито: {0}", got["why"]))
 
 
+def net_inside(st, links):
+    """{key: locations it is in right now}: the same outside address as the location's router, and a rule connects them.
+    Its local traffic then takes the way through the hub."""
+    peers = dump()
+    at = lambda x: ((peers.get(x.get("pubkey", "")) or {}).get("endpoint") or "").rsplit(":", 1)[0]
+    live = lambda x: now() - (peers.get(x.get("pubkey", "")) or {}).get("hs", 0) < LOCATION_DOWN_SEC
+    homes = {n: at(l) for n, l in st["locations"].items() if live(l)}
+    return {n: got for n, c in st["clients"].items() if c["status"] == "active" and live(c) and at(c) not in ("", "(none)")
+            and (got := sorted(h for h, ip in homes.items() if ip == at(c) and h in links.get(n, ())))}
+
+
 def nets_view(st):
     links = net_links(st)
+    inside, clash = net_inside(st, links), location_conflicts(st)
     members = lambda x: [{"name": n, "kind": "key" if n in st["clients"] else "location",
                           "title": (st["clients"].get(n) or {}).get("note") or (st["locations"].get(n) or {}).get("title") or n,
                           "ip": (st["clients"].get(n) or st["locations"].get(n) or {}).get("ip", ""),
@@ -9541,6 +9560,7 @@ def nets_view(st):
                           "devices": [{"name": d, "title": v.get("title") or d, "ip": v["ip"], "verified": bool(v.get("verified"))}
                                       for d, v in sorted((st["locations"].get(n) or {}).get("devices", {}).items())],
                           "due": (due := net_conf_due(st, n, links)), "allowed": net_allowed(st, n, links),
+                          "inside": [(st["locations"][h].get("title") or h) for h in inside.get(n, [])], "conflicts": clash.get(n, []),
                           "mikrotik": mikrotik_net(st, n) if due and n in st["locations"] else ""} for n in x["members"]]
     return {"ready": net_ready(), "networks": [{"name": n, **x, "members": members(x)} for n, x in sorted(st.get("networks", {}).items())],
             "joins": [r for r, a, b in net_all_rules(st) if a != b]}
@@ -9601,13 +9621,59 @@ def router_conf(priv, ip, psk, allowed=f"{HUB_IP}/32"):
             "PersistentKeepalive = 25\n")
 
 
-def mikrotik_snippet(priv, ip, psk, allowed=f"{HUB_IP}/32"):
+def mikrotik_snippet(priv, ip, psk, allowed=f"{HUB_IP}/32", rules=""):
+    """Everything for a MikroTik in one paste. Safe to run again: the tunnel is set, not added twice. The firewall comes before the
+    peer, so the router is never reachable from a tunnel without rules."""
     host, port = ENDPOINT.rsplit(":", 1)
     nets = allowed.replace(" ", "")
-    return (f'/interface wireguard add name=wg-hub listen-port=13231 private-key="{priv}" comment="{BRAND}"\n'
+    return (f':if ([:len [/interface wireguard find name=wg-hub]] = 0) do={{/interface wireguard add name=wg-hub listen-port={MT_PORT} comment="{BRAND}"}}\n'
+            f'/interface wireguard set [find name=wg-hub] private-key="{priv}"\n'
+            "/interface wireguard peers remove [find interface=wg-hub]\n"
+            "/ip address remove [find interface=wg-hub]\n"
+            f"{rules}"
+            f"/ip address add address={ip}/24 interface=wg-hub\n"
             f'/interface wireguard peers add interface=wg-hub public-key="{server_pubkey()}" preshared-key="{psk}" '
-            f'endpoint-address={host} endpoint-port={port} allowed-address={nets} persistent-keepalive=25s\n'
-            f"/ip address add address={ip}/24 interface=wg-hub\n")
+            f"endpoint-address={host} endpoint-port={port} allowed-address={nets} persistent-keepalive=25s\n")
+
+
+MT_PORT = 13299                                 # not 13231: RouterOS gives that one to the first WireGuard of its own
+MT_DROP = (("input", "wgctl: no router management from the tunnel"), ("forward", "wgctl: nothing else from the tunnel"))
+
+
+def location_targets(st, name):
+    """What the hub itself opens in a location: {address: TCP ports of sites and services}."""
+    out, nets = {}, st["locations"][name].get("networks", [])
+    for s in list(st["sites"].values()) + list(st.get("services", {}).values()):
+        m = re.match(r"^(https?)://(\d+\.\d+\.\d+\.\d+)(?::(\d+))?", s.get("backend", ""))
+        ip, port = (m.group(2), int(m.group(3) or (443 if m.group(1) == "https" else 80))) if m else (s.get("target", ""), int(s.get("target_port") or 0))
+        if ip and port and in_networks(ip, nets):
+            out.setdefault(ip, set()).add(port)
+    return out
+
+
+def mikrotik_rules(st, name):
+    """The firewall of a location's MikroTik, without any secret. New connections from the tunnel: only what sites, services and
+    networks need. Every line goes to the top and the two "drop" lines are added first and only once, so they end up below."""
+    l, top = st["locations"][name], "place-before=([find chain={0} dynamic=no]->0)"
+    out = [f':if ([:len [/ip firewall filter find comment="{c}"]] = 0) do={{/ip firewall filter add chain={chain} action=drop in-interface=wg-hub '
+           f'connection-state=new,invalid,untracked {place}comment="{c}"}}' for chain, c in MT_DROP
+           for place in (top.format(chain) + " ", "")]           # the second try is for a router without any rules: nothing to be placed before
+    allow = f'/ip firewall filter add chain=forward action=accept in-interface=wg-hub src-address={HUB_IP} '
+    out.append('/ip firewall filter remove [find comment="wgctl: hub to allowed services"]')
+    for ip, ports in sorted(location_targets(st, name).items(), key=lambda x: ip_key(x[0])):
+        ports = sorted(ports)
+        for k in range(0, len(ports), 15):                  # RouterOS takes at most 15 ports in one rule
+            out.append(f'{allow}dst-address={ip} protocol=tcp dst-port={",".join(map(str, ports[k:k + 15]))} {top.format("forward")} comment="wgctl: hub to allowed services"')
+    wake = sorted({d["ip"] for d in l.get("devices", {}).values() if d.get("mac")}, key=ip_key)
+    if l.get("wake_ip") and wake:
+        out.append('/ip firewall filter remove [find comment~"^wgctl: (wake|is [0-9.]+ awake)\\$"]')
+        out.append(f'{allow}dst-address={l["wake_ip"]} protocol=udp dst-port=9 {top.format("forward")} comment="wgctl: wake"')
+        out += [f'{allow}dst-address={ip} protocol=icmp {top.format("forward")} comment="wgctl: is {ip} awake"' for ip in wake]
+    if l.get("sites") or l.get("panel") or any(name in svc_places(st, sv) for sv in st.get("services", {}).values()):
+        c = "wgctl: LAN to hub sites"
+        out.append(f':if ([:len [/ip firewall nat find comment="{c}"]] = 0) do={{/ip firewall nat add chain=srcnat action=masquerade '
+                   f'out-interface=wg-hub dst-address={HUB_IP} comment="{c}"}}')
+    return "\n".join(out) + "\n" + (mikrotik_net(st, name) if net_routes(st, name) else "")
 
 
 def openwrt_snippet(priv, ip, psk, allowed=f"{HUB_IP}/32"):
@@ -9626,6 +9692,11 @@ def openwrt_snippet(priv, ip, psk, allowed=f"{HUB_IP}/32"):
             "uci set network.@wireguard_wghub[-1].persistent_keepalive='25'\n"
             "uci commit network\n"
             "/etc/init.d/network reload\n")
+
+
+def router_text(st, name, fmt, priv, ip, psk):
+    allowed = net_allowed(st, name)
+    return mikrotik_snippet(priv, ip, psk, allowed, mikrotik_rules(st, name)) if fmt == "mikrotik" else ROUTER_FORMATS[fmt](priv, ip, psk, allowed)
 
 
 ROUTER_FORMATS = {"wg": router_conf, "mikrotik": mikrotik_snippet, "openwrt": openwrt_snippet}
@@ -9660,6 +9731,46 @@ def host_networks():
     return out
 
 
+def free_network(st):
+    """An uncommon /24 that nothing here uses: what to renumber a router to."""
+    busy = [_NETW] + host_networks() + [ipaddress.ip_network(n, strict=False) for l in st["locations"].values() for n in l.get("networks", [])]
+    return next((str(n) for x in range(37, 250) if not any((n := ipaddress.ip_network(f"192.168.{x}.0/24")).overlaps(b) for b in busy)), "")
+
+
+COMMON_NETS = [ipaddress.ip_network(n) for n in ("192.168.0.0/24", "192.168.1.0/24", "192.168.8.0/24", "192.168.31.0/24", "192.168.50.0/24",
+                                                 "192.168.88.0/24", "192.168.100.0/24", "10.0.0.0/24", "172.17.0.0/16")]
+
+
+def common_networks(l):
+    """Networks with the numbers many routers have out of the box: a laptop meets the same ones on a foreign Wi-Fi."""
+    return [n for n in l.get("networks", []) if any(ipaddress.ip_network(n, strict=False).overlaps(c) for c in COMMON_NETS)]
+
+
+def location_conflicts(st):
+    """{location: why its addresses clash}. New clashes are refused when networks are set; these came later: the VPS got another
+    network (Docker, a provider's private one), a peer was added by hand, a backup was restored."""
+    nets = {n: [ipaddress.ip_network(x, strict=False) for x in l.get("networks", [])] for n, l in st["locations"].items()}
+    hosts, out = host_networks() if nets else [], {}
+    for name, mine in nets.items():
+        for n in mine:
+            if n.overlaps(_NETW):
+                out.setdefault(name, []).append(T("Мережа {0} перетинається з VPN ({1})", n, _NETW))
+            for h in hosts:
+                if n.overlaps(h):
+                    out.setdefault(name, []).append(T("Мережа {0} перетинається з мережею самого VPS ({1})", n, h))
+            for other, theirs in nets.items():
+                if other != name and any(n.overlaps(o) for o in theirs):
+                    out.setdefault(name, []).append(T("Мережа {0} перетинається з мережею локації {1}", n, other))
+    return out
+
+
+def location_hint(st, name):
+    common = common_networks(st["locations"][name])
+    if common:
+        print(T("Порада: {0} має багато роутерів. Якщо ноутбук із доступом до цієї локації опиниться в чужому Wi-Fi з такими самими адресами, "
+                "вони сплутаються. Надійніше змінити мережу на роутері, напр. на {1}.", ", ".join(common), free_network(st)))
+
+
 def parse_networks(v, st=None, skip=None):
     """Networks behind the router. They must not overlap the VPN or another location's networks:
     in WireGuard an address leads to one peer only, so a second location would take over the first one's network."""
@@ -9681,19 +9792,20 @@ def parse_networks(v, st=None, skip=None):
             die(T("Мережа {0} перетинається з мережею самого VPS ({1})", x, own))
         for other, l in (st or {}).get("locations", {}).items():
             if other != skip and any(n.overlaps(ipaddress.ip_network(o, strict=False)) for o in l.get("networks", [])):
-                die(T("Мережа {0} перетинається з мережею локації {1}", x, other))
+                die(T("Мережа {0} перетинається з мережею локації {1}: хаб не знав би, до якого роутера слати. Змініть мережу на одному з "
+                      "роутерів, напр. на {2}, або вкажіть лише потрібні адреси (192.168.1.20/32)", x, other, free_network(st)))
         if any(n.overlaps(ipaddress.ip_network(o)) for o in out):
             die(T("Мережа {0} повторюється", x))
         out.append(str(n))
     return out
 
 
-def print_router_conf(name, priv, ip, psk, allowed=f"{HUB_IP}/32"):
+def print_router_conf(st, name, priv, ip, psk):
     print(T("Локація {0}: адреса {1}. Конфіг для роутера: {2}/location-{3}.conf", name, ip, CONF_DIR, name))
-    print(T("\nДля MikroTik (RouterOS 7), команди для терміналу:\n"))
-    print(mikrotik_snippet(priv, ip, psk, allowed))
-    print(T("Інші роутери: wgctl location conf {0} --format wg|openwrt", name))
-    print(T("Далі: правила брандмауера на роутері, див. docs/uk/locations.md"))
+    print(T("\nДля MikroTik (RouterOS 7). Спершу зробіть копію (/system backup save name=before-wgctl) і ввімкніть Safe Mode, потім вставте:\n"))
+    print(router_text(st, name, "mikrotik", priv, ip, psk))
+    print(T("Після нового сайту, сервісу чи правила мережі оновіть брандмауер роутера: wgctl location rules {0}", name))
+    print(T("Інші роутери: wgctl location conf {0} --format wg|openwrt, а правила їхнього брандмауера описано в docs/uk/locations.md", name))
 
 
 def remove_manual_peer(pubkey):
@@ -9931,7 +10043,7 @@ def cmd_device(a):
                 die(T("Спершу закріпіть адресу за пристроєм на роутері (статична оренда DHCP), потім підтвердьте це параметром --pinned"))
             sites = parse_sites(st, a.sites)
             d = {"ip": device_ip(st, a.name, a.ip), "title": clean_note(a.title) or a.device, "admin": False,
-                 "sites": l["sites"] if sites is None else sites, "pinned": now(), "since": now(), "verified": 0, "created": now()}
+                 "sites": (l.get("sites") or []) if sites is None else sites, "pinned": now(), "since": now(), "verified": 0, "created": now()}
             if sites is None and l.get("except"):
                 d["except"] = list(l["except"])
             d["sites"] = d["sites"] if d["sites"] == "*" else list(d["sites"])
@@ -10006,7 +10118,7 @@ def cmd_device(a):
                 d["mac"] = parse_mac(a.mac)
             d.pop("woken", None)
         if a.sites is not None:
-            new = parse_sites(st, a.sites)
+            new = parse_sites(st, a.sites) or []           # --sites "": none
             if not (new == "*" and d.get("sites") == "*"):
                 d.pop("except", None)
             d["sites"] = new
@@ -10028,7 +10140,8 @@ def cmd_location(a):
     if a.lcmd == "list":
         st = load()
         peers = dump()
-        rows = [location_view(n, l, peers) for n, l in st["locations"].items()]
+        clash = location_conflicts(st)
+        rows = [{**location_view(n, l, peers), "conflicts": clash.get(n, []), "common": common_networks(l)} for n, l in st["locations"].items()]
         for r in rows:
             for x, n in [(r, r["name"])] + [(d, f"{r['name']}/{d['name']}") for d in r["devices"]]:
                 x["services"] = [{"name": k, "port": sv["port"]} for k, sv in sorted(st.get("services", {}).items()) if n in svc_places(st, sv)]
@@ -10040,6 +10153,9 @@ def cmd_location(a):
             return
         table([(T("ЛОКАЦІЯ"), T("НАЗВА"), "IP", T("МЕРЕЖІ"), T("СТАН"))] +
               [(r["name"], r["title"], r["ip"], ", ".join(r["networks"]) or "-", r["state"]) for r in rows])
+        for r in rows:
+            for x in r["conflicts"]:
+                print(T("Увага, {0}: {1}", r["name"], x), file=sys.stderr)
         return
     name = a.name
     if not NAME_RE.match(name):
@@ -10049,7 +10165,12 @@ def cmd_location(a):
     if a.lcmd == "conf":
         st = load()
         st["locations"].get(name) or die(T("Локації {0} немає", name))
-        print(ROUTER_FORMATS[a.format](*location_keys(name), net_allowed(st, name)), end="")
+        print(router_text(st, name, a.format, *location_keys(name)), end="")
+        return
+    if a.lcmd == "rules":
+        st = load()
+        st["locations"].get(name) or die(T("Локації {0} немає", name))
+        print(mikrotik_rules(st, name), end="")
         return
     with Lock():
         st = load()
@@ -10067,7 +10188,8 @@ def cmd_location(a):
             apply(st)
             tell("act.do", {"text": T("Додано локацію {0} ({1}, мережі: {2})", name, ip, ', '.join(locs[name]['networks']) or '-')},
                    "access", icon="📍")
-            print_router_conf(name, priv, ip, psk)
+            print_router_conf(st, name, priv, ip, psk)
+            location_hint(st, name)
             return
         l = locs.get(name) or die(T("Локації {0} немає", name))
         if a.lcmd == "rm":
@@ -10121,7 +10243,7 @@ def cmd_location(a):
             save(st)
             apply(st)
             tell("adm.set", {"text": T("Нові ключі для локації {0}: роутер треба налаштувати заново", name)}, "security", level="warning", icon="📍")
-            print_router_conf(name, priv, l["ip"], psk, net_allowed(st, name))
+            print_router_conf(st, name, priv, l["ip"], psk)
         elif a.lcmd == "adopt":
             need_tty(T("Передача локації під керування"))
             if l.get("managed"):
@@ -10151,7 +10273,7 @@ def cmd_location(a):
             if a.note is not None:
                 l["note"] = clean_note(a.note)
             if a.sites is not None:
-                new = parse_sites(st, a.sites)
+                new = parse_sites(st, a.sites) or []           # --sites "": none
                 if not (new == "*" and l.get("sites") == "*"):
                     l.pop("except", None)
                 l["sites"] = new
@@ -10159,6 +10281,8 @@ def cmd_location(a):
             apply(st)
             log(T("EVENT:info Змінено локацію {0}", name))
             print(T("Локацію {0} оновлено", name))
+            if a.networks is not None:
+                location_hint(st, name)
 
 
 # ---- access apply: one batch of access changes from the panel ---------------------------------------------
@@ -10742,7 +10866,7 @@ def temp_over(st, t):
 PANEL_USER = "vpnadmin"
 PANEL_CMDS = {"status", "addresses", "activity", "list", "show", "move", "rename", "log", "conf", "qr", "server", "config", "history", "visits",
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
-PANEL_SUBCMDS = {"update": {"status", "check", "pre", "start", "rollback"}, "location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf", "device-wake", "device-state", "wake-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "list"},
+PANEL_SUBCMDS = {"update": {"status", "check", "pre", "start", "rollback"}, "location": {"add", "set", "rename", "rm", "list", "conf", "rules", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf", "device-wake", "device-state", "wake-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "list"},
              "notify": {"show", "set", "apply", "test", "groups", "create-group"}, "backup": {"run", "status"},
              "net": {"list", "check", "conf", "add", "set", "rename", "rm", "rule", "turn", "unrule", "done"},
              "access": {"apply"}, "request": {"list", "approve", "refuse"}}
@@ -11267,6 +11391,9 @@ def main():
     p = lc.add_parser("conf", help=T("конфіг роутера: wg (файл WireGuard), mikrotik, openwrt"))
     p.add_argument("name")
     p.add_argument("--format", choices=list(ROUTER_FORMATS), default="wg")
+    p.set_defaults(f=cmd_location)
+    p = lc.add_parser("rules", help=T("команди брандмауера для MikroTik локації, без ключів: після нового сайту, сервісу чи правила мережі"))
+    p.add_argument("name")
     p.set_defaults(f=cmd_location)
     p = lc.add_parser("reissue", help=T("нові ключі для роутера; старий конфіг перестає працювати"))
     p.add_argument("name")

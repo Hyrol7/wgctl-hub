@@ -90,6 +90,7 @@ ALLOW = {
     ("site", "check"): Spec(NAME, {"--external": B, **J}),
     ("location", "list"): Spec(opts=J),
     ("location", "conf"): Spec(NAME, {"--format": V}),
+    ("location", "rules"): Spec(NAME),
     ("tcp", "list"): Spec(opts=J),
     ("addresses",): Spec(opts=J),
     ("sso",): Spec(opts=J),                                   # never --backend: the portal address stays SSH-only

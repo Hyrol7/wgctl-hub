@@ -625,7 +625,7 @@ CACHE_SEC = 3
 _cache, _cache_lock = {}, threading.Lock()
 _READ = {"status", "list", "show", "log", "conf", "qr", "server", "config", "history", "visits", "addresses", "activity"}
 _READ2 = {("site", "list"), ("site", "check"), ("notify", "show"), ("notify", "groups"), ("tcp", "list"), ("net", "list"), ("net", "conf"), ("net", "check"), ("request", "list"), ("sso", "--json"), ("sso", "user"), ("sso", "oidc"), ("sso", "online"), ("location", "list"),
-          ("location", "device-conf"), ("location", "device-state"), ("location", "wake-conf"), ("update", "status")}
+          ("location", "device-conf"), ("location", "rules"), ("location", "device-state"), ("location", "wake-conf"), ("update", "status")}
 
 
 def _is_read(args):
@@ -3737,12 +3737,13 @@ class H(http.server.BaseHTTPRequestHandler):
         for i, m in enumerate(ms):
             t, k, href = names[m["name"]]
             mark = (f'<a class="btn" data-size="sm" data-tone="warn" href="#how-{i}">{T("Оновіть конфіг")}</a>' if m["due"] else f'<span class="pill ok">{T("конфіг оновлено")}</span>' if m["active"] else f'<span class="pill">{T("вимкнено")}</span>')
-            rows += (f'<div class="nrl nmem"><div><a href="{href}"><b>{e(t)}</b></a><small>{e(k)}</small></div><div class="mono">{e(", ".join(m["networks"] or [m["ip"]]))}</div><div>{mark}</div>'
+            odd = "".join(f'<small class="bad">{e(y)}</small>' for y in m["conflicts"] + [T("Зараз сам у локації {0}: його трафік до неї йде через хаб", z) for z in m["inside"]])
+            rows += (f'<div class="nrl nmem"><div><a href="{href}"><b>{e(t)}</b></a><small>{e(k)}</small>{odd}</div><div class="mono">{e(", ".join(m["networks"] or [m["ip"]]))}</div><div>{mark}</div>'
                      f'<form method="post" action="{base}" data-confirm="{e(T("Прибрати {0} з мережі? Правила з цим учасником видаляться.", t))}">{cs}<input type="hidden" name="act" value="leave"><input type="hidden" name="m" value="{e(m["name"])}">'
                      f'<button class="btn" data-size="sm" data-tone="bad">{T("Прибрати")}</button></form></div>')
             if m["due"]:
                 mods += self.modal(f"how-{i}", T("Оновити конфіг: {0}", e(t)), self.net_how(s, m, base))
-        out += self.group(T("Учасники"), T("Ключі й локації. Після першого правила конфіг учасника треба один раз оновити."),
+        out += self.group(T("Учасники"), T("Ключі й локації. Після першого правила конфіг учасника треба один раз оновити. Учасник може бути і в інших мережах: вони через нього не бачать одна одну."),
                           self.card(T("Хто в мережі"), "", f'<div class="nrls">{rows}</div>' if rows else f'<p class="muted">{T("Учасників ще немає.")}</p>', self.go("#add-member", T("Додати учасників"), "add"), cid="members"), mods,
                           self.modal("add-member", T("Додати учасників"), f'<form method="post" action="{base}">{cs}<input type="hidden" name="act" value="join">{self.net_pick({m["name"] for m in ms})}'
                                      f'<div class="row"><button class="btn" data-tone="add">{T("Додати")}</button></div></form>'),
@@ -3772,6 +3773,9 @@ class H(http.server.BaseHTTPRequestHandler):
                          f'<div><label class="f" for="cb">{T("Куди")}</label><select id="cb" name="to">{opts(b, sides[1:] + sides[:1])}</select></div>'
                          f'<div><label class="f" for="cp">{T("Порт")}</label><input type="text" id="cp" name="port" required maxlength="12" value="{e(port)}" placeholder="22"></div>'
                          f'<button class="btn" data-tone="info">{T("Перевірити")}</button></form>{ans}', cid="check")
+
+    def in_net(self, who):
+        return any(m["name"] == who for x in self.nets()["networks"] for m in x["members"])
 
     def net_group(self, s, who):
         """On the page of a key or a location: its networks and what they give it."""
@@ -4674,6 +4678,7 @@ class H(http.server.BaseHTTPRequestHandler):
             rows.append(
                 f'<tr data-href="/l/{l["name"]}"><td data-down="{e(bad)}"><a href="/l/{l["name"]}"><b>{e(l["title"])}</b></a><small class="mono">{e(l["name"])}</small>'
                 + (f'<small>{e(l["note"])}</small>' if l.get("note") else "")
+                + "".join(f'<small class="bad">{e(x)}</small>' for x in l["conflicts"])
                 + "</td>"
                 f'<td data-s="{("bad", "warn", "idle", "off", "ok").index(cls) if cls in ("bad", "warn", "idle", "off", "ok") else 9}"><span class="pill {cls if cls != "idle" else ""}">{e(text)}</span><small>{e(when)}</small></td>'
                 f'<td><dl class="adr">{adr}</dl></td>'
@@ -4803,7 +4808,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 elif self.act(s, ["location", "reissue", name], T("Нові ключі для {0} створено. Старий конфіг не працює, налаштуйте роутер за новим.", name)):
                     s["made"][f"loc:{name}"] = time.time()
             raise Redirect(f"/l/{name}")
-        prefetch(("location", "list"), ("site", "list"), ("status",), ("history", f"loc:{name}", "--range", self.rng()))
+        prefetch(("location", "list"), ("site", "list"), ("status",), ("history", f"loc:{name}", "--range", self.rng()), ("location", "rules", name))
         l = next((x for x in wgj("location", "list") if x["name"] == name), None)
         if not l:
             return self.layout(s, name, self.hero(T("Локацію не знайдено")), "", "locations")
@@ -4820,6 +4825,11 @@ class H(http.server.BaseHTTPRequestHandler):
         note = l.get("note") or ""
         hero = self.hero(l["title"], (f"{e(note)}. " if note else "") + (T("Мережа за роутером: {0}.", e(nets)) if nets else T("Мережі за роутером не задано.")), "", facts,
                          chip=text[:1].upper() + text[1:], crumb=f'<a href="/locations">{T("Локації")}</a>')
+
+        notes = "".join(f'<div class="note bad">{e(x)}. {T("Частина адрес недоступна або веде не туди. Змініть мережу на роутері й тут.")}</div>' for x in l["conflicts"])
+        if l["common"]:
+            notes += f'<div class="note">{T("Мережу {0} має багато роутерів. Якщо ноутбук із доступом до цієї локації опиниться в чужому Wi-Fi з такими самими адресами, вони сплутаються. Надійніше змінити її на рідкіснішу.", e(", ".join(l["common"])))}</div>' if self.in_net(name) else ""
+        notes = f"<section>{notes}</section>" if notes else ""
 
         # what is in the network
         marks = "".join(f'<a class="mm {self.item_cls(x)}{" svc" if x.get("svc") else ""}" href="{item_href(x)}">{e(x["name"])}</a>' for x in hosted)
@@ -4869,7 +4879,7 @@ class H(http.server.BaseHTTPRequestHandler):
         else:
             fmts = T("<button class=\"btn\" data-tone=\"info\" name=\"fmt\" value=\"mikrotik\">MikroTik</button><button class=\"btn\" data-tone=\"info\" data-variant=\"outline\" name=\"fmt\" value=\"openwrt\">OpenWrt</button><button class=\"btn\" data-tone=\"info\" data-variant=\"outline\" name=\"fmt\" value=\"wg\">Файл WireGuard</button></form>")
             form = f'<form method="post" action="/l/{name}/conf" class="row">{cs}'
-            wall = T("Після підключення налаштуйте брандмауер роутера: з тунелю пускати лише {0} і лише на потрібні порти. Докладно в документації, розділ «Локації».", HUB_IP)
+            wall = T("Команди для MikroTik налаштовують і тунель, і брандмауер. На іншому роутері брандмауер налаштуйте самі: з тунелю пускати лише {0} і лише на потрібні порти, див. документацію, розділ «Локації».", HUB_IP)
             if not l["has_conf"]:
                 router.append(self.card(T("Конфіг роутера"), "", T("<p class=\"muted\">Конфіг роутера не збережено. «Нові ключі для роутера» нижче створять новий.</p>")))
             elif self.loc_grace(s, name):
@@ -4878,6 +4888,11 @@ class H(http.server.BaseHTTPRequestHandler):
                 router += [self.card(T("Конфіг роутера"), "", f'<p class="muted small">{wall}</p>', self.go("#conf", T("Отримати конфіг"), "info")),
                            self.modal("conf", T("Конфіг роутера"), f'<p class="muted small">{T("Конфіг містить приватний ключ роутера, тому потрібен код із застосунку.")}</p>'
                                  + form + self.code_field("lcc") + fmts)]
+            rc, rules, _ = wg("location", "rules", name)
+            if rc == 0:
+                router += [self.card(T("Брандмауер MikroTik"), T("Оновіть на роутері після нового сайту, сервісу, порту чи правила мережі."), "", self.go("#rules", T("Показати команди"), "info")),
+                           self.modal("rules", T("Брандмауер MikroTik"), f'<p>{T("Увімкніть Safe Mode й вставте все в термінал роутера. Ключів тут немає, запускати повторно можна: старі правила wgctl замінюються.")}</p>'
+                                      f'<div class="row">{self.copy_all(rules)}</div><pre class="code">{e(rules)}</pre>')]
             router.append(self.modal("edit", T("Назви й мережі"), T("<form method=\"post\">{0}<input type=\"hidden\" name=\"act\" value=\"save\">\n<div class=\"g2\"><div><label class=\"f\" for=\"lt\">Назва</label><input type=\"text\" id=\"lt\" name=\"title\" maxlength=\"80\" value=\"{1}\"></div>\n<div><label class=\"f\" for=\"lna\">Ім'я латиницею</label><input type=\"text\" id=\"lna\" name=\"name\" required data-name maxlength=\"31\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" pattern=\"{5}\" value=\"{6}\"></div></div>\n<label class=\"f\" for=\"lno\">Опис</label><input type=\"text\" id=\"lno\" name=\"note\" maxlength=\"80\" value=\"{2}\">\n<p class=\"hint\">Ім'я латиницею видно в адресі сторінки, журналі й командах wgctl. Ключі, адреса й доступи після перейменування ті самі.</p>\n<label class=\"f\" for=\"lnet\">Мережі за роутером (через кому)</label><input type=\"text\" id=\"lnet\" name=\"networks\" value=\"{3}\">\n<p class=\"hint\">Зміна мереж потребує коду із застосунку.</p>\n<div class=\"row\">{4}<button class=\"btn\">Зберегти</button></div></form>",
                                                                        cs, e(l["title"]), e(note), e(nets), self.code_field("lsc"), NAME_PATTERN, name)))
             sure = (T("Створити нові ключі? Роутер утратить зв'язок, доки ви не налаштуєте на ньому новий конфіг."), T("Видалити локацію {0}? Хаб утратить зв'язок з її мережами.", l["title"]))
@@ -4886,7 +4901,7 @@ class H(http.server.BaseHTTPRequestHandler):
             for cid, act, words, tone, ask in (("reissue", "reissue", T("Нові ключі для роутера"), "warn", sure[0]), ("remove", "rm", T("Видалити локацію"), "bad", sure[1])):
                 router.append(self.modal(cid, words, f'<p>{e(ask)}</p><form method="post" class="row">{cs}{self.code_field("c-" + cid, True)}'
                                                 f'<button class="btn" data-tone="{tone}" name="act" value="{act}">{words}</button></form>'))
-        parts = [inside, rights, self.net_group(s, name), self.group(T("Роутер"), T("Назви, адреси, конфіг і ключі самого роутера."), *router)]
+        parts = [notes, inside, rights, self.net_group(s, name), self.group(T("Роутер"), T("Назви, адреси, конфіг і ключі самого роутера."), *router)]
         state = {"ok": "s-ok", "warn": "s-warn", "bad": "s-bad"}.get(cls, "s-idle")
         return self.layout(s, l["title"], hero, "".join(parts), "locations", state)
 
@@ -5133,6 +5148,10 @@ class H(http.server.BaseHTTPRequestHandler):
         l = next((x for x in wgj("location", "list") if x["name"] == loc), None)
         return l, next((d for d in (l or {}).get("devices") or [] if d["name"] == dev), None)
 
+    @staticmethod
+    def copy_all(text):
+        return f'<button type="button" class="btn only-js" data-size="sm" data-variant="outline" data-copy="{e(text)}" data-done="{T("Скопійовано")}">{T("Копіювати")}</button>'
+
     def location_conf(self, s, name, f):
         """Router config holds the router's private key: POST only, TOTP code (or just created), logged."""
         fmt = f.get("fmt", "")
@@ -5153,7 +5172,13 @@ class H(http.server.BaseHTTPRequestHandler):
         hero = self.hero(T("Конфіг роутера: {0}", what),
                          T("Вставте ці команди в термінал роутера. Вони містять приватний ключ: не пересилайте їх і закрийте сторінку після налаштування."),
                          T("<a class=\"btn\" href=\"/l/{0}\">Готово</a>", name), crumb=f'<a href="/locations">{T("Локації")}</a> / <a href="/l/{name}">{e(name)}</a>')
-        body = f'<section><div class="panel"><pre class="code">{e(out)}</pre></div></section>'
+        steps = [T("Зробіть резервну копію: <code>/system backup save name=before-wgctl</code>"),
+                 T("Відкрийте <b>New Terminal</b> у WinBox і ввімкніть <b>Safe Mode</b>: якщо зв'язок із роутером обірветься, він сам поверне все назад."),
+                 T("Скопіюйте команди нижче й вставте всі разом. Вони створюють тунель і пускають із нього лише те, що потрібно сайтам, сервісам і мережам. Запускати повторно можна."),
+                 T("Перевірте, що в <b>IP → Firewall</b> з'явилися два правила drop із коментарем wgctl, а WinBox працює. Потім вимкніть Safe Mode, щоб зберегти зміни."),
+                 T("Поверніться до локації: за хвилину її стан стане «На зв'язку».")] if fmt == "mikrotik" else []
+        body = (f'<section>{"<div class=panel><ol class=steps>" + "".join(f"<li><p>{x}</p></li>" for x in steps) + "</ol></div>" if steps else ""}'
+                f'<div class="panel"><div class="row">{self.copy_all(out)}</div><pre class="code">{e(out)}</pre></div></section>')
         return self.send(200, self.layout(s, T("Конфіг роутера"), hero, body, "locations"))
 
     # -- issuing

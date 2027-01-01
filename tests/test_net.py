@@ -232,3 +232,59 @@ def test_forwarding_stops_when_the_chain_is_gone(hub):
     conf.write_text(conf.read_text().replace("jump wgctl_net", ""))      # an older file came back from a backup
     hub.run("render")
     assert not drop.exists()
+
+
+def test_location_in_two_networks_is_no_passage(hub):
+    setup(hub)
+    for net, who in (("a", "home,shop"), ("b", "home,laptop")):
+        hub.run("net", "add", net, "--members", who)
+        hub.run("net", "rule", net, "*", "*", "--ports", "any", "--both")
+    yes = lambda a, b: json.loads(hub.run("net", "check", a, b, "22", "--json").stdout)["ok"]
+    assert yes("shop", "home") and yes("home", "shop") and yes("laptop", "home") and yes("home", "laptop")
+    assert not yes("shop", "laptop") and not yes("laptop", "shop")
+    assert "192.168.2.0" not in hub.run("net", "conf", "laptop").stdout
+
+
+def test_clashing_networks(hub_en):
+    hub = hub_en
+    setup(hub)
+    r = hub.run("location", "add", "flat", "--networks", "192.168.1.128/25", ok=False)
+    assert r.returncode and "overlaps with a network of the location home" in r.stderr and "192.168.37.0/24" in r.stderr
+    assert "flat" not in hub.state()["locations"]
+    get = lambda: json.loads(hub.run("location", "list", "--json").stdout)[0]
+    assert get()["conflicts"] == [] and get()["common"] == ["192.168.1.0/24"]
+    hub.env["WGCTL_HOST_NETS"] = "192.168.1.0/26"                       # the VPS got such a network later
+    assert "VPS" in get()["conflicts"][0] and "Warning, home" in hub.run("location", "list").stderr
+
+
+def test_mikrotik_in_one_paste(hub):
+    setup(hub)
+    conf = lambda: hub.run("location", "conf", "home", "--format", "mikrotik").stdout
+    rules = lambda: hub.run("location", "rules", "home").stdout
+    drop = [x for x in rules().splitlines() if "action=drop" in x]
+    assert len(drop) == 4 and all(x.startswith(":if (") for x in drop) and "action=accept" not in rules()
+    hub.run("site", "add", "nas", "http://192.168.1.10:5000")
+    hub.run("tcp", "add", "rdp", "192.168.1.20:3389")
+    hub.run("site", "add", "vps", "http://127.0.0.1:8080")
+    acc = [x for x in rules().splitlines() if "action=accept" in x]
+    assert len(acc) == 2 and "dst-address=192.168.1.10 protocol=tcp dst-port=5000 " in acc[0] and "dst-address=192.168.1.20 protocol=tcp dst-port=3389 " in acc[1]
+    assert "masquerade" not in rules()
+    hub.run("location", "set", "home", "--sites", "nas")
+    assert "masquerade" in rules()
+    hub.run("net", "add", "n", "--members", "laptop,home")
+    hub.run("net", "rule", "n", "laptop", "home", "--ports", "any")
+    text = conf()
+    assert rules() in text and "key=" not in rules()
+    # the drops first (every next line goes above them), the peer last: no tunnel without a firewall
+    at = [text.index(x) for x in ("action=drop", "action=accept", "wgctl: net", "/interface wireguard peers add")]
+    assert at == sorted(at)
+
+
+def test_empty_list_of_sites_means_none(hub):
+    setup(hub)
+    hub.run("location", "set", "home", "--sites", "")
+    hub.run("set", "laptop", "--sites", "")
+    hub.run("location", "device-add", "home", "pc", "--ip", "192.168.1.30", "--pinned")
+    hub.run("location", "device-set", "home", "pc", "--sites", "")
+    st = hub.state()
+    assert st["clients"]["laptop"]["sites"] == st["locations"]["home"]["sites"] == st["locations"]["home"]["devices"]["pc"]["sites"] == []

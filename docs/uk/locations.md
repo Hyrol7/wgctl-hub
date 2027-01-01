@@ -23,6 +23,8 @@ sudo wgctl location conf home --format wg        # файл WireGuard для б�
 
 Мережі — лише приватні діапазони IPv4, що не перетинаються з VPN, іншою локацією чи власними мережами VPS.
 
+**Однакові адреси.** Якщо у двох локаціях одна мережа (часто це `192.168.1.0/24`), хаб відмовить і запропонує вільну: змініть мережу на одному з роутерів або вкажіть лише потрібні адреси, напр. `192.168.1.20/32`, якщо вони не повторюються. Якщо конфлікт з'явиться пізніше (напр. на VPS додали Docker із такою мережею), його покажуть сторінка локації та `wgctl location list`.
+
 | Команда | Що робить |
 |---|---|
 | `wgctl location list` | усі локації та їхній стан |
@@ -42,32 +44,32 @@ sudo wgctl location conf home --format wg        # файл WireGuard для б�
 /system backup save name=before-wgctl
 ```
 
-### 1. Тунель
+### 1. Тунель і брандмауер
 
-Вставте три команди, які показав `wgctl location add` (`/interface wireguard add …`, `/interface wireguard peers add …`, `/ip address add …`). Перевірка:
+Вставте в термінал роутера всі команди, які показав `wgctl location add` або сторінка конфігу в панелі. Запускати їх можна повторно. Вони:
+
+- створюють інтерфейс `wg-hub` з ключем, адресою і хабом як єдиним піром;
+- закривають сам роутер від тунелю (`wgctl: no router management from the tunnel`);
+- пускають хаб лише на адреси й порти ваших сайтів та [TCP-сервісів](tcp-services.md), а учасників [мереж](networks.md) лише в мережу локації;
+- відкидають решту з тунелю (`wgctl: nothing else from the tunnel`).
+
+Перевірка:
 
 ```
 /interface wireguard peers print detail
 ```
 
-`last-handshake` має бути кілька секунд; на хабі `sudo wgctl status` покаже `Локація home  в нормі`.
+`last-handshake` має бути кілька секунд; на хабі `sudo wgctl status` покаже `Локація home  в нормі`. Вимикайте Safe Mode (ще раз Ctrl+X) лише після того, як перевірили, що WinBox/SSH до роутера працює.
 
-### 2. Брандмауер: лише хаб і лише потрібні порти
+### 2. Після нового сайту, сервісу чи правила мережі
 
-Тунель не повинен давати доступу ні до самого роутера, ні до того, що ви не вибрали. Додайте три правила і перемістіть їх **вище** стандартних правил `defconf` (одразу після «accept established,related»):
+Роутер пускає лише відомі йому порти, тому оновіть брандмауер. Ключів у цих командах немає:
 
-```
-/ip firewall filter
-add chain=input in-interface=wg-hub action=drop comment="wgctl: no router management from the tunnel"
-add chain=forward in-interface=wg-hub src-address=10.77.0.1 dst-address=192.168.1.0/24 protocol=tcp dst-port=80,443,5000 action=accept comment="wgctl: hub to allowed services"
-add chain=forward in-interface=wg-hub action=drop comment="wgctl: nothing else from the tunnel"
-/ip firewall filter print
-/ip firewall filter move [find comment~"wgctl"] destination=1
+```bash
+sudo wgctl location rules home
 ```
 
-У `dst-port` перелічіть саме ті порти, які використовують ваші сайти й [TCP-сервіси](tcp-services.md) (напр. `80,443,5000,22,3389`). Коли додаєте сайт на новому порту, доповніть це правило.
-
-Виходьте з Safe Mode (ще раз Ctrl+X) лише після того, як перевірили, що WinBox/SSH до роутера працює, а сайт відкривається через VPN.
+Те саме в панелі: сторінка локації → *Брандмауер MikroTik* → *Показати команди*. Старі правила з коментарями `wgctl: …` замінюються, інші правила роутера не змінюються.
 
 ### 3. За потреби: пристрої з власним брандмауером
 

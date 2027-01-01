@@ -4,7 +4,7 @@ Without networks devices see only the sites and services of the hub, not each ot
 
 - A new network is closed: members do not see each other until there are rules.
 - A rule says who may start a connection, to whom and on which ports. "One way": only the first side starts, replies always pass. "Both ways": either side may start.
-- A key or a location can be in several networks. Networks are apart; a separate rule joins them.
+- A key or a location can be in several networks. Networks are apart; a separate rule joins them. A location in two networks does not become a passage between them: the hub looks at the real sender and receiver of every connection.
 - Sites, services and the Access page work as before. Nothing changes for those who are in no network.
 
 ## One-time setup
