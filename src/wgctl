@@ -38,7 +38,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.28.2"
+VERSION = "1.29.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -8855,7 +8855,7 @@ AUDIT = {
     "config": (T("Змінено налаштування хаба"), "system"), "init": (T("Створено хаб"), "system"), "render": (T("Перегенеровано конфіги"), "system"),
     "cloudflare": (T("Змінено налаштування Cloudflare"), "system"), "geo update": (T("Оновлено бази геолокації"), "system"),
     "panel": (T("Змінено стан вебпанелі"), "security"), "ssh": (T("Змінено доступ SSH"), "security"), "access apply": (T("Змінено доступи"), "access"),
-    "site": (T("Змінено сайт"), "access"), "tcp": (T("Змінено TCP-сервіс"), "access"), "net": (T("Змінено мережу"), "access"), "location": (T("Змінено локацію"), "access"),
+    "site": (T("Змінено сайт"), "access"), "tcp": (T("Змінено TCP-сервіс"), "access"), "net": (T("Змінено мережу"), "access"), "net conf": ("", ""), "location": (T("Змінено локацію"), "access"),
     "location conf": (T("Показано конфіг роутера"), "security"), "location device-conf": ("", ""), "location device-check": ("", ""),
     "sso": (T("Змінено налаштування SSO"), "system"), "sso user": (T("Змінено користувача SSO"), "access"),
     "sso oidc": (T("Змінено застосунок SSO"), "access"), "notify": (T("Змінено налаштування сповіщень"), "system"),
@@ -9209,41 +9209,49 @@ def net_rename(st, old, new):
         rules[:] = [r for r in rules if r["from"] and r["to"]]
 
 
-def net_routes(st, who):
+def net_links(st):
+    """Who has a rule with whom: {member: the others}. Worked out once when many configs are looked at."""
+    out = {}
+    for _, _, src, dst in net_flows(st):
+        a, b = {n.split("/")[0] for n in src}, {n.split("/")[0] for n in dst}
+        for one, others in ((a, b), (b, a)):
+            for n in one:
+                out.setdefault(n, set()).update(others)
+    return out
+
+
+def net_routes(st, who, links=None):
     """Networks a member's config must send into the tunnel besides the hub: the VPN itself and the networks of the
     locations a rule connects it with. Only those: a route to 192.168.1.0/24 that nobody uses would break a Wi-Fi with the same numbers."""
-    own = [ipaddress.ip_network(n) for n in (st["locations"].get(who) or {}).get("networks", [])]
-    out = set()
-    base = lambda side: {n.split("/")[0] for n in side}
-    for _, _, src, dst in net_flows(st):
-        a, b = base(src), base(dst)
-        for other in (b if who in a else set()) | (a if who in b else set()):
-            if other != who:
-                out |= {str(_NETW)} | set((st["locations"].get(other) or {}).get("networks", []))
-    return sorted((n for n in out if ipaddress.ip_network(n) not in own), key=lambda n: (n != str(_NETW), ip_key(n.split("/")[0])))
+    others = (net_links(st) if links is None else links).get(who, set()) - {who}
+    if not others:
+        return []
+    far = {n for o in others if o in st["locations"] for n in st["locations"][o].get("networks", [])}
+    return [str(_NETW)] + sorted(far - set((st["locations"].get(who) or {}).get("networks", [])), key=lambda n: ip_key(n.split("/")[0]))
 
 
-def net_conf_due(st, who):
+def net_conf_due(st, who, links=None):
     """Routes the device does not have yet, as far as the hub knows; empty: its config is up to date."""
     rec = st["clients"].get(who) or st["locations"].get(who) or {}
-    return [n for n in net_routes(st, who) if n not in rec.get("net_conf", [])]
+    return [n for n in net_routes(st, who, links) if n not in rec.get("net_conf", [])]
 
 
-def net_allowed(st, who):
+def net_allowed(st, who, links=None):
     """The AllowedIPs line of the hub's peer in a member's config."""
-    r = net_routes(st, who)
+    r = net_routes(st, who, links)
     return ", ".join(r if str(_NETW) in r else [f"{HUB_IP}/32"] + r)
 
 
 def net_confs(st):
     """Saved configs get the current routes, so a config shown, sent or scanned after a change is already the right one."""
+    links = net_links(st)
     for who in list(st["clients"]) + list(st["locations"]):
         path = f"{CONF_DIR}/{who}.conf" if who in st["clients"] else f"{CONF_DIR}/location-{who}.conf"
         if not os.path.exists(path):
             continue
         with open(path) as f:
             text = f.read()
-        new = re.sub(r"(?m)^AllowedIPs = .*$", f"AllowedIPs = {net_allowed(st, who)}", text, count=1)
+        new = re.sub(r"(?m)^AllowedIPs = .*$", f"AllowedIPs = {net_allowed(st, who, links)}", text, count=1)
         if new != text:
             write_file(path, new)
 
@@ -9380,7 +9388,8 @@ def cmd_net_rule(a):
         st["net_seq"] = r["id"]
         rules.append(r)
         net_save(st)
-        due = [n for n in sorted(st["clients"] | st["locations"]) if net_conf_due(st, n)]
+        links = net_links(st)
+        due = [n for n in sorted(st["clients"] | st["locations"]) if net_conf_due(st, n, links)]
         if "/" in a.src and not net_addrs(st, a.src, True):
             print(T("Увага: хаб ще не бачив власної адреси {0}, тому звідти поки закрито: wgctl location device-check {1} {2}", a.src, *a.src.split("/")), file=sys.stderr)
     tell("act.do", {"text": T("Мережа {0}: нове правило {1}", a.name, net_rule_str(r, a.name, other))}, "access")
@@ -9388,6 +9397,17 @@ def cmd_net_rule(a):
     if due:
         print(T("Оновіть конфіг на пристроях: {0}. Що саме змінити: wgctl net conf <ім'я>", ", ".join(due)))
     net_warn()
+
+
+def cmd_net_turn(a):
+    with Lock():
+        st = load()
+        r, net, to_net = next((x for x in net_all_rules(st) if x[0]["id"] == a.id), None) or die(T("Правила {0} немає", a.id))
+        r["both"] = a.way == "both"
+        net_save(st)
+        _run["objs"] = tuple(dict.fromkeys((f"n/{net}", f"n/{to_net}")))
+    tell("act.do", {"text": T("Мережа {0}: напрямок правила {1}", net, net_rule_str(r, net, to_net))}, "access")
+    print(net_rule_str(r, net, to_net))
 
 
 def cmd_net_unrule(a):
@@ -9512,12 +9532,16 @@ def cmd_net_check(a):
 
 
 def nets_view(st):
+    links = net_links(st)
     members = lambda x: [{"name": n, "kind": "key" if n in st["clients"] else "location",
                           "title": (st["clients"].get(n) or {}).get("note") or (st["locations"].get(n) or {}).get("title") or n,
                           "ip": (st["clients"].get(n) or st["locations"].get(n) or {}).get("ip", ""),
                           "networks": (st["locations"].get(n) or {}).get("networks", []),
                           "active": n not in st["clients"] or st["clients"][n]["status"] == "active",
-                          "due": net_conf_due(st, n), "allowed": net_allowed(st, n)} for n in x["members"]]
+                          "devices": [{"name": d, "title": v.get("title") or d, "ip": v["ip"], "verified": bool(v.get("verified"))}
+                                      for d, v in sorted((st["locations"].get(n) or {}).get("devices", {}).items())],
+                          "due": (due := net_conf_due(st, n, links)), "allowed": net_allowed(st, n, links),
+                          "mikrotik": mikrotik_net(st, n) if due and n in st["locations"] else ""} for n in x["members"]]
     return {"ready": net_ready(), "networks": [{"name": n, **x, "members": members(x)} for n, x in sorted(st.get("networks", {}).items())],
             "joins": [r for r, a, b in net_all_rules(st) if a != b]}
 
@@ -9579,9 +9603,10 @@ def router_conf(priv, ip, psk, allowed=f"{HUB_IP}/32"):
 
 def mikrotik_snippet(priv, ip, psk, allowed=f"{HUB_IP}/32"):
     host, port = ENDPOINT.rsplit(":", 1)
+    nets = allowed.replace(" ", "")
     return (f'/interface wireguard add name=wg-hub listen-port=13231 private-key="{priv}" comment="{BRAND}"\n'
             f'/interface wireguard peers add interface=wg-hub public-key="{server_pubkey()}" preshared-key="{psk}" '
-            f'endpoint-address={host} endpoint-port={port} allowed-address={allowed.replace(' ', '')} persistent-keepalive=25s\n'
+            f'endpoint-address={host} endpoint-port={port} allowed-address={nets} persistent-keepalive=25s\n'
             f"/ip address add address={ip}/24 interface=wg-hub\n")
 
 
@@ -10719,6 +10744,7 @@ PANEL_CMDS = {"status", "addresses", "activity", "list", "show", "move", "rename
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
 PANEL_SUBCMDS = {"update": {"status", "check", "pre", "start", "rollback"}, "location": {"add", "set", "rename", "rm", "list", "conf", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf", "device-wake", "device-state", "wake-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "list"},
              "notify": {"show", "set", "apply", "test", "groups", "create-group"}, "backup": {"run", "status"},
+             "net": {"list", "check", "conf", "add", "set", "rename", "rm", "rule", "turn", "unrule", "done"},
              "access": {"apply"}, "request": {"list", "approve", "refuse"}}
 PANEL_SSO_USER = {"list", "import", "invite", "add", "set", "rm", "reset-2fa", "sign-out", "unblock"}
 
@@ -10733,7 +10759,7 @@ def panel_allowed(a):
     if a.cmd == "sso":                       # users and the home page; the portal address stays SSH-only
         return getattr(a, "backend", None) is None and (
             a.sso_cmd in (None, "portal", "oidc", "look", "online") or getattr(a, "ucmd", None) in PANEL_SSO_USER)
-    sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "notify": "ncmd", "backup": "bcmd", "access": "acmd", "update": "ucmd", "request": "rcmd"}.get(a.cmd)
+    sub = {"location": "lcmd", "site": "scmd", "tcp": "tcmd", "net": "netcmd", "notify": "ncmd", "backup": "bcmd", "access": "acmd", "update": "ucmd", "request": "rcmd"}.get(a.cmd)
     return bool(sub) and getattr(a, sub, None) in PANEL_SUBCMDS.get(a.cmd, ())
 
 
@@ -11144,6 +11170,10 @@ def main():
     p.add_argument("--both", action="store_true", help=T("в обидва боки: з'єднання може почати кожен"))
     p.add_argument("--to-net", help=T("друга мережа, якщо правило їх поєднує"))
     p.set_defaults(f=cmd_net_rule)
+    p = nt.add_parser("turn", help=T("напрямок правила: в один бік чи в обидва"))
+    p.add_argument("id", type=int)
+    p.add_argument("way", choices=["one", "both"])
+    p.set_defaults(f=cmd_net_turn)
     p = nt.add_parser("unrule", help=T("видалити правило"))
     p.add_argument("id", type=int)
     p.set_defaults(f=cmd_net_unrule)

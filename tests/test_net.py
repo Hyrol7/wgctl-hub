@@ -3,6 +3,7 @@ import json
 import re
 
 import pytest
+from conftest import Client, Panel
 from test_ssh import nft_conf, run
 
 
@@ -153,3 +154,65 @@ def test_router_commands(hub_en):
     assert "src-address=10.77.0.2-10.77.0.254 dst-address=192.168.1.0/24" in m and "src-address=10.77.0.1" not in m.replace("10.77.0.1-", "")
     for fmt, want in (("mikrotik", "allowed-address=10.77.0.0/24,192.168.2.0/24"), ("openwrt", "allowed_ips='192.168.2.0/24'"), ("wg", "AllowedIPs = 10.77.0.0/24, 192.168.2.0/24")):
         assert want in hub_en.run("location", "conf", "home", "--format", fmt).stdout
+
+
+@pytest.fixture
+def web(hub_en):
+    setup(hub_en)
+    p = Panel(hub_en)
+    c = Client(p)
+    c.login()
+    yield hub_en, c
+    p.stop()
+
+
+def test_panel_pages(web):
+    hub, c = web
+    post = lambda path, **d: c.req("POST", path, {"csrf": c.csrf(c.req("GET", path)[2]), **d})
+    assert c.req("GET", "/nets")[0] == 200
+    post("/nets", act="new", name="Office", title="Home <b>", m=["laptop", "home"])
+    assert hub.state()["networks"]["office"]["members"] == ["laptop", "home"]
+    post("/n/office", act="rule", src="laptop", dst="home", p=["rdp", "ping"], ports="53/udp", both="")
+    assert hub.state()["networks"]["office"]["rules"][0]["ports"] == ["icmp", "tcp/3389", "udp/53", "udp/3389"]
+    page = c.req("GET", "/n/office?from=laptop&to=home&port=3389")[2]
+    assert "Yes, allowed." in page and "Home &lt;b&gt;" in page and "<b></h" not in page and "AllowedIPs = 10.77.0.0/24, 192.168.1.0/24" in page
+    assert "No, closed." in c.req("GET", "/n/office?from=home&to=laptop&port=3389")[2]
+    post("/n/office", act="turn", id="1", both="1")
+    assert "Yes, allowed." in c.req("GET", "/n/office?from=home&to=laptop&port=3389")[2]
+    for path in ("/c/laptop", "/l/home", "/nets"):
+        assert "/n/office" in c.req("GET", path)[2], path
+    post("/nets", act="new", name="two", m="phone")
+    post("/nets", act="rule", src="office:laptop", dst="two:*", p="ssh")
+    assert hub.state()["net_joins"][0]["to_net"] == "two" and "/n/two" in c.req("GET", "/nets")[2]
+    post("/n/office", act="done", who="laptop")
+    post("/n/office", act="leave", m="home")
+    assert hub.state()["networks"]["office"]["members"] == ["laptop"]
+    post("/n/office", act="save", name="work", title="Work")
+    post("/n/work", act="delete")
+    assert list(hub.state()["networks"]) == ["two"] and hub.state()["net_joins"] == []
+
+
+def test_panel_refuses_strange_input(web):
+    hub, c = web
+    hub.run("net", "add", "n", "--members", "laptop,phone")
+    tok, was = c.csrf(c.req("GET", "/n/n")[2]), hub.state()
+    for d in ({"act": "rule", "src": "--both", "dst": "phone", "p": "ssh"}, {"act": "rule", "src": "laptop", "dst": "phone"}, {"act": "rule", "src": ["laptop", "phone"], "dst": "phone", "p": "ssh"},
+              {"act": "rule", "src": "laptop", "dst": "phone", "ports": "22 }; accept"}, {"act": "rule", "src": "laptop", "dst": "other", "p": "ssh"}, {"act": "turn", "id": "-1"},
+              {"act": "rule_rm", "id": "9" * 30}, {"act": "done", "who": "../x"}, {"act": "join", "m": "nobody"}, {"act": "leave", "m": "--yes"}, {"act": "x"}):
+        assert c.req("POST", "/n/n", {"csrf": tok, **d})[0] in (302, 303), d
+        assert hub.state() == was, d
+    assert c.req("POST", "/n/n", {"act": "delete"})[0] == 403
+    for q in ("from=laptop&to=phone&port=22%7D", "from=%3Cscript%3E&to=phone&port=22", "from=*&to=phone&port=22", "from=laptop&to=ghost&port=22"):
+        code, _, page = c.req("GET", "/n/n?" + q)[:3]
+        assert code == 200 and "<script>" not in page.split("<body")[1]
+    assert c.req("GET", "/n/ghost")[0] in (200, 404)
+
+
+def test_setup_is_not_for_the_panel(web):
+    from conftest import Agent
+    a = Agent(web[0])
+    try:
+        assert "not allowed" in json.dumps(a.call(["net", "setup", "-y"])).lower() or a.call(["net", "setup", "-y"]).get("rc")
+        assert a.call(["net", "list", "--json"])["rc"] == 0
+    finally:
+        a.stop()

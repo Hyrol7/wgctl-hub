@@ -749,3 +749,12 @@ div:has(>#uex)+fieldset{margin-top:16px}
 .apf .if-cf{display:none}.apf:has([value=cloudflare]:checked) .if-cf{display:block}.apf:has([value=cloudflare]:checked) .if-app{display:none}.apf:has(#as option:not([value=""]):checked) .if-list{display:none}
 .apf>*+*{margin-top:14px}.apf>.hint{margin-top:5px}
 .nw{font-size:13.5px;font-weight:600;margin:14px 0 2px}.nw:first-child{margin-top:0}
+
+/* networks */
+.ncards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr));gap:14px;align-items:start}.ncard h2 a{text-decoration:none;color:var(--ink);font-size:16px;font-weight:600}.ncard h2 a:hover{text-decoration:underline}
+.nrl{display:grid;grid-template-columns:minmax(0,1fr) 126px minmax(0,1fr) minmax(0,1.1fr) auto;gap:8px 16px;align-items:center;padding:11px 0;border-top:1px solid var(--line);font-size:14px}.nrl:first-child{border:0;padding-top:2px}.nrl:last-child{padding-bottom:2px}
+.nrl>*{min-width:0;overflow-wrap:anywhere}.nrl form{margin:0}.nrl b{font-weight:600}.nrl a:has(b){text-decoration:none}.nrl a:hover b{text-decoration:underline}.nrl small{display:block;color:var(--soft);font-size:12.5px;margin-top:2px}.nrl .mms{margin:0}
+.nrl form[action] .btn{width:100%}.nmem{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) 140px auto}.nmem>:nth-child(3){text-align:right}.nmem .mono{font-size:13px}
+.nmap{overflow-x:auto}.nmap svg{display:block;width:100%;min-width:600px;height:auto}.nmap rect{fill:var(--card);stroke:var(--line);stroke-width:1.5}.nmap .nloc{stroke:var(--ok)}.nmap text{fill:var(--ink);font-size:14px;font-weight:600;text-anchor:middle}.nmap text.s{fill:var(--soft);font-size:11.5px;font-weight:400}.nmap .nl{fill:none;stroke:var(--info);stroke-width:2}.nmap marker path{fill:var(--info)}.nmap a:hover rect{stroke:var(--ink)}
+.nchk{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) 130px auto;gap:12px;align-items:end}.nchk+.note{margin:14px 0 0}.npick{max-height:230px;overflow:auto}form>.g2+fieldset{margin-top:16px}fieldset+.g2{margin-top:14px}.ln>.mms{margin:0}
+@media (max-width:760px){.nrl{grid-template-columns:minmax(0,1fr) auto}.nrl:not(.nmem)>:nth-child(3){grid-row:2;grid-column:1}.nrl:not(.nmem)>:nth-child(2){grid-row:1;grid-column:2}.nrl:not(.nmem)>:nth-child(4){grid-row:3;grid-column:1/-1}.nrl:not(.nmem)>:nth-child(5){grid-row:2;grid-column:2}.nmem>:nth-child(2){grid-row:2}.nmem>:nth-child(3){grid-row:1;grid-column:2}.nmem>:nth-child(4){grid-row:2;grid-column:2}.nchk{grid-template-columns:1fr}}
