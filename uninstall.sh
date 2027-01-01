@@ -57,6 +57,11 @@ rm -f /etc/systemd/system/vpnadmin.service /etc/systemd/system/wgctl-*.service /
 rm -f /etc/sudoers.d/vpnadmin /etc/systemd/system/caddy.service.d/cloudflare.conf \
       /etc/systemd/system/caddy.service.d/hardening.conf
 rmdir /etc/systemd/system/caddy.service.d 2>/dev/null || true
+if [ -e "/etc/systemd/system/wg-quick@$IFACE.service.d/wgctl-net.conf" ]; then       # networks: no forwarding any more
+  rm -f "/etc/systemd/system/wg-quick@$IFACE.service.d/wgctl-net.conf"
+  rmdir "/etc/systemd/system/wg-quick@$IFACE.service.d" 2>/dev/null || true
+  echo 0 > "/proc/sys/net/ipv4/conf/$IFACE/forwarding" 2>/dev/null || true
+fi
 systemctl daemon-reload
 
 for f in /etc/nftables.conf /etc/caddy/Caddyfile; do
@@ -69,6 +74,7 @@ done
 if grep -q 'wgctl' /etc/nftables.conf 2>/dev/null; then
   # the rules stay; only the per-key TCP service rules go (the include must keep a valid, empty chain)
   install -m 0644 "$SRC/templates/wgctl-tcp.nft.empty" /etc/nftables.d/wgctl-tcp.nft
+  install -m 0644 "$SRC/templates/wgctl-net.nft.empty" /etc/nftables.d/wgctl-net.nft
   if [ -e /etc/nftables.d/wgctl-ssh.nft ]; then
     # SSH was limited to VPN admins; the VPN goes away, so open SSH again instead of locking everyone out
     SSH_PORT=$(grep -o 'tcp dport [0-9]*' /etc/nftables.d/wgctl-ssh.nft | head -1 | awk '{print $3}')
@@ -78,7 +84,7 @@ if grep -q 'wgctl' /etc/nftables.conf 2>/dev/null; then
   nft -f /etc/nftables.conf || true
   echo "/etc/nftables.conf still has the wgctl rules (SSH, WireGuard and HTTPS only). Edit it if you need other ports."
 else
-  rm -f /etc/nftables.d/wgctl-tcp.nft /etc/nftables.d/wgctl-ssh.nft
+  rm -f /etc/nftables.d/wgctl-tcp.nft /etc/nftables.d/wgctl-ssh.nft /etc/nftables.d/wgctl-net.nft
 fi
 
 if [ "$PURGE" = 1 ]; then
