@@ -18,7 +18,7 @@ from test_portal import page, setup
 from test_requests import Unix
 from test_sso_code import everything
 
-OLD, NEW = "long-enough-password", "my own new password é"
+OLD, NEW = "Long-enough-pass7", "Moia-nova-Kava-27"
 
 
 def user(hub, name):
@@ -91,8 +91,10 @@ def test_invitation_sets_the_password_once(web):
     assert path[6:].encode() not in everything(hub), "only a hash of the token is kept"
     code, html, _ = web(path)
     assert code == 200 and "Vira &lt;b&gt;" in html and 'value="vira"' in html and "<h1>Welcome, Vira &lt;b&gt;</h1>" in html, html[:900]
-    for bad in (twice("short"), twice(NEW, "another password"), twice("x" * 257), {"new": NEW}):
-        assert web(path, bad)[::2] == (303, path + "#short")
+    for bad, why in ((twice("Short-1"), "short"), (twice("Xx1" * 86), "short"), (twice(NEW, "Another-pass-7"), "differ"), ({"new": NEW}, "differ"), (twice("only-small-7"), "kinds"),
+                     (twice("With space 77"), "signs"), (twice("Password123!"), "common"), (twice("Vira-2027-11"), "common")):
+        assert web(path, bad)[::2] == (303, path + "#" + why), bad
+        assert f'id="{why}"' in html
     assert web(path, twice(NEW), origin="https://evil.example")[0] == 403 and web(path, twice(NEW), origin=None)[0] == 403
     assert user(hub, "vira")["pending"]
     code, html, _ = web(path, twice(NEW))
@@ -143,7 +145,7 @@ def test_change_on_the_home_page(web):
     form = lambda old, new=NEW: twice(new, kind="password", old=old)
     assert web("/ask", form(OLD))[0] == 403, "only a person the portal has named"
     assert web("/ask", form(OLD), "taras", "https://evil.example")[0] == 403
-    assert web("/ask", form(OLD, "short"), "taras")[2] == "/#pass-short"
+    assert web("/ask", form(OLD, "short"), "taras")[2] == "/#pass-short" and web("/ask", form(OLD, "Taras-123456"), "taras")[2] == "/#pass-common"
     assert web("/ask", form("not this one"), "taras")[2] == "/#pass-wrong" and web("/ask", form(""), "taras")[2] == "/#pass-wrong"
     assert web("/ask", form(OLD), "olena")[2] == "/#pass-wrong", "somebody else's password does not fit"
     assert right(hub, "taras", OLD)
@@ -151,7 +153,7 @@ def test_change_on_the_home_page(web):
     assert code == 200 and "Password saved" in html and right(hub, "taras", NEW)
     for _ in range(3):
         assert web("/ask", form("guess"), "taras")[2] == "/#pass-wrong"
-    assert web("/ask", form(NEW, "one more password"), "taras")[2] == "/#pass-later" and right(hub, "taras", NEW), "five tries in 15 minutes"
+    assert web("/ask", form(NEW, "One-more-pass-7"), "taras")[2] == "/#pass-later" and right(hub, "taras", NEW), "five tries in 15 minutes"
     assert "current password is wrong" in hub.run("log", "-n", "30").stdout
     text = everything(hub)
     assert NEW.encode() not in text and b"not this one" not in text and OLD.encode() not in text
@@ -253,3 +255,36 @@ def test_link_does_not_come_back_with_the_account(web):
     web.hub.run("sso", "user", "set", "taras", "--disabled", "on")
     web.hub.run("sso", "user", "set", "taras", "--disabled", "off")
     assert web(path)[0] == 410 and web(path, twice(NEW))[0] == 410
+
+
+def block(name):
+    src = (REPO / "src" / name).read_text()
+    return src[src.index("# ---- rules for a password"):src.index("# ---- end of the rules")]
+
+
+def test_rules_are_the_same_everywhere():
+    assert block("wgctl") == block("wgctl-ask")
+    signs = re.search(r"^PASS_SIGNS = .*?'(?=\s)", (REPO / "src/vpnadmin").read_text(), re.M).group(0)
+    assert signs in block("wgctl")
+
+
+@pytest.mark.parametrize("pw, why", [
+    ("Kavun-7-zelenyi", ""), ('Aa1!"№#$;%:?*()-_=+&^~\\|]}[{/><', ""), ("MyPassword-of-the-year-7", ""), ("Abcdefghi1j2k", ""), ("aB3" * 4 + "xYz", ""),
+    ("Aa1bcdefg", "short"), ("Aa1" * 86, "short"), ("", "short"),
+    ("kavun-7-zelenyi", "kinds"), ("KAVUN-7-ZELENYI", "kinds"), ("Kavun-zelenyi", "kinds"), ("Kavun-zelenyi-٧", "signs"),
+    ("Кавун7зелений", "latin"), ("Kavun-7-zelenуi", "latin"), ("Kavun-7-zélenyi", "latin"), ("Kavun 7 zelenyi", "signs"), ("Kavun@7zelenyi", "signs"), ("Kavun.7zelenyi", "signs"), ("Kavun7\x00zelenyi", "signs"), ("Kavun7🙂zelenyi", "signs"), ("Kavun7'zelenyi", "signs"),
+    ("Password123", "common"), ("Pa$$w0rd2027", "common"), ("Qwerty12345", "common"), ("1234567890Qq", "common"), ("Qwertyuiop1", "common"), ("Йцукен12345", "latin"), ("Пароль2027!", "latin"),
+    ("Admin123456", "common"), ("Aa11111111", "common"), ("Welcome-2027", "common"), ("Olena-123456", "common"), ("123Olena456", "common")])
+def test_what_a_password_must_be(pw, why):
+    for name in ("wgctl", "wgctl-ask"):
+        mod = {}
+        exec(block(name), mod)
+        assert mod["pass_flaw"](pw, "olena") == why
+
+
+def test_terminal_and_generated_passwords(hub_en):
+    r = hub_en.run("sso", "user", "add", "anna", "--password-stdin", input="Qwerty12345\n", ok=False)
+    assert r.returncode and "common" in r.stderr and "anna" not in (hub_en.state().get("sso", {}).get("users") or {})
+    for _ in range(3):
+        out = hub_en.run("sso", "user", "add" if not _ else "set", "anna", *(["--new-password"] if _ else [])).stdout
+        assert "shown once" in out

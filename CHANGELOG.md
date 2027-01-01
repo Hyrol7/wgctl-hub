@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.28.2
+
+- SSO passwords: a new password needs at least 10 characters with an upper-case letter, a lower-case letter and a digit; letters are Latin only, of signs only
+  `!"№#$;%:?*()-_=+&^~\|]}[{/><` are allowed. Popular passwords, the login with digits and a few repeated characters are refused. The same
+  rules on the home page, behind a one-time link, in the panel and in the terminal; each form says what is wrong. Passwords set earlier keep working.
+- Security: a one-time code or a password link for a person without a Signal number of their own no longer goes to the number of a key that
+  has several owners: it could be somebody else's. Such a code or link is shown in the panel instead.
+- Requests: the answer about a site comes to the number in the person's SSO profile. Until now only the number of a key was used, so a person
+  without such a key got no answer in Signal.
+- A visitor who closes the page while a form is being handled no longer leaves an error trace in the system log.
+
 ## 1.28.1
 
 - Panel, security: a new password or a password link for an SSO user, a new admin, making a user an admin and changing the Signal number of an

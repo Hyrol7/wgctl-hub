@@ -28,7 +28,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.28.1"
+VERSION = "1.28.2"
 
 SOCK = os.environ.get("WGCTL_ASK_SOCKET", "/run/wgctl-ask.sock")
 SPOOL = os.environ.get("WGCTL_ASK_SPOOL") or os.environ.get("STATE_DIRECTORY", "/var/lib/wgctl-ask")
@@ -37,7 +37,6 @@ PASS_SPOOL = os.environ.get("WGCTL_ASK_PASS_SPOOL") or os.environ.get("RUNTIME_D
 ANSWERS = os.environ.get("WGCTL_ASK_ANSWERS", "/run/wgctl-answers")           # what wgctl said about a password: one word
 JOIN = os.environ.get("WGCTL_ASK_JOIN", "/var/lib/wgctl/join")                # one page per live link, named by the hash of its token
 PASS_WAIT = float(os.environ.get("WGCTL_ASK_PASS_WAIT", "20"))
-PASS_MIN, PASS_MAX = 10, 256
 ROUNDS = 310000                 # as wgctl hashes passwords itself
 MAX_BODY = 6000                 # bytes of a form
 MAX_NOTE = 300                  # characters of a comment
@@ -48,6 +47,38 @@ USER_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 NAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9_-]{0,29}[a-z0-9])?")
 KINDS = ("site", "extend", "lost")
 TOKEN_RE = re.compile(r"/join/([A-Za-z0-9_-]{43})")
+LOGIN_RE = re.compile(r'name="username" autocomplete="username" value="([a-z0-9_-]+)"')
+
+# ---- rules for a password (the same lines in wgctl and wgctl-ask, a test compares them) ----
+PASS_MIN, PASS_MAX = 10, 256
+PASS_SIGNS = '!"№#$;%:?*()-_=+&^~\\|]}[{/><'
+# what stays of a popular password without its digits and signs: Password123!, P@ssw0rd2027 and Qwerty12345 are all here
+PASS_COMMON = frozenset("""password passwort passw pass parol parolparol qwerty qwertyu qwertyui qwertyuiop qwert qwertz azerty asdf asdfg asdfgh asdfghjkl
+zxcv zxcvb zxcvbn zxcvbnm qaz qazwsx qazwsxedc wsx qwe asd zxc qweasd qweasdzxc qweqwe asdasd zxczxc abc abcd abcde abcdef abcdefg abcdefgh abcabc aaa admin administrator
+root user test tester guest login welcome letmein changeme default master secret hello helloworld iloveyou love monkey dragon football baseball
+sunshine princess superman batman shadow michael jordan charlie summer winter spring autumn january december google facebook samsung
+computer internet server service company office home family ukraine ukraina kyiv kiev lviv odesa odessa slava slavaukraini privet marina""".split())
+PASS_LEET = str.maketrans("0134578$!|", "oleastbsil")
+
+
+def pass_flaw(pw, login=""):
+    """What is wrong with a new password: one word, "" when it is good."""
+    if not PASS_MIN <= len(pw) <= PASS_MAX:
+        return "short"
+    if any(c.isalpha() and not c.isascii() for c in pw):           # Latin letters only: a Cyrillic layout is easy to miss
+        return "latin"
+    if any(not (c.isalpha() or c in "0123456789" or c in PASS_SIGNS) for c in pw):
+        return "signs"
+    if not (any(c in "0123456789" for c in pw) and any(c.islower() for c in pw) and any(c.isupper() for c in pw)):
+        return "kinds"
+    low = pw.lower()
+    easy = PASS_COMMON | {x for x in (login, "".join(c for c in login if c.isalpha())) if len(x) > 2}
+    letters = lambda s: "".join(c for c in s if c.isalpha())
+    ends = low.strip("0123456789" + PASS_SIGNS)                    # the digits at the ends are digits, those inside stand for letters
+    if len(set(low)) < 5 or "12345678" in low or "87654321" in low or {letters(low), letters(ends.translate(PASS_LEET)), letters(low.translate(PASS_LEET))} & easy:
+        return "common"
+    return ""
+# ---- end of the rules ----
 _slots = threading.BoundedSemaphore(MAX_CONN)
 
 
@@ -91,10 +122,11 @@ def password(item):
     return "busy"
 
 
-def new_password(one):
-    """The hash of the new password, or None: too short, too long, or the two fields differ."""
+def new_password(one, login):
+    """(the hash of the new password, "") or (None, what is wrong with it)."""
     pw = one.get("new", "")
-    return hash_password(pw) if PASS_MIN <= len(pw) <= PASS_MAX and pw == one.get("again") else None
+    flaw = pass_flaw(pw, login) or ("" if pw == one.get("again") else "differ")
+    return (None, flaw) if flaw else (hash_password(pw), "")
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -131,6 +163,8 @@ class H(http.server.BaseHTTPRequestHandler):
             fn()
         except (ValueError, UnicodeError):
             self.answer(400, b"Bad request")
+        except ConnectionError:
+            self.close_connection = True                 # the visitor has left: there is nobody to answer
         except OSError as ex:
             sys.stderr.write(f"wgctl-ask: {ex!r}\n")
             self.answer(503, b"Try again later")
@@ -182,21 +216,23 @@ class H(http.server.BaseHTTPRequestHandler):
         one = self.sent()
         if one is None:
             return
-        new = new_password(one)
-        said = password({"kind": "join", "token": got[0], "hash": new}) if new else "short"
+        with open(got[1], encoding="utf-8") as f:
+            login = LOGIN_RE.search(f.read())
+        new, flaw = new_password(one, login.group(1) if login else "")
+        said = flaw or password({"kind": "join", "token": got[0], "hash": new})
         if said == "yes":
             return self.page(200, "pass-yes.html")
         if said == "old":
             return self.page(410, "pass-old.html")
-        self.answer(303, to=f"/join/{got[0]}#{'short' if said == 'short' else 'busy'}")
+        self.answer(303, to=f"/join/{got[0]}#{said if flaw else 'busy'}")
 
     def change(self, user, one):
         """The person's own new password. wgctl checks the present one."""
-        new, old = new_password(one), one.get("old", "")
-        said = "short" if not new else password({"kind": "password", "user": user, "old": old, "hash": new}) if 0 < len(old) <= PASS_MAX else "wrong"
+        (new, flaw), old = new_password(one, user), one.get("old", "")
+        said = flaw or password({"kind": "password", "user": user, "old": old, "hash": new}) if 0 < len(old) <= PASS_MAX else "wrong"
         if said == "yes":
             return self.page(200, "pass-yes.html")
-        self.answer(303, to=f"/#pass-{said if said in ('short', 'wrong', 'later') else 'busy'}")
+        self.answer(303, to=f"/#pass-{said if flaw or said in ('wrong', 'later') else 'busy'}")
 
     def sent(self):
         """The fields of the form, or None: refused, and the answer is sent."""

@@ -45,7 +45,7 @@ try:                                     # passkeys need signature checks; witho
 except ImportError:
     HAVE_CRYPTO = False
 
-VERSION = "1.28.1"
+VERSION = "1.28.2"
 
 
 def _load_config():
@@ -811,6 +811,7 @@ def _read_groups():
 # changed (/api/live, server-sent events) and re-reads itself only when the hub's data changed ("v").
 ONLINE_SEC = 180                         # as in wgctl
 MAX_LIVE_PAGES = 24
+PASS_SIGNS = '!"№#$;%:?*()-_=+&^~\\|]}[{/><'          # as in wgctl
 _live = {"pages": 0, "run": False, "n": 0, "ok": False, "v": "", "p": {}}
 _live_cond = threading.Condition()
 
@@ -5572,9 +5573,14 @@ class H(http.server.BaseHTTPRequestHandler):
                 f'<p class="hint">{T("Їх отримують сайти, де в «Доступах» вибрано «як у профілі». На кожному сайті групи можна задати окремо. Для групи admin другий фактор вмикається одразу.")}</p></fieldset>')
 
     @staticmethod
+    def pass_rules():
+        """What wgctl demands of a password; it checks it itself."""
+        return e(T("Від 10 символів латиницею: хоча б одна велика літера, одна маленька й одна цифра. Зі знаків можна лише {0}", PASS_SIGNS)) + "."
+
+    @staticmethod
     def phone_field(v):
         return (f'<div><label class="f" for="uph">{T("Номер Signal")}</label><input type="tel" id="uph" name="phone" maxlength="24" placeholder="+380671234567" autocomplete="off" value="{v}">'
-                f'<p class="hint">{T("Сюди приходять коди для 2FA. Порожньо: номер із ключа цієї людини, якщо він є.")}</p></div>')
+                f'<p class="hint">{T("Сюди приходять коди для 2FA. Порожньо: номер із ключа, власник якого лише ця людина.")}</p></div>')
 
     @staticmethod
     def term_field(v):
@@ -5639,7 +5645,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 f'<label class="tog"><input type="radio" name="how" value="password"{" checked" if byhand else ""}><span>{T("Задати пароль")}</span></label></div>'
                 f'<p class="hint if-invite">{T("Хаб надішле в Signal посилання, за яким людина сама задасть пароль. Без номера посилання покажеться вам, щоб скопіювати.")}</p>'
                 f'<div class="if-password"><label class="f" for="up">{T("Пароль (порожньо — згенерувати)")}</label><input type="password" id="up" name="password" minlength="10" maxlength="256" autocomplete="new-password">'
-                f'<p class="hint">{T("Згенерований пароль покажеться один раз.")}</p></div></fieldset>'
+                f'<p class="hint">{self.pass_rules()} {T("Згенерований пароль покажеться один раз.")}</p></div></fieldset>'
                 f'<label class="check"><input type="checkbox" name="mfa" value="1"{" checked" if f.get("mfa") else ""}>{T("Вимагати другий фактор: код із застосунку або ключ входу")}</label>{self.admin_code("uac")}'
                 f'<p class="hint">{T("Сайти відкриваються користувачу в «Доступах».")}</p>'
                 f'<div class="row"><button class="btn" data-tone="add">{T("Додати користувача")}</button></div></form>')
@@ -5817,7 +5823,7 @@ class H(http.server.BaseHTTPRequestHandler):
             self.modal("invite", T("Посилання для пароля"), form("invite", f'<p>{T("Людина сама задасть пароль за одноразовим посиланням, воно діє добу. Попереднє посилання перестане працювати, а теперішній пароль діятиме, доки не задано новий.")}</p>'
                                                                            f'<p>{T("Посилання піде в Signal на {0}.", e(u["phone_to"])) if u["phone_to"] else T("Номера Signal немає, тож посилання покажеться вам один раз, щоб скопіювати.")}</p>'
                                                                            f'{self.code_field("inc", True)}<div class="row"><button class="btn" data-tone="info">{T("Створити посилання")}</button></div>')),
-            self.modal("password", T("Змінити пароль"), form("password", f'<label class="f" for="up">{T("Новий пароль (порожньо — згенерувати)")}</label><input type="password" id="up" name="password" minlength="10" maxlength="256" autocomplete="new-password">'
+            self.modal("password", T("Змінити пароль"), form("password", f'<label class="f" for="up">{T("Новий пароль (порожньо — згенерувати)")}</label><input type="password" id="up" name="password" minlength="10" maxlength="256" autocomplete="new-password"><p class="hint">{self.pass_rules()}</p>'
                                                              f'{self.code_field("pwc", True)}<div class="row"><button class="btn" data-tone="warn">{T("Змінити пароль")}</button></div>')),
             *mfa) + self.group(
             T("Доступи"), T("Що ця людина може відкрити і які пристрої її."),

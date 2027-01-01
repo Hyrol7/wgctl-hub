@@ -246,6 +246,19 @@ def test_messages_go_to_the_group_and_the_answer_to_the_person(ready, tmp_path):
     assert "you now have access to cams.example.org, until 9 February" in q[0]["text"] and "«found»" in q[1]["text"]
 
 
+def test_answer_goes_to_the_number_in_the_sso_profile(ready):
+    """Once, and not to the key they share with somebody."""
+    ready.run("set", "family-tablet", "--phone", "+15551234567")
+    ready.run("sso", "user", "set", "taras", "--phone", "+15557654321")
+    st = ready.state()
+    st["notify"] = {**(st.get("notify") or {}), "group": "g==", "sender": "+15550000000"}
+    (ready.root / "etc/wgctl/state.json").write_text(json.dumps(st))
+    put(ready, ("taras", "site", "cams"))
+    ready.run("request", "approve", "1", "--days", "7", "--groups", "viewer")
+    q = json.loads(ready.read("/var/lib/wgctl/outbox.json"))["queue"]
+    assert [x["to"] for x in q if x["to"] != "g=="] == ["+15557654321"]
+
+
 # ---- pages and Caddy ------------------------------------------------------------------------------------------------
 
 def test_no_access_page_asks_for_its_own_site(ready):
@@ -355,7 +368,7 @@ def test_panel_page(panel):
     hub.run("site", "add", "auth", "http://127.0.0.1:9091")
     hub.run("site", "add", "cams", "http://127.0.0.1:8804")
     for u in ("olena", "taras", "ira"):
-        hub.run("sso", "user", "add", u, "--password-stdin", input="correct horse battery\n")
+        hub.run("sso", "user", "add", u, "--password-stdin", input="Correct-horse-77\n")
     hub.run("site", "set", "cams", "--sso", "on")
     hub.run("site", "revoke", "cams", "*")
     hub.run("site", "grant", "cams", "olena", "--role", "admin")
@@ -402,7 +415,7 @@ def test_panel_page_when_the_site_the_key_or_the_user_is_gone(panel):
     hub.run("site", "add", "cams", "http://127.0.0.1:8804")
     hub.run("site", "add", "wiki", "http://127.0.0.1:8805")
     for u in ("taras", "ira"):
-        hub.run("sso", "user", "add", u, "--password-stdin", input="correct horse battery\n")
+        hub.run("sso", "user", "add", u, "--password-stdin", input="Correct-horse-77\n")
     hub.run("add", "tablet", "--sites", "nas")
     hub.run("set", "tablet", "--owners", "taras")
     hub.run("cloudflare", "--zone", "0123456789abcdef0123456789abcdef")

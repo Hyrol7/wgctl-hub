@@ -442,7 +442,7 @@ def test_sso_users_allow_and_portal(hub_en):
     assert '"$argon2id$v=19$m=65536,t=3,p=4$abc$def"' in y and 'groups: ["admin"]' in y and 'groups: ["user", "diego"]' in y
     # add with a password from stdin: never in the command line; pbkdf2-sha512 digest
     r = subprocess.run([sys.executable, "-I", str(WGCTL), "sso", "user", "add", "mg2", "--display", "МГ-2",
-                        "--groups", "diego", "--password-stdin"], input="correct horse battery\n",
+                        "--groups", "diego", "--password-stdin"], input="Correct-horse-77\n",
                        env=hub_en.env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert re.search(r'mg2:\n    displayname: "МГ-2"\n    password: "\$pbkdf2-sha512\$310000\$[A-Za-z0-9./]{22}\$[A-Za-z0-9./]{86}"',
@@ -548,7 +548,7 @@ def test_sso_users_file_readable_when_it_appears(hub_en):
 
     t = threading.Thread(target=watch, daemon=True)
     t.start()
-    hub_en.run("sso", "user", "add", "bob", "--password-stdin", input="correct horse battery\n")
+    hub_en.run("sso", "user", "add", "bob", "--password-stdin", input="Correct-horse-77\n")
     t.join(10)
     os.close(fd)
     assert seen == [gid]

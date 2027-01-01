@@ -129,7 +129,7 @@ jobs:
           test -z "$(sudo ls -A /var/lib/private/wgctl-ask)"       # wgctl has taken it
           # a new password goes through memory only, and wgctl answers the page (here: no such user)
           to=$(sudo -u caddy curl -sS -o /dev/null -w '%{redirect_url}' --max-time 30 --unix-socket /run/wgctl-ask.sock -H 'Host: example.org' \
-               -H 'Origin: https://example.org' -H 'Remote-User: anna' -d 'kind=password&old=x&new=long-enough-1&again=long-enough-1' http://hub/ask)
+               -H 'Origin: https://example.org' -H 'Remote-User: anna' -d 'kind=password&old=x&new=Long-enough-17&again=Long-enough-17' http://hub/ask)
           case "$to" in *'#pass-busy') ;; *) echo "answer: $to"; exit 1;; esac
           sudo ls -la /run/wgctl-answers /run/wgctl-ask
           test -n "$(sudo ls -A /run/wgctl-answers)" && test -z "$(sudo ls -A /run/wgctl-ask)"
@@ -154,7 +154,7 @@ jobs:
           sudo apt-get install -y -q redis-server >/dev/null
           sudo systemctl disable --now redis-server
           id authelia || sudo useradd --system --user-group --no-create-home authelia
-          echo "ci password only" | sudo wgctl sso user add anna --password-stdin
+          echo "Ci-password-only-7" | sudo wgctl sso user add anna --password-stdin
           sudo wgctl sso sessions on || { sudo journalctl -u wgctl-sessions -b --no-pager | tail -20; exit 1; }
           sudo wgctl sso sessions
           systemctl is-active wgctl-sessions; systemctl is-enabled wgctl-sessions
@@ -174,7 +174,7 @@ jobs:
           sudo python3 - <<'PY'
           import json, runpy, time
           m = runpy.run_path("/usr/local/sbin/vpnadmin")
-          a = {"user": "admin", "pw": m["make_pw"]("ci password only"), "totp": "JBSWY3DPEHPK3PXP", "totp_last": 0,
+          a = {"user": "admin", "pw": m["make_pw"]("Ci-password-only-7"), "totp": "JBSWY3DPEHPK3PXP", "totp_last": 0,
                "backup": [], "created": int(time.time()), "pw_changed": int(time.time()), "epoch": 1}
           open("/etc/vpnadmin/auth.json", "w").write(json.dumps(a))
           PY
@@ -226,7 +226,7 @@ jobs:
           sudo wgctl site add nas http://192.168.1.10:5000
           sudo wgctl site add wiki http://127.0.0.1:8800
           sudo wgctl site add bot http://127.0.0.1:8801
-          for u in olena taras; do echo 'correct horse battery' | sudo wgctl sso user add "$u" --password-stdin; done
+          for u in olena taras; do echo 'Correct-horse-77' | sudo wgctl sso user add "$u" --password-stdin; done
           sudo wgctl sso user set olena --role admin
           sudo wgctl site set wiki --sso on
           sudo wgctl site set bot --sso on --sso-allow group:admin
