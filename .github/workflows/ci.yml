@@ -154,7 +154,7 @@ jobs:
           sudo apt-get install -y -q redis-server >/dev/null
           sudo systemctl disable --now redis-server
           id authelia || sudo useradd --system --user-group --no-create-home authelia
-          echo "ci password only" | sudo wgctl sso user add anna --password-stdin
+          echo "Ci-password-only-7" | sudo wgctl sso user add anna --password-stdin
           sudo wgctl sso sessions on || { sudo journalctl -u wgctl-sessions -b --no-pager | tail -20; exit 1; }
           sudo wgctl sso sessions
           systemctl is-active wgctl-sessions; systemctl is-enabled wgctl-sessions
@@ -174,7 +174,7 @@ jobs:
           sudo python3 - <<'PY'
           import json, runpy, time
           m = runpy.run_path("/usr/local/sbin/vpnadmin")
-          a = {"user": "admin", "pw": m["make_pw"]("ci password only"), "totp": "JBSWY3DPEHPK3PXP", "totp_last": 0,
+          a = {"user": "admin", "pw": m["make_pw"]("Ci-password-only-7"), "totp": "JBSWY3DPEHPK3PXP", "totp_last": 0,
                "backup": [], "created": int(time.time()), "pw_changed": int(time.time()), "epoch": 1}
           open("/etc/vpnadmin/auth.json", "w").write(json.dumps(a))
           PY
