@@ -38,7 +38,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.29.0"
+VERSION = "1.30.0"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -6218,7 +6218,11 @@ def cmd_monitor(a):
         caddy_changed = caddy_changed or bool(over or closed)
         if asks_tidy(st, t):
             caddy_changed = caddy_changed or portal_on(st)
+        over = net_expire(st, t)
+        quiet += over
         save(st)
+        if over:
+            apply_net(st)
         if wg_changed or caddy_changed:
             apply(st, wg=wg_changed, caddy=caddy_changed)
         elif portal_on(st):
@@ -6963,11 +6967,28 @@ def hist_record(st, peers, srv):
                 rows.append((t, f"up:{name}", 1 if h.get("ok") else 0))
                 if h.get("ok") and h.get("ms") is not None:
                     rows.append((t, f"ms:{name}", h["ms"]))
+        net_ids = {r["id"] for r, *_ in net_all_rules(st)}
+        for i, got in (net_counters() if net_ids else {}).items():
+            if i not in net_ids:
+                continue
+            used = 0
+            for d, cur in zip("ab", got):
+                prev = last.get(f"n{d}:{i}", 0)
+                if cur != prev:                 # hundreds of idle rules write nothing
+                    newlast[f"n{d}:{i}"] = cur
+                    if add := cur - prev if cur >= prev else cur:
+                        rows.append((t, f"n{d}:{i}", add))
+                        used = 1
+            if used:
+                newlast[f"nu:{i}"] = t
+        newlast.update({f"ns:{i}": t for i in net_ids if f"ns:{i}" not in last})      # watched since: "never used" needs a beginning
+        gone = [(k,) for k in last if re.match(r"n[abus]:", k) and int(k[3:]) not in net_ids]
         if srv:
             rows += [(t, "load", srv["load"][0]), (t, "mem", srv["mem_pct"]), (t, "disk", srv["disk_pct"])]
         with db:
             db.executemany("INSERT OR REPLACE INTO m (ts, k, v) VALUES (?, ?, ?)", rows)     # again within the same minute: the later
             db.executemany("INSERT OR REPLACE INTO last (k, v) VALUES (?, ?)", newlast.items())
+            db.executemany("DELETE FROM last WHERE k = ?", gone)
             hour = t // 3600 * 3600
             done = int((db.execute("SELECT v FROM meta WHERE k='rolled'").fetchone() or ["0"])[0])
             if done < hour - 3600:
@@ -7321,7 +7342,7 @@ RANGES = {"24h": (86400, 600), "7d": (7 * 86400, 3600), "30d": (30 * 86400, 6 * 
 
 
 def is_counter(k):
-    return k.startswith(("rx:", "tx:"))
+    return k.startswith(("rx:", "tx:", "na:", "nb:"))
 
 
 def history(keys, rng):
@@ -8864,7 +8885,7 @@ AUDIT = {
     "location wake-conf": ("", ""), "backup": (T("Резервні копії: виконано дію"), "system"), "backup run": (T("Створено резервну копію"), "system"),
 }
 AUDIT_HIDE = ("--phone", "--admins", "--email", "--group", "--log-skip", "--paths", "--redirect")      # people's data and secret paths
-READS = {"list", "show", "status", "check", "online"}
+READS = {"list", "show", "status", "check", "online", "traffic"}
 
 
 def audit_words(a):
@@ -9009,6 +9030,8 @@ NET_FORWARD = P(f"/proc/sys/net/ipv4/conf/{IFACE}/forwarding")
 NET_DROPIN = P(f"/etc/systemd/system/wg-quick@{IFACE}.service.d/wgctl-net.conf")
 NET_PORTS = {"ssh": ["tcp/22"], "rdp": ["tcp/3389", "udp/3389"], "files": ["tcp/445"], "web": ["tcp/80", "tcp/443"], "ping": ["icmp"]}
 NET_MAX, NET_RULES_MAX, NET_PORTS_MAX = 50, 500, 20
+NET_TERM_MAX = 366 * 86400
+NET_DENIED_KEEP, NET_DENIED_MAX = 86400, 500            # refused attempts: remembered by the kernel for a day, never more than this many
 
 
 def net_ready():
@@ -9072,11 +9095,21 @@ def net_side(st, net, who):
     return [who] if who.split("/")[0] in members else []
 
 
-def net_flows(st):
+def net_off(st, r, a, b):
+    """Why a rule allows nothing now: its time is over or a network of it is paused."""
+    if r.get("until") and r["until"] <= now():
+        return "until"
+    return "paused" if st["networks"][a].get("paused") or st["networks"][b].get("paused") else ""
+
+
+def net_flows(st, paused=False):
     """What the rules come to: (rule, back, who starts, to whom), the last two as {name: addresses}. One source of truth
-    for the firewall, the access check and the configs."""
+    for the firewall, the access check and the configs. paused: with the rules of paused networks, for the configs only:
+    a pause must not ask everyone to change them."""
     out = []
     for r, a, b in net_all_rules(st):
+        if (off := net_off(st, r, a, b)) and not (paused and off == "paused"):
+            continue
         for back in (False, True) if r.get("both") else (False,):
             x, y = net_side(st, a, r["from"]), net_side(st, b, r["to"])
             src = {n: v for n in (y if back else x) if (v := net_addrs(st, n, True))}
@@ -9129,19 +9162,30 @@ def render_net_nft(st):
     lines = [T("# Згенеровано wgctl. Не редагуйте вручну: зміни зітруться."), "table inet filter {", "\tchain wgctl_net {"]
     flows = net_flows(st)
     if flows:
+        # what each rule carried, from its first side to the second (a) and back (b); counting changes nothing in what passes
+        ids = sorted({r["id"] for r, *_ in flows})
+        lines[2:2] = [f"\tcounter wgctl_r{i}{d} {{ }}" for i in ids for d in "ab"] + [
+            f"\tset wgctl_denied {{ type ipv4_addr . ipv4_addr . inet_proto . inet_service; size {NET_DENIED_MAX}; flags dynamic,timeout; timeout {NET_DENIED_KEEP}s; counter; }}",
+            f"\tset wgctl_denied_ping {{ type ipv4_addr . ipv4_addr; size {NET_DENIED_MAX}; flags dynamic,timeout; timeout {NET_DENIED_KEEP}s; counter; }}"]
         lines.append("\t\tct state invalid drop")
     flat = lambda side: ", ".join(str(n) for n in ipaddress.collapse_addresses(ipaddress.ip_network(x) for v in side.values() for x in v))
-    for r, _, src, dst in flows:
+    for r, back, src, dst in flows:
+        one, two = (f"wgctl_r{r['id']}{d}" for d in ("ba" if back else "ab"))
+        ok = f'counter name ct direction map {{ original : "{one}", reply : "{two}" }} accept   # {r["id"]}'
         head = (f'\t\tiifname "{IFACE}" oifname "{IFACE}" ct original ip saddr {{ {flat(src)} }} '
                 f"ct original ip daddr {{ {flat(dst)} }}")
         for proto in ("tcp", "udp"):
             ports = [p[4:] for p in r["ports"] if p.startswith(proto)]
             if ports:
-                lines.append(f"{head} ct protocol {proto} ct original proto-dst {{ {nft_merge(ports)} }} accept   # {r['id']}")
+                lines.append(f"{head} ct protocol {proto} ct original proto-dst {{ {nft_merge(ports)} }} {ok}")
         if "icmp" in r["ports"]:
-            lines.append(f"{head} ct protocol icmp accept   # {r['id']}")
+            lines.append(f"{head} ct protocol icmp {ok}")
         if not r["ports"]:
-            lines.append(f"{head} accept   # {r['id']}")
+            lines.append(f"{head} {ok}")
+    if flows:                                   # the chain ends here and the caller drops the rest: only remember who tried
+        seen = f'\t\tiifname "{IFACE}" oifname "{IFACE}" ct state new meta l4proto'
+        lines += [f"{seen} {{ tcp, udp }} update @wgctl_denied {{ ip saddr . ip daddr . meta l4proto . th dport }}",
+                  f"{seen} icmp update @wgctl_denied_ping {{ ip saddr . ip daddr }}"]
     lines += ["\t}", "}"]
     return "\n".join(lines) + "\n"
 
@@ -9202,7 +9246,69 @@ def apply_net(st):
                 if old is not None:
                     write_file(NET_NFT, old, 0o644)
                 die(T("nftables не прийняв правила мереж: ") + r.stderr.strip())
+            have = set(re.findall(r"wgctl_r\d+[ab]", run(["nft", "-j", "list", "counters", "table", "inet", "filter"], check=False).stdout))
+            gone = sorted(have - set(re.findall(r"wgctl_r\d+[ab]", new)))
+            if gone:                            # counters of rules that are no more
+                run(["nft", "-f", "-"], "".join(f"delete counter inet filter {n}\n" for n in gone), check=False)
     net_forwarding(on)
+
+
+def nft_json(*what):
+    """Objects of `nft -j list ...`; [] without nftables or without such an object."""
+    if os.environ.get("WGCTL_NFT_JSON"):
+        with open(os.environ["WGCTL_NFT_JSON"]) as f:
+            text = f.read()
+    elif DRY:
+        return []
+    else:
+        text = run(["nft", "-j", "list", *what], check=False).stdout
+    try:
+        return json.loads(text or "{}").get("nftables", [])
+    except ValueError:
+        return []
+
+
+def net_counters():
+    """{rule: [bytes from its first side to the second, back]} since the rule was loaded."""
+    out = {}
+    for x in nft_json("counters", "table", "inet", "filter"):
+        m = re.fullmatch(r"wgctl_r(\d+)([ab])", (x.get("counter") or {}).get("name", ""))
+        if m:
+            out.setdefault(int(m.group(1)), [0, 0])["ab".index(m.group(2))] = x["counter"]["bytes"]
+    return out
+
+
+def net_denied(st):
+    """Attempts of the last day that no rule allows: who, whom, the port, how many packets and when last. What a rule
+    allows by now is left out."""
+    who = {c["ip"]: n for n, c in st["clients"].items() if c["status"] != "revoked"}
+    who.update({l["ip"]: n for n, l in st["locations"].items()})
+    who.update({d["ip"]: n for n, _, d in all_devices(st)})
+    nets = [(ipaddress.ip_network(x), n) for n, l in st["locations"].items() for x in l.get("networks", [])]
+    name = lambda ip: who.get(ip) or next((n for net, n in nets if ipaddress.ip_address(ip) in net), "")
+    flows, out, t = net_flows(st), [], now()
+    names = ("wgctl_denied", "wgctl_denied_ping")
+    for s in [x["set"] for n in names for x in nft_json("set", "inet", "filter", n) if (x.get("set") or {}).get("name") == n]:
+        for e in s.get("elem", []):
+            e = e.get("elem", e)
+            v = [str(x) for x in e["val"]["concat"]]
+            src, dst, port = v[0], v[1], "icmp" if len(v) == 2 else f"{ {'6': 'tcp', '17': 'udp'}.get(v[2], v[2]) }/{v[3]}"
+            if net_passes(flows, src, dst, port):
+                continue
+            out.append({"src": src, "dst": dst, "from": name(src), "to": name(dst), "port": port, "n": (e.get("counter") or {}).get("packets", 1),
+                        "last": t - max(0, NET_DENIED_KEEP - int(e.get("expires", NET_DENIED_KEEP)))})
+    return sorted(out, key=lambda x: (-x["last"], x["src"], x["port"]))[:200]
+
+
+def net_expire(st, t):
+    """Rules whose time is over go away. Returns records for the journal."""
+    out = []
+    for r, a, b in net_all_rules(st):
+        if r.get("until") and r["until"] <= t:
+            (st["networks"][a]["rules"] if a == b else st["net_joins"]).remove(r)
+            out.append({"text": T("Мережа {0}: час правила {1} минув, доступ закрито", a, net_rule_str(r, a, b)), "cat": "access", "level": "info",
+                        "objs": list(dict.fromkeys((f"n/{a}", f"n/{b}"))), "src": "hub"})
+    return out
 
 
 def net_rename(st, old, new):
@@ -9219,7 +9325,7 @@ def net_rename(st, old, new):
 def net_links(st):
     """Who has a rule with whom: {member: the others}. Worked out once when many configs are looked at."""
     out = {}
-    for _, _, src, dst in net_flows(st):
+    for _, _, src, dst in net_flows(st, paused=True):
         a, b = {n.split("/")[0] for n in src}, {n.split("/")[0] for n in dst}
         for one, others in ((a, b), (b, a)):
             for n in one:
@@ -9366,11 +9472,80 @@ def cmd_net_rm(a):
 
 def net_rule_str(r, net="", to_net=""):
     side = lambda w, n: (T("усі") if w == "*" else w) + (f" ({n})" if net != to_net else "")
-    return f"{side(r['from'], net)} {'<->' if r.get('both') else '->'} {side(r['to'], to_net)}: {net_ports_str(r['ports'])}"
+    return f"{side(r['from'], net)} {'<->' if r.get('both') else '->'} {side(r['to'], to_net)}: {net_ports_str(r['ports'])}" + (T(", до {0}", fmt_ts(r["until"])) if r.get("until") else "")
+
+
+def net_term(v):
+    """"30m", "2h", "7d", "day" (until midnight) -> when the rule ends; "" or "always" -> 0."""
+    if not v or v == "always":
+        return 0
+    if v == "day":
+        return int(dt.datetime.combine(today() + dt.timedelta(days=1), dt.time(), TZ).timestamp())
+    m = re.fullmatch(r"([1-9]\d{0,4})([mhd])", v)
+    sec = int(m.group(1)) * {"m": 60, "h": 3600, "d": 86400}[m.group(2)] if m else 0
+    if not 0 < sec <= NET_TERM_MAX:
+        die(T("Строк: 30m, 2h, 7d, day (до кінця дня) або always"))
+    return now() + sec
+
+
+def cmd_net_pause(a, on):
+    with Lock():
+        st = load()
+        x = get_net(st, a.name)
+        if bool(x.get("paused")) == on:
+            die(T("Мережу {0} вже поставлено на паузу", a.name) if on else T("Мережа {0} і так працює", a.name))
+        if on:
+            x["paused"] = now()
+        else:
+            x.pop("paused")
+        net_save(st)
+    words = T("Мережу {0} поставлено на паузу: доступ за її правилами закрито", a.name) if on else T("Мережа {0} знову працює", a.name)
+    tell("act.do", {"text": words}, "access")
+    print(words)
+
+
+def cmd_net_traffic(a):
+    """What the rules carried by time, when each was last used, and what was refused."""
+    st = load()
+    span, step = {"24h": (86400, 1800), "7d": (7 * 86400, 3 * 3600)}[a.range]
+    t = now()
+    since = (t - span) // step * step
+    rules = {r["id"]: {"a": 0, "b": 0, "used": 0, "since": r.get("created", 0), "pts": {}} for r, *_ in net_all_rules(st)}
+    if rules and os.path.exists(HISTORY_DB):
+        db = hist_db()
+        try:
+            # whole hours from h, the rest from the minutes
+            edge = int((db.execute("SELECT v FROM meta WHERE k = 'rolled'").fetchone() or ["0"])[0]) + 3600 if a.range == "7d" else since
+            sql = "SELECT k, ts / ? * ?, SUM({0}) FROM {1} WHERE k GLOB 'n[ab]:*' AND ts >= ? AND ts < ? GROUP BY k, ts / ?"
+            rows = db.execute(sql.format("v", "m"), (step, step, max(edge, since), t + 60, step)).fetchall()
+            if edge > since:
+                rows += db.execute(sql.format("sum", "h"), (step, step, since, edge, step)).fetchall()
+            for k, ts, v in rows:
+                x = rules.get(int(k[3:]))
+                if x:
+                    x[k[1]] += int(v)
+                    x["pts"].setdefault((ts - since) // step, [0, 0])["ab".index(k[1])] += int(v)
+            for k, v in db.execute("SELECT k, v FROM last WHERE k GLOB 'n[us]:*'"):
+                x = rules.get(int(k[3:]))
+                if x:
+                    x["used" if k[1] == "u" else "since"] = int(v) if k[1] == "u" else x["since"] or int(v)
+        finally:
+            db.close()
+    for x in rules.values():
+        x["pts"] = [[i, *v] for i, v in sorted(x["pts"].items())]
+    v = {"range": a.range, "from": since, "step": step, "to": t, "rules": {str(i): x for i, x in rules.items()}, "denied": net_denied(st)}
+    if a.json:
+        print(json.dumps(v, ensure_ascii=False))
+        return
+    for r, n, m in sorted(net_all_rules(st), key=lambda x: -sum(rules[x[0]["id"]][d] for d in "ab")):
+        x = rules[r["id"]]
+        print(f"{r['id']:>4}  {n}  {net_rule_str(r, n, m)}   -> {human(x['a'])}  <- {human(x['b'])}   {ago(x['used']) if x['used'] else '-'}")
+    for x in v["denied"][:20]:
+        print(T("Без дозволу: {0} -> {1}, {2}, пакетів {3}, {4}", x["from"] or x["src"], x["to"] or x["dst"], x["port"], x["n"], ago(x["last"])))
 
 
 def cmd_net_rule(a):
-    ports = net_ports_parse(a.ports)
+    ports, until = net_ports_parse(a.ports), net_term(a.term)
     with Lock():
         st = load()
         x, other = get_net(st, a.name), a.to_net or a.name
@@ -9390,10 +9565,19 @@ def cmd_net_rule(a):
         if other != a.name:
             r.update(net=a.name, to_net=other)
         rules = x["rules"] if other == a.name else st.setdefault("net_joins", [])
-        if any({k: v for k, v in o.items() if k != "id"} == {k: v for k, v in r.items() if k != "id"} for o in rules):
+        same = lambda o: {k: v for k, v in o.items() if k not in ("id", "until", "created")}
+        old = next((o for o in rules if same(o) == same(r)), None)
+        if old and not old.get("until") and not until:
             die(T("Таке правило вже є"))
-        st["net_seq"] = r["id"]
-        rules.append(r)
+        if old:                                 # the same access for another time: no second rule beside the first
+            r = old
+            r.pop("until", None)
+        else:
+            st["net_seq"] = r["id"]
+            r["created"] = now()
+            rules.append(r)
+        if until:
+            r["until"] = until
         net_save(st)
         links = net_links(st)
         due = [n for n in sorted(st["clients"] | st["locations"]) if net_conf_due(st, n, links)]
@@ -9502,6 +9686,18 @@ def net_find(st, who, source):
     return ip, ""
 
 
+def net_port_in(ports, want):
+    """Whether "tcp/22" or "icmp" is among the ports of a rule; no ports: everything."""
+    proto, _, n = want.partition("/")
+    spans = [(p.split("/")[1].split("-") * 2)[:2] for p in ports if "/" in p and p.startswith(proto + "/")]
+    return not ports or want in ports or bool(n) and any(int(lo) <= int(n) <= int(hi) for lo, hi in spans)
+
+
+def net_passes(flows, src, dst, port):
+    at = lambda ip, side: any(ipaddress.ip_address(ip) in ipaddress.ip_network(n) for v in side.values() for n in v)
+    return any(net_port_in(r["ports"], port) and at(src, s) and at(dst, d) for r, _, s, d in flows)
+
+
 def net_check(st, src, dst, port):
     """The rule that lets src reach dst on a port, as the firewall sees it: {"ok", "rule", "why"}."""
     want = net_ports_parse(port)
@@ -9510,20 +9706,14 @@ def net_check(st, src, dst, port):
     (sip, bad), (dip, bad2) = net_find(st, src, True), net_find(st, dst, False)
     inside = lambda ip, side: any(ipaddress.ip_address(ip) in ipaddress.ip_network(n) for v in side.values() for n in v)
     named = lambda who, ip, side: inside(ip, side) and ("/" in who or who not in st["locations"] or who in side)
-
-    def fits(p):
-        if p == want[0]:
-            return True
-        proto, _, span = p.partition("/")
-        if proto != want[0].split("/")[0] or "-" not in span:
-            return False
-        lo, hi = map(int, span.split("-"))
-        return lo <= int(want[0].split("/")[1]) <= hi
     for r, _, s, d in net_flows(st):
-        if named(src, sip, s) and named(dst, dip, d) and (not r["ports"] or any(map(fits, r["ports"]))):
+        if named(src, sip, s) and named(dst, dip, d) and net_port_in(r["ports"], want[0]):
             net, to_net = next((n, m) for x, n, m in net_all_rules(st) if x is r)
             return {"ok": net_ready(), "rule": r["id"], "net": net, "to_net": to_net, "text": net_rule_str(r, net, to_net),
                     "why": "" if net_ready() else T("правила ще не діють: sudo wgctl net setup")}
+    for r, _, s, d in net_flows(st, paused=True):
+        if not (bad or bad2) and named(src, sip, s) and named(dst, dip, d) and net_port_in(r["ports"], want[0]):
+            return {"ok": False, "rule": None, "why": T("правило {0} це дозволяє, але його мережу поставлено на паузу", r["id"])}
     return {"ok": False, "rule": None, "why": bad or bad2 or T("жодне правило цього не дозволяє")}
 
 
@@ -10868,7 +11058,7 @@ PANEL_CMDS = {"status", "addresses", "activity", "list", "show", "move", "rename
               "add", "reissue", "disable", "enable", "extend", "revoke", "trust", "clear", "set", "grant", "deny", "event"}
 PANEL_SUBCMDS = {"update": {"status", "check", "pre", "start", "rollback"}, "location": {"add", "set", "rename", "rm", "list", "conf", "rules", "reissue", "device-add", "device-set", "device-rename", "device-rm", "device-check", "device-conf", "device-wake", "device-state", "wake-conf"}, "site": {"add", "set", "rm", "restore", "list", "check", "grant", "revoke"}, "tcp": {"add", "set", "rm", "restore", "list"},
              "notify": {"show", "set", "apply", "test", "groups", "create-group"}, "backup": {"run", "status"},
-             "net": {"list", "check", "conf", "add", "set", "rename", "rm", "rule", "turn", "unrule", "done"},
+             "net": {"list", "check", "conf", "add", "set", "rename", "rm", "rule", "turn", "unrule", "done", "pause", "resume", "traffic"},
              "access": {"apply"}, "request": {"list", "approve", "refuse"}}
 PANEL_SSO_USER = {"list", "import", "invite", "add", "set", "rm", "reset-2fa", "sign-out", "unblock"}
 
@@ -11293,7 +11483,16 @@ def main():
     p.add_argument("--ports", required=True, help="22,53/udp,8000-8100,ssh,rdp,files,web,ping,any")
     p.add_argument("--both", action="store_true", help=T("в обидва боки: з'єднання може почати кожен"))
     p.add_argument("--to-net", help=T("друга мережа, якщо правило їх поєднує"))
+    p.add_argument("--for", dest="term", help=T("на який час: 30m, 2h, 7d, day (до кінця дня); типово назавжди"))
     p.set_defaults(f=cmd_net_rule)
+    for n, on, about in (("pause", True, T("тимчасово закрити доступ за всіма правилами мережі")), ("resume", False, T("зняти мережу з паузи"))):
+        p = nt.add_parser(n, help=about)
+        p.add_argument("name")
+        p.set_defaults(f=lambda a, on=on: cmd_net_pause(a, on))
+    p = nt.add_parser("traffic", help=T("трафік правил і спроби без дозволу"))
+    p.add_argument("--range", choices=["24h", "7d"], default="24h")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(f=cmd_net_traffic)
     p = nt.add_parser("turn", help=T("напрямок правила: в один бік чи в обидва"))
     p.add_argument("id", type=int)
     p.add_argument("way", choices=["one", "both"])

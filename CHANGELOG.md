@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.30.0
+
+- The map on the overview shows the networks: who is in which one, arrows of the allowed connections and the traffic along them, now, for a day and for a
+  week. The view with the hub in the middle stays one click away. Hubs without networks keep the map they had.
+- From the map: add a rule, change its direction or delete it, check whether one member reaches another, add a key to a network, search, filter, full screen.
+- Traffic of every rule, with a chart and the time it was last used (`wgctl net traffic`). Rules unused for 30 days are named.
+- Refused attempts of the last day: who tried to reach whom and on which port, with a button to allow it.
+- A network can be paused and resumed (`wgctl net pause`, `wgctl net resume`): access closes at once, rules and configs stay.
+- A rule for a time (`--for 2h`, `7d`, `day`): it closes by itself, and the journal says so.
+- Going back to 1.29: it ignores pauses and time limits, so delete paused and timed rules first.
+
 ## 1.29.0
 
 - Networks: keys and locations can now reach each other directly, by rules. A new page "Networks" in the panel and `wgctl net`: create a network, add keys
