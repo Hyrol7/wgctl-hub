@@ -4808,7 +4808,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 elif self.act(s, ["location", "reissue", name], T("Нові ключі для {0} створено. Старий конфіг не працює, налаштуйте роутер за новим.", name)):
                     s["made"][f"loc:{name}"] = time.time()
             raise Redirect(f"/l/{name}")
-        prefetch(("location", "list"), ("site", "list"), ("status",), ("history", f"loc:{name}", "--range", self.rng()), ("location", "rules", name))
+        prefetch(("location", "list"), ("site", "list"), ("status",), ("history", f"loc:{name}", "--range", self.rng()))
         l = next((x for x in wgj("location", "list") if x["name"] == name), None)
         if not l:
             return self.layout(s, name, self.hero(T("Локацію не знайдено")), "", "locations")
