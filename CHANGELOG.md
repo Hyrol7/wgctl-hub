@@ -2,7 +2,7 @@
 
 ## 1.28.2
 
-- SSO passwords: a new password needs at least 10 characters with an upper-case letter, a lower-case letter and a digit; of signs only
+- SSO passwords: a new password needs at least 10 characters with an upper-case letter, a lower-case letter and a digit; letters are Latin only, of signs only
   `!"№#$;%:?*()-_=+&^~\|]}[{/><` are allowed. Popular passwords, the login with digits and a few repeated characters are refused. The same
   rules on the home page, behind a one-time link, in the panel and in the terminal; each form says what is wrong. Passwords set earlier keep working.
 - Security: a one-time code or a password link for a person without a Signal number of their own no longer goes to the number of a key that

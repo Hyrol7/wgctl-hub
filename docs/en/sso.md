@@ -90,7 +90,7 @@ sudo wgctl sso user list
 
 **Roles and groups.** Every user has one role: `admin`, `user` or `viewer` (read only). Who needs a second factor is chosen for each user, see below. The role reaches the services as a group of the same name in the `Remote-Groups` header, so each service maps it to its own three roles. The service itself enforces read-only access. Extra groups (`--groups`) are for access to particular sites. In the panel these are the "default groups" of the profile; the page of the user shows what each site really receives.
 
-**What a password must be.** At least 10 characters with an upper-case letter, a lower-case letter and a digit. The only signs allowed are ``!"№#$;%:?*()-_=+&^~\|]}[{/><``; spaces are refused. The hub also refuses popular passwords (`Password123!`, `Qwerty12345`), the person's own login with digits, and passwords made of a few repeated characters. The rules are the same on the home page, behind a one-time link, in the panel and in the terminal. Passwords set earlier keep working.
+**What a password must be.** At least 10 characters, Latin letters only, with an upper-case letter, a lower-case letter and a digit. The only signs allowed are ``!"№#$;%:?*()-_=+&^~\|]}[{/><``; spaces are refused. The hub also refuses popular passwords (`Password123!`, `Qwerty12345`), the person's own login with digits, and passwords made of a few repeated characters. The rules are the same on the home page, behind a one-time link, in the panel and in the terminal. Passwords set earlier keep working.
 
 Passwords go on stdin only, never in the command line. wgctl writes `users.yml` itself (PBKDF2-SHA512, which Authelia reads); Authelia picks the file up without a restart, so sessions survive.
 

@@ -57,9 +57,7 @@ PASS_COMMON = frozenset("""password passwort passw pass parol parolparol qwerty 
 zxcv zxcvb zxcvbn zxcvbnm qaz qazwsx qazwsxedc wsx qwe asd zxc qweasd qweasdzxc qweqwe asdasd zxczxc abc abcd abcde abcdef abcdefg abcdefgh abcabc aaa admin administrator
 root user test tester guest login welcome letmein changeme default master secret hello helloworld iloveyou love monkey dragon football baseball
 sunshine princess superman batman shadow michael jordan charlie summer winter spring autumn january december google facebook samsung
-computer internet server service company office home family ukraine ukraina kyiv kiev lviv odesa odessa slava slavaukraini privet marina
-пароль парольпароль йцукен йцукенг йцукенгш йцукенгшщзхї йцукенгшщзхъ йцу фіва фіфа фыва фывапролдж ячсмить ячсміть привіт привет україна украина київ киев слава славаукраїні адмін админ
-любов любовь сонечко солнышко наташа""".split())
+computer internet server service company office home family ukraine ukraina kyiv kiev lviv odesa odessa slava slavaukraini privet marina""".split())
 PASS_LEET = str.maketrans("0134578$!|", "oleastbsil")
 
 
@@ -67,6 +65,8 @@ def pass_flaw(pw, login=""):
     """What is wrong with a new password: one word, "" when it is good."""
     if not PASS_MIN <= len(pw) <= PASS_MAX:
         return "short"
+    if any(c.isalpha() and not c.isascii() for c in pw):           # Latin letters only: a Cyrillic layout is easy to miss
+        return "latin"
     if any(not (c.isalpha() or c in "0123456789" or c in PASS_SIGNS) for c in pw):
         return "signs"
     if not (any(c in "0123456789" for c in pw) and any(c.islower() for c in pw) and any(c.isupper() for c in pw)):

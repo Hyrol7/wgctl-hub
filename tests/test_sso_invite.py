@@ -18,7 +18,7 @@ from test_portal import page, setup
 from test_requests import Unix
 from test_sso_code import everything
 
-OLD, NEW = "Long-enough-pass7", "Мій-новий-Пароль-27"
+OLD, NEW = "Long-enough-pass7", "Moia-nova-Kava-27"
 
 
 def user(hub, name):
@@ -269,11 +269,11 @@ def test_rules_are_the_same_everywhere():
 
 
 @pytest.mark.parametrize("pw, why", [
-    ("Kavun-7-zelenyi", ""), ("Кавун7зелений", ""), ('Aa1!"№#$;%:?*()-_=+&^~\\|]}[{/><', ""), ("MyPassword-of-the-year-7", ""), ("Abcdefghi1j2k", ""), ("aB3" * 4 + "xYz", ""),
+    ("Kavun-7-zelenyi", ""), ('Aa1!"№#$;%:?*()-_=+&^~\\|]}[{/><', ""), ("MyPassword-of-the-year-7", ""), ("Abcdefghi1j2k", ""), ("aB3" * 4 + "xYz", ""),
     ("Aa1bcdefg", "short"), ("Aa1" * 86, "short"), ("", "short"),
     ("kavun-7-zelenyi", "kinds"), ("KAVUN-7-ZELENYI", "kinds"), ("Kavun-zelenyi", "kinds"), ("Kavun-zelenyi-٧", "signs"),
-    ("Kavun 7 zelenyi", "signs"), ("Kavun@7zelenyi", "signs"), ("Kavun.7zelenyi", "signs"), ("Kavun7\x00zelenyi", "signs"), ("Kavun7🙂zelenyi", "signs"), ("Kavun7'zelenyi", "signs"),
-    ("Password123", "common"), ("Pa$$w0rd2027", "common"), ("Qwerty12345", "common"), ("1234567890Qq", "common"), ("Qwertyuiop1", "common"), ("Йцукен12345", "common"), ("Пароль2027!", "common"),
+    ("Кавун7зелений", "latin"), ("Kavun-7-zelenуi", "latin"), ("Kavun-7-zélenyi", "latin"), ("Kavun 7 zelenyi", "signs"), ("Kavun@7zelenyi", "signs"), ("Kavun.7zelenyi", "signs"), ("Kavun7\x00zelenyi", "signs"), ("Kavun7🙂zelenyi", "signs"), ("Kavun7'zelenyi", "signs"),
+    ("Password123", "common"), ("Pa$$w0rd2027", "common"), ("Qwerty12345", "common"), ("1234567890Qq", "common"), ("Qwertyuiop1", "common"), ("Йцукен12345", "latin"), ("Пароль2027!", "latin"),
     ("Admin123456", "common"), ("Aa11111111", "common"), ("Welcome-2027", "common"), ("Olena-123456", "common"), ("123Olena456", "common")])
 def test_what_a_password_must_be(pw, why):
     for name in ("wgctl", "wgctl-ask"):

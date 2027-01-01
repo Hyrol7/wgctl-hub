@@ -5575,7 +5575,7 @@ class H(http.server.BaseHTTPRequestHandler):
     @staticmethod
     def pass_rules():
         """What wgctl demands of a password; it checks it itself."""
-        return e(T("Від 10 символів: хоча б одна велика літера, одна маленька й одна цифра. Зі знаків можна лише {0}", PASS_SIGNS)) + "."
+        return e(T("Від 10 символів латиницею: хоча б одна велика літера, одна маленька й одна цифра. Зі знаків можна лише {0}", PASS_SIGNS)) + "."
 
     @staticmethod
     def phone_field(v):
