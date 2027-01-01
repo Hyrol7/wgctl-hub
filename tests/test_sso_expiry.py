@@ -11,7 +11,7 @@ def day(n):
 
 
 def user(hub, name, *extra):
-    hub.run("sso", "user", "add", name, "--password-stdin", *extra, input="long-enough-password\n")
+    hub.run("sso", "user", "add", name, "--password-stdin", *extra, input="Long-enough-pass7\n")
 
 
 def view(hub, name):
@@ -80,7 +80,7 @@ def test_panel(panel):
     h, c = panel.hub, Client(panel)
     c.login()
     tok = c.csrf(c.req("GET", "/users")[2])
-    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "password": "long-enough-password", "expires": day(9)})
+    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "password": "Long-enough-pass7", "expires": day(9)})
     assert h.state()["sso"]["users"]["anna"]["expires"] == day(9)
     assert "Valid until" in c.req("GET", "/users/anna")[2]
     c.req("POST", "/users/anna", {"csrf": tok, "act": "save", "display": "Anna", "email": "", "role": "user", "groups": "", "phone": "", "expires": ""})

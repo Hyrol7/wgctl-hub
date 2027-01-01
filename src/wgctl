@@ -38,7 +38,7 @@ import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
 
-VERSION = "1.28.1"
+VERSION = "1.28.2"
 
 # ---- paths (WGCTL_ROOT is for tests only) -----------------------------------
 ROOT = os.environ.get("WGCTL_ROOT", "")
@@ -1302,7 +1302,7 @@ h1{font-size:23px;line-height:1.25;font-weight:650;letter-spacing:-.015em;margin
 .go{display:inline-flex;align-items:center;min-height:44px;max-width:100%;margin-top:20px;padding:9px 18px;border-radius:9px;background:var(--ink);color:var(--card);font-weight:550;font-size:14.5px;text-decoration:none;overflow-wrap:anywhere}.go:hover{opacity:.86}.go:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 .two{background:none;color:var(--ink);box-shadow:inset 0 0 0 1px var(--line);margin-left:8px}@media (max-width:480px){.go{display:flex;justify-content:center}.two{margin:10px 0 0}}.wide{display:flex;justify-content:center;margin:10px 0 0}
 form{margin:18px 0 0;text-align:left}label{display:block;font-weight:600;font-size:14px;margin-bottom:6px}textarea{display:block;width:100%;min-height:96px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
-input{display:block;width:100%;min-height:44px;margin:5px 0 14px;padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font:inherit;font-weight:400}input[readonly]{color:var(--soft)}
+input{display:block;width:100%;min-height:44px;margin:5px 0 14px;padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font:inherit;font-weight:400}input[readonly]{color:var(--soft)}.rule{font-size:13px;margin:-8px 0 14px;overflow-wrap:anywhere}
 .err{display:none;margin:16px 0 0;padding:9px 12px;border-radius:9px;background:color-mix(in srgb,var(--bad) 10%,var(--card));color:var(--bad);text-align:left}.err:target{display:block}
 textarea:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-offset:1px}form .go{width:100%;justify-content:center;border:0;cursor:pointer;font-family:inherit}
 .art{display:block;width:100%;height:auto;margin:16px 0 0}.art *{transform-box:fill-box;transform-origin:center}
@@ -1380,15 +1380,20 @@ def stub_html(title, text, art="", home=False, ask="", form="", head=""):
 """
 
 
+PASS_FLAWS = ("short", "signs", "kinds", "common", "differ")          # the answers of wgctl-ask to a new password
+
+
 def pass_fields():
     """The two fields of a new password."""
-    one = lambda name, words: (f'<label>{words}<input type="password" name="{name}" required minlength="10" maxlength="256" autocomplete="new-password"></label>')
-    return one("new", T("Новий пароль")) + one("again", T("Ще раз"))
+    rule = html.escape(pass_rules())
+    one = lambda name, words, more: (f'<label>{words}<input type="password" name="{name}" required minlength="{PASS_MIN}" maxlength="{PASS_MAX}"{more} autocomplete="new-password"></label>')
+    return (one("new", T("Новий пароль"), f' pattern="{html.escape(PASS_PATTERN)}" title="{rule}" passwordrules="minlength: {PASS_MIN}; required: lower; required: upper; required: digit; allowed: [-_!#$%*+=?];"')
+            + f'<p class="rule">{rule}</p>' + one("again", T("Ще раз"), ""))
 
 
 def pass_errors(prefix, *names):
     """Shown by the address the form comes back to: the pages of the hub have no scripts."""
-    words = {"short": T("Паролі мають бути однакові й не коротші за 10 символів."), "busy": T("Не вдалося зберегти пароль. Спробуйте ще раз за хвилину."),
+    words = {**{k: html.escape(pass_words(k)) for k in PASS_FLAWS}, "busy": T("Не вдалося зберегти пароль. Спробуйте ще раз за хвилину."),
              "wrong": T("Теперішній пароль неправильний. Пароль не змінено."), "later": T("Забагато спроб. Спробуйте за 15 хвилин.")}
     return "".join(f'<p class="err" id="{prefix}{n}" role="alert">{words[n]}</p>' for n in names)
 
@@ -1397,8 +1402,8 @@ def join_html(st, name, until):
     """The page of a one-time link."""
     e = html.escape
     login = f'<label>{T("Ваш логін")}<input readonly name="username" autocomplete="username" value="{e(name)}"></label>'
-    form = (f'{pass_errors("", "short", "busy")}<form method="post">{login}{pass_fields()}'
-            f'<p>{T("Щонайменше 10 символів. Посилання діє один раз, до {0}.", f"{day_words(until)} {fmt_ts(until)[11:]}")}</p><button class="go">{T("Зберегти й увійти")}</button></form>')
+    form = (f'{pass_errors("", *PASS_FLAWS, "busy")}<form method="post">{login}{pass_fields()}'
+            f'<p>{T("Посилання діє один раз, до {0}.", f"{day_words(until)} {fmt_ts(until)[11:]}")}</p><button class="go">{T("Зберегти й увійти")}</button></form>')
     return stub_html(T("Вітаємо, {0}", e(sso_users(st)[name].get("display") or name)), T("Задайте пароль, щоб входити на сайти {0}.", e(BRAND)), form=form)
 
 
@@ -3062,6 +3067,52 @@ def ab64(b):
     return base64.b64encode(b).decode().replace("+", ".").rstrip("=")
 
 
+# ---- rules for a password (the same lines in wgctl and wgctl-ask, a test compares them) ----
+PASS_MIN, PASS_MAX = 10, 256
+PASS_SIGNS = '!"№#$;%:?*()-_=+&^~\\|]}[{/><'
+# what stays of a popular password without its digits and signs: Password123!, P@ssw0rd2027 and Qwerty12345 are all here
+PASS_COMMON = frozenset("""password passwort passw pass parol parolparol qwerty qwertyu qwertyui qwertyuiop qwert qwertz azerty asdf asdfg asdfgh asdfghjkl
+zxcv zxcvb zxcvbn zxcvbnm qaz qazwsx qazwsxedc wsx qwe asd zxc qweasd qweasdzxc qweqwe asdasd zxczxc abc abcd abcde abcdef abcdefg abcdefgh abcabc aaa admin administrator
+root user test tester guest login welcome letmein changeme default master secret hello helloworld iloveyou love monkey dragon football baseball
+sunshine princess superman batman shadow michael jordan charlie summer winter spring autumn january december google facebook samsung
+computer internet server service company office home family ukraine ukraina kyiv kiev lviv odesa odessa slava slavaukraini privet marina
+пароль парольпароль йцукен йцукенг йцукенгш йцукенгшщзхї йцукенгшщзхъ йцу фіва фіфа фыва фывапролдж ячсмить ячсміть привіт привет україна украина київ киев слава славаукраїні адмін админ
+любов любовь сонечко солнышко наташа""".split())
+PASS_LEET = str.maketrans("0134578$!|", "oleastbsil")
+
+
+def pass_flaw(pw, login=""):
+    """What is wrong with a new password: one word, "" when it is good."""
+    if not PASS_MIN <= len(pw) <= PASS_MAX:
+        return "short"
+    if any(not (c.isalpha() or c in "0123456789" or c in PASS_SIGNS) for c in pw):
+        return "signs"
+    if not (any(c in "0123456789" for c in pw) and any(c.islower() for c in pw) and any(c.isupper() for c in pw)):
+        return "kinds"
+    low = pw.lower()
+    easy = PASS_COMMON | {x for x in (login, "".join(c for c in login if c.isalpha())) if len(x) > 2}
+    letters = lambda s: "".join(c for c in s if c.isalpha())
+    ends = low.strip("0123456789" + PASS_SIGNS)                    # the digits at the ends are digits, those inside stand for letters
+    if len(set(low)) < 5 or "12345678" in low or "87654321" in low or {letters(low), letters(ends.translate(PASS_LEET)), letters(low.translate(PASS_LEET))} & easy:
+        return "common"
+    return ""
+# ---- end of the rules ----
+
+
+# the same rules for the browser: it says what is wrong before the form is sent
+PASS_PATTERN = (r"(?=.*[0-9])(?=.*\p{Ll})(?=.*\p{Lu})[\p{L}0-9" + "".join("\\" + c if c in r"()[]{}/-\|^" else c for c in PASS_SIGNS) + "]{10,256}")
+
+
+def pass_rules():
+    return T("Від 10 символів: хоча б одна велика літера, одна маленька й одна цифра. Зі знаків можна лише {0}", PASS_SIGNS)
+
+
+def pass_words(flaw):
+    return {"short": T("Пароль має містити від 10 до 256 символів."), "kinds": T("У паролі має бути хоча б одна цифра, одна маленька й одна велика літера."),
+            "signs": T("У паролі є пробіл або недозволений знак. Можна літери, цифри та {0}", PASS_SIGNS),
+            "common": T("Цей пароль занадто простий і поширений. Придумайте інший."), "differ": T("Паролі не збігаються. Введіть новий пароль двічі однаково.")}[flaw]
+
+
 def hash_password(pw):
     """PBKDF2-SHA512 in the format Authelia reads ($pbkdf2-sha512$rounds$salt$hash): the standard library only."""
     salt = os.urandom(16)
@@ -3073,13 +3124,13 @@ def read_password(a):
     """The password comes on stdin (the panel and scripts), never in the command line; without it a random one."""
     if getattr(a, "password_stdin", False):
         pw = sys.stdin.readline().rstrip("\r\n")
-        if len(pw) < 10:
-            die(T("Пароль: щонайменше 10 символів"))
-        if len(pw) > 256:
-            die(T("Пароль задовгий"))
+        if flaw := pass_flaw(pw, getattr(a, "name", None) or ""):
+            die(pass_words(flaw))
         return pw, False
     import secrets
-    return secrets.token_urlsafe(12), True
+    while pass_flaw(pw := secrets.token_urlsafe(12)):
+        pass
+    return pw, True
 
 
 def yq(v):
@@ -3415,9 +3466,10 @@ def parse_phone(v):
 
 
 def sso_phone(st, name):
-    """Where to write to this person: their own number, or else the one of a key of theirs."""
+    """Where to write to this person: their own number, or else the one of a key that is theirs alone. The number of a key with
+    several owners may be somebody else's, and with a code or a link sent there they could sign in as this person."""
     return sso_users(st).get(name, {}).get("phone") or next(
-        (c["phone"] for _, c in sorted(st["clients"].items()) if name in key_owners(c) and c["status"] == "active" and c.get("phone")), "")
+        (c["phone"] for _, c in sorted(st["clients"].items()) if key_owners(c) == [name] and c["status"] == "active" and c.get("phone")), "")
 
 
 def check_email(st, name, email):
@@ -4354,7 +4406,7 @@ details{grid-column:1/-1;border-top:1px dashed var(--line);margin-top:8px;paddin
 form{display:grid;gap:10px;max-width:520px;padding:14px;border-radius:11px;background:var(--hover);text-align:left}form p{color:var(--soft);font-size:13.5px}
 label{display:grid;gap:5px;font-weight:550;font-size:13.5px}select,textarea,input:not([type=hidden]){font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:9px;padding:8px 11px;width:100%}
 textarea{min-height:64px;resize:vertical;font-weight:400}input{min-height:42px}.pass{margin-top:14px;max-width:420px}
-.err{display:none;margin-top:12px;padding:9px 12px;border-radius:9px;background:color-mix(in srgb,var(--bad) 10%,var(--card));color:var(--bad);font-size:14px}.err:target{display:block}form .btn{justify-self:start}
+.err{display:none;margin-top:12px;padding:9px 12px;border-radius:9px;background:color-mix(in srgb,var(--bad) 10%,var(--card));color:var(--bad);font-size:14px}.err:target{display:block}.rule{margin:0;font-size:13px;color:var(--soft);overflow-wrap:anywhere}form .btn{justify-self:start}
 .empty{margin-top:16px;padding:28px;border:1px dashed var(--line);border-radius:13px;background:var(--card);color:var(--soft);text-align:center}
 @media (max-width:640px){.who{display:none}h1{font-size:24px}.bar{padding:10px 14px}main{padding:22px 14px 40px}.grid{grid-template-columns:1fr}.box{padding:15px 15px 16px}.btn{min-height:42px}
 .row{grid-template-columns:1fr}.acts{justify-content:stretch}.acts>details,.note .do>details{flex:1}.acts summary.btn,.note summary.btn{width:100%}.row>.badge{justify-self:start}form .btn{width:100%}}
@@ -4525,7 +4577,7 @@ def portal_password(st, e):
     if not (st.get("sso") or {}).get("managed"):
         return ""
     return (f'<section class="box" id="password"><h2>{e(T("Мій пароль"))}</h2><p>{e(T("Після зміни вхід на всіх пристроях закриється, і ви увійдете з новим паролем."))}</p>'
-            f'{pass_errors("pass-", "wrong", "short", "later", "busy")}<form class="pass" method="post" action="/ask"><input type="hidden" name="kind" value="password">'
+            f'{pass_errors("pass-", *PASS_FLAWS, "wrong", "later", "busy")}<form class="pass" method="post" action="/ask"><input type="hidden" name="kind" value="password">'
             f'<label>{e(T("Теперішній пароль"))}<input type="password" name="old" required maxlength="256" autocomplete="current-password"></label>{pass_fields()}'
             f'<button class="btn info">{e(T("Змінити пароль"))}</button></form></section>')
 
@@ -9782,11 +9834,14 @@ def quoted(v):
     return f"«{v}»" if v else T("Без коментаря.")
 
 
-def ask_phone(st, r):
-    """The key whose number gets the answer: the key asked about, or any key of the person that has one."""
+def ask_to(st, r):
+    """Who gets the answer: {"client": the key with the number} or {"user": the person, by the number in their SSO profile}."""
     if r["kind"] != "site":
-        return r["name"]
-    return next((n for n, c in sorted(st["clients"].items()) if r["user"] in key_owners(c) and c["status"] == "active" and c.get("phone")), None)
+        return {"client": r["name"]}
+    if sso_users(st).get(r["user"], {}).get("phone"):
+        return {"user": r["user"]}
+    mine = [(len(key_owners(c)), n) for n, c in st["clients"].items() if r["user"] in key_owners(c) and c["status"] == "active" and c.get("phone")]
+    return {"client": min(mine)[1] if mine else None}           # their own key rather than a shared one
 
 
 def ask_add(st, q, t):
@@ -10003,10 +10058,10 @@ def cmd_request_approve(a):
             authelia_apply(st)
         save(st)
         apply(st, wg=kind != "site")
-        words, client = ask_words(st, r, term=term, note=T("Ключ вимкнено.")), ask_phone(st, r)
+        words, to = ask_words(st, r, term=term, note=T("Ключ вимкнено.")), ask_to(st, r)
     if kind == "lost":
         tell("off.off", {"ip": words["ip"]}, "access", name, owner=False)
-    tell({"site": "ans.yes", "extend": "ans.more", "lost": "ans.lost"}[kind], words, "access", client, link=f"/s/{name}" if kind == "site" else None)
+    tell({"site": "ans.yes", "extend": "ans.more", "lost": "ans.lost"}[kind], words, "access", link=f"/s/{name}" if kind == "site" else None, **to)
     print({"site": T("Доступ до {0} відкрито: {1}, {2}", words["addr"], words["who"], term), "extend": T("Ключ {0} продовжено, {1}", name, term),
            "lost": T("Ключ {0} вимкнено", name)}[kind])
 
@@ -10019,8 +10074,8 @@ def cmd_request_refuse(a):
         r.update(state="no", done=now(), answer=text)
         save(st)
         write_portal(st)
-        words, client, kind = ask_words(st, r, note=quoted(text) if text else ""), ask_phone(st, r), r["kind"]
-    tell({"site": "ans.no", "extend": "ans.nomore", "lost": "ans.lost"}[kind], words, "access", client, link=f"/s/{r['name']}" if kind == "site" else None)
+        words, to, kind = ask_words(st, r, note=quoted(text) if text else ""), ask_to(st, r), r["kind"]
+    tell({"site": "ans.no", "extend": "ans.nomore", "lost": "ans.lost"}[kind], words, "access", link=f"/s/{r['name']}" if kind == "site" else None, **to)
     print(T("Запит {0} закрито без змін", a.id))
 
 
@@ -10068,7 +10123,7 @@ def temp_over(st, t):
                 gone |= {(o, site) for o in key_owners(c)} or {(k, site)}
     for who, site in sorted(gone):
         r = {"kind": "site", "user": who, "name": site}
-        out.append(ev("ans.end", ask_words(st, r), "access", ask_phone(st, r), link=f"/s/{site}"))
+        out.append(ev("ans.end", ask_words(st, r), "access", link=f"/s/{site}", **ask_to(st, r)))
     if oidc_policies(st) != before:
         authelia_apply(st)
     return out

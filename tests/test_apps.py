@@ -75,7 +75,7 @@ def test_pages_of_the_panel(panel):
     st, _, t, _ = c.req("GET", "/apps")
     assert st == 200 and "Disabled" in t
     panel.hub.run("site", "add", "auth", "http://127.0.0.1:9091")
-    panel.hub.run("sso", "user", "add", "anna", "--password-stdin", input="long-enough-password\n")
+    panel.hub.run("sso", "user", "add", "anna", "--password-stdin", input="Long-enough-pass7\n")
     panel.hub.run("sso", "oidc", "on")
     st, _, t, _ = c.req("POST", "/apps", {"csrf": tok, "act": "add", "id": "gitea", "name": "Git & Co", "kind": "secret", "redirects": "https://git.example.net/cb", "url": "javascript:x"})
     assert st == 200 and "Address of the application: https" in t and "Git &amp; Co" in t and "https://git.example.net/cb" in t, "what was typed stays"

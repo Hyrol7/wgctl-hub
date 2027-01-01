@@ -116,7 +116,7 @@ def test_a_dead_redis_is_said_aloud(wg, monkeypatch, capsys):
 
 
 def test_on_and_off(hub_en):
-    hub_en.run("sso", "user", "add", "anna", "--password-stdin", input="long-enough-password\n")
+    hub_en.run("sso", "user", "add", "anna", "--password-stdin", input="Long-enough-pass7\n")
     base, unit = hub_en.root / "etc/authelia/wgctl.yml", hub_en.root / "etc/systemd/system/wgctl-sessions.service"
     drop = hub_en.root / "etc/systemd/system/authelia.service.d/wgctl-oidc.conf"
     hub_en.run("sso", "sessions", "on")
@@ -131,7 +131,7 @@ def test_on_and_off(hub_en):
 
 
 def test_own_redis_of_the_owner_is_left_alone(hub_en):
-    hub_en.run("sso", "user", "add", "anna", "--password-stdin", input="long-enough-password\n")
+    hub_en.run("sso", "user", "add", "anna", "--password-stdin", input="Long-enough-pass7\n")
     p = hub_en.root / "etc/authelia/configuration.yml"
     p.write_text("session:\n  redis:\n    host: 127.0.0.1\n")
     assert "redis" in hub_en.run("sso", "sessions", "on", ok=False).stderr
@@ -142,7 +142,7 @@ def test_panel(panel):
     h, c = panel.hub, Client(panel)
     c.login()
     tok = c.csrf(c.req("GET", "/users")[2])
-    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "password": "long-enough-password"})
+    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "password": "Long-enough-pass7"})
     t = c.req("GET", "/users/anna")[2]
     assert "Sign out everywhere" in t and "All SSO users sign in again" in t
     c.req("POST", "/users/anna", {"csrf": tok, "act": "signout"})
@@ -174,7 +174,7 @@ def test_blocked_people(panel):
     h, c = panel.hub, Client(panel)
     c.login()
     for n in ("anna", "bob", "carl", "dave"):
-        h.run("sso", "user", "add", n, "--password-stdin", input="long-enough-password\n")
+        h.run("sso", "user", "add", n, "--password-stdin", input="Long-enough-pass7\n")
     who = lambda: {u["name"]: u["blocked"] for u in json.loads(h.run("sso", "user", "list", "--json").stdout) if u["blocked"]}
     assert who() == {}                                             # no database yet
     ban(h, [("anna", 600, 0), ("bob", -5, 0), ("carl", 600, 1), ("dave", None, 0), ("nobody", 600, 0)])
@@ -191,7 +191,7 @@ def test_blocked_people(panel):
 
 
 def test_a_new_admin_has_a_second_factor(hub_en):
-    add = lambda n, *x: hub_en.run("sso", "user", "add", n, "--password-stdin", *x, input="long-enough-password\n")
+    add = lambda n, *x: hub_en.run("sso", "user", "add", n, "--password-stdin", *x, input="Long-enough-pass7\n")
     mfa = lambda: {u["name"]: u["mfa"] for u in json.loads(hub_en.run("sso", "user", "list", "--json").stdout)}
     add("anna", "--role", "admin")
     add("old", "--role", "admin")
@@ -255,7 +255,7 @@ def test_sites_open_now(wg):
 
 
 def test_page_without_redis(panel):
-    panel.hub.run("sso", "user", "add", "anna", "--password-stdin", input="long-enough-password\n")
+    panel.hub.run("sso", "user", "add", "anna", "--password-stdin", input="Long-enough-pass7\n")
     c = Client(panel)
     c.login()
     st, _, t, _ = c.req("GET", "/users/anna")
@@ -275,7 +275,7 @@ def test_reading_never_clears_the_cache(panel):
 
 def test_looking_leaves_no_trace_in_the_journal(panel):
     """Opening pages only reads: nothing of it may look like a change made by the admin."""
-    panel.hub.run("sso", "user", "add", "anna", "--password-stdin", input="long-enough-password\n")
+    panel.hub.run("sso", "user", "add", "anna", "--password-stdin", input="Long-enough-pass7\n")
     c = Client(panel)
     c.login()
     c.req("GET", "/")

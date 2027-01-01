@@ -27,7 +27,7 @@ def cards(hub, user):
 
 def setup(hub):
     for u, extra in (("olena", ["--role", "admin"]), ("taras", []), ("ira", ["--role", "viewer", "--groups", "team"])):
-        hub.run("sso", "user", "add", u, "--password-stdin", *extra, input="correct horse battery\n")
+        hub.run("sso", "user", "add", u, "--password-stdin", *extra, input="Correct-horse-77\n")
     hub.run("location", "add", "home", "--title", "Home", "--networks", "192.168.1.0/24")
     hub.run("site", "add", "auth", "http://127.0.0.1:9091")
     for n, url in (("nas", "http://192.168.1.10:5000"), ("wiki", "http://127.0.0.1:8800"), ("grafana", "http://127.0.0.1:8801"),
@@ -96,7 +96,7 @@ def test_portal_page_is_self_contained_and_escaped(hub_en):
     assert "&lt;Ira &amp; co&gt;" in p and "<Ira" not in p and "Files &lt;b&gt;here&lt;/b&gt;" in p
     assert not re.search(r'<script\b|<link (?!rel="icon" type="image/svg\+xml" href="data:)|src="http|url\(http', p), "no scripts and nothing from other hosts"
     assert 'href="https://auth.example.org/logout?rd=' in p and '<meta name="robots" content="noindex">' in p
-    hub_en.run("sso", "user", "add", "nobody", "--password-stdin", input="correct horse battery\n")
+    hub_en.run("sso", "user", "add", "nobody", "--password-stdin", input="Correct-horse-77\n")
     assert list(cards(hub_en, "nobody")) == ["blog"], "a user with nothing still sees the public sites"
     hub_en.run("site", "set", "blog", "--home", "off")
     assert "No site has been opened to you yet." in page(hub_en, "nobody")

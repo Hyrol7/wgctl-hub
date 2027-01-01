@@ -52,7 +52,7 @@ def demo(hub, empty=False):
     hub.run("site", "set", "wiki", "--note", "Team notes")
     for u, extra in (("olena", ["--role", "admin", "--display", "Olena"]), ("taras", ["--display", "Taras"]),
                      ("ira", ["--role", "viewer", "--groups", "family", "--display", "Ira"])):
-        hub.run("sso", "user", "add", u, "--password-stdin", *extra, input="demo password only\n")
+        hub.run("sso", "user", "add", u, "--password-stdin", *extra, input="Demo-password-only-7\n")
     hub.run("site", "set", "wiki", "--sso", "on", "--sso-groups", "editors")
     hub.run("site", "revoke", "wiki", "*")
     hub.run("site", "grant", "wiki", "olena", "--role", "admin", "--groups", "editors")

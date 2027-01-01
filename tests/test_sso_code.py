@@ -5,6 +5,7 @@ import time
 
 from conftest import Client
 from test_notify import apply, sent, setup_notify
+from test_portal import setup
 
 NOTE = """Date: 2026-12-28 19:13:34.4620428 +0000 UTC m=+27.8
 Recipient: {%s %s}
@@ -35,7 +36,7 @@ def note(hub, code, email="anna@example.org", name="Anna", age=0):
 
 
 def user(hub, name="anna", *extra):
-    hub.run("sso", "user", "add", name, "--password-stdin", *extra, input="long-enough-password\n")
+    hub.run("sso", "user", "add", name, "--password-stdin", *extra, input="Long-enough-pass7\n")
 
 
 def waiting(hub, name="anna"):
@@ -79,6 +80,18 @@ def test_number_of_a_key_is_used(hub_en):
     note(hub_en, "KH6ZDWAA")
     hub_en.run("sso", "code")
     assert "+380671112255" in [m[0] for m in to_people(hub_en)]
+
+
+def test_number_of_a_shared_key_is_not_used(hub_en):
+    """It may be the number of the other owner, who could then sign in as taras."""
+    setup(hub_en)
+    setup_notify(hub_en)
+    hub_en.run("add", "pad", "--phone", "+380671112255")
+    hub_en.run("set", "pad", "--owner-add", "ira", "--owner-add", "taras")
+    note(hub_en, "KH6ZDWAA", email="taras@example.org")
+    hub_en.run("sso", "code")
+    assert waiting(hub_en, "taras")["code"] == "KH6ZDWAA" and "/join/" in hub_en.run("sso", "user", "invite", "taras").stdout
+    assert not to_people(hub_en)
 
 
 def test_without_a_number_or_signal_the_panel_has_it(hub_en):
@@ -134,7 +147,7 @@ def test_panel(panel):
     h, c = panel.hub, Client(panel)
     c.login()
     tok = c.csrf(c.req("GET", "/users")[2])
-    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "password": "long-enough-password", "phone": "+380 67 111 22 33"})
+    c.req("POST", "/users", {"csrf": tok, "act": "add", "name": "anna", "password": "Long-enough-pass7", "phone": "+380 67 111 22 33"})
     assert h.state()["sso"]["users"]["anna"]["phone"] == "+380671112233"
     t = c.req("GET", "/users/anna")[2]
     assert "+380671112233" in t and "waits for the code" not in t
