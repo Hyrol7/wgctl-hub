@@ -9182,7 +9182,7 @@ def apply_net(st):
     if "networks" in st:
         net_confs(st)
     if not net_ready():
-        return
+        return net_forwarding(False)            # e.g. an older nftables.conf came back from a backup
     new = render_net_nft(st)
     old = open(NET_NFT).read() if os.path.exists(NET_NFT) else None
     on = " accept" in new

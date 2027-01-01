@@ -184,6 +184,10 @@ def test_panel_pages(web):
     post("/nets", act="new", name="two", m="phone")
     post("/nets", act="rule", src="office:laptop", dst="two:*", p="ssh")
     assert hub.state()["net_joins"][0]["to_net"] == "two" and "/n/two" in c.req("GET", "/nets")[2]
+    for path in ("/n/office", "/n/two"):
+        assert "Rules with other networks" in c.req("GET", path)[2], path
+    home = c.req("GET", "/l/home")[2].split(">Home &lt;b&gt;<")[1]             # both ways: one line each
+    assert home.count("Can reach") == 1 and home.count("Reached by") == 1
     post("/n/office", act="done", who="laptop")
     post("/n/office", act="leave", m="home")
     assert hub.state()["networks"]["office"]["members"] == ["laptop"]
@@ -216,3 +220,15 @@ def test_setup_is_not_for_the_panel(web):
         assert a.call(["net", "list", "--json"])["rc"] == 0
     finally:
         a.stop()
+
+
+def test_forwarding_stops_when_the_chain_is_gone(hub):
+    setup(hub)
+    hub.run("net", "add", "n", "--members", "laptop,phone")
+    hub.run("net", "rule", "n", "laptop", "phone", "--ports", "22")
+    drop = hub.root / "etc/systemd/system/wg-quick@wg0.service.d/wgctl-net.conf"
+    conf = hub.root / "etc/nftables.conf"
+    assert drop.exists()
+    conf.write_text(conf.read_text().replace("jump wgctl_net", ""))      # an older file came back from a backup
+    hub.run("render")
+    assert not drop.exists()

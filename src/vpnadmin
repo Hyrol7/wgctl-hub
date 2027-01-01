@@ -3665,6 +3665,7 @@ class H(http.server.BaseHTTPRequestHandler):
         cut = lambda t, n: t if len(t) <= n else t[:n - 1] + "…"
         for n, (x, y) in xy.items():
             t, k, href = names.get(n, (n, "", ""))
+            k = T("локація") if href.count("/") == 2 and href.startswith("/l/") else k
             box = (f'<rect class="{"nloc" if href.startswith("/l/") else "nkey"}" x="{x - bw / 2:.0f}" y="{y - bh / 2:.0f}" width="{bw}" height="{bh}" rx="12"/>'
                    f'<text x="{x:.0f}" y="{y - 3:.0f}">{e(cut(t, 18))}</text><text class="s" x="{x:.0f}" y="{y + 14:.0f}">{e(cut(k, 24))}</text>')
             out.append(f'<a href="{href}">{box}</a>' if href else box)
@@ -3722,11 +3723,14 @@ class H(http.server.BaseHTTPRequestHandler):
                          crumb=f'<a href="/nets">{T("Мережі")}</a>')
         sides = [(k, t[0] + (f" ({t[1]})" if k != "*" else "")) for k, t in names.items()] if ms else []
         pic = self.net_map(rules, names, ms)
+        joins = [r for r in v["joins"] if name in (r["net"], r["to_net"])]
         out = f"<section>{self.net_setup_note(v)}</section>" if not v["ready"] else ""
         out += self.group(T("Доступ"), T("Хто, до кого й на яких портах."),
                           self.card(T("Хто кого бачить"), T("Стрілка показує, хто може почати з’єднання."), pic) if pic else "",
                           self.card(T("Правила"), T("Усе інше закрито. Натисніть напрямок, щоб його змінити."), self.net_rules(s, rules, names, base) if rules else
                                     f'<p class="muted">{T("Правил немає: учасники не бачать одне одного.")}</p>', self.go("#add-rule", T("Додати правило"), "add") if len(ms) > 0 else "", cid="rules"),
+                          self.card(T("Правила з іншими мережами"), T("Поєднують цю мережу з іншою."),
+                                    self.net_rules(s, joins, self.net_names(v["networks"]), base, {n["name"]: n["title"] for n in v["networks"]})) if joins else "",
                           self.modal("add-rule", T("Нове правило"), self.net_rule_form(s, sides, sides[1:] + sides[:1], base)) if sides else "",
                           self.net_check_card(base, sides) if rules else "")
         rows = mods = ""
@@ -3784,10 +3788,10 @@ class H(http.server.BaseHTTPRequestHandler):
             rows = ""
             for r in rules:
                 out, inn = (ours(r["from"]), ours(r["to"])) if not r.get("net") else (r["net"] == x["name"] and ours(r["from"]), r["to_net"] == x["name"] and ours(r["to"]))
-                for yes, other in ((out or inn and r["both"], r["to"] if out else r["from"]), (inn or out and r["both"], r["from"] if inn else r["to"])):
+                for yes, label, other in ((out or inn and r["both"], T("Може до"), r["to"] if out else r["from"]),
+                                          (inn or out and r["both"], T("До нього може"), r["from"] if inn else r["to"])):
                     if yes:
-                        first = other == (r["to"] if out else r["from"]) and (out or r["both"])
-                        rows += f'<div class="ln"><span class="when">{T("Може до") if first else T("До нього може")}</span><span>{e(names.get(other, (other,))[0])}</span><span class="mms">{self.ports_html(r["ports"])}</span></div>'
+                        rows += f'<div class="ln"><span class="when">{label}</span><span>{e(names.get(other, (other,))[0])}</span><span class="mms">{self.ports_html(r["ports"])}</span></div>'
             cards += self.card(e(x["title"]), "", f'<div class="lines">{rows}</div>' if rows else f'<p class="muted">{T("Правил для нього немає: усе закрито.")}</p>', self.go(f'/n/{x["name"]}', T("Відкрити мережу")))
         if me["due"]:
             cards += self.card(T("Конфіг для мереж"), T("Конфіг на пристрої ще не знає адрес цієї мережі."), "", self.go("#net-how", T("Оновити"), "warn")) + \
