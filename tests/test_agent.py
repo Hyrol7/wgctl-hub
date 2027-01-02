@@ -32,6 +32,7 @@ check = A["check"]
     ["sso", "user", "list", "--json"], ["sso", "oidc", "--json"], ["sso", "portal", "on"],
     ["sso", "oidc", "client", "add", "grafana", "--name=Grafana", "--redirect=https://a/cb", "--redirect=https://b/cb"],
     ["config", "--panel-idle", "30", "--panel-max", "7"], ["notify", "set", "--connect", "on", "--group=none"],
+    ["net", "pause", "office"], ["net", "traffic", "--range", "7d", "--json"], ["net", "rule", "office", "pc", "nas", "--ports=22", "--for=1h"],
     ["backup", "run", "--signal"], ["event", "--cat", "security", "--level", "warning", "--icon=🛡", "--", "-5 failed logins"],
 ])
 def test_panel_operations_are_allowed(argv):
@@ -54,6 +55,7 @@ def test_stdin_where_the_command_reads_it(argv, stdin):
     ["sso", "--backend=127.0.0.1:9999"], ["sso", "user", "import", "--force"],
     # options the panel never passes, abbreviations argparse would expand
     ["sso", "--back=1.2.3.4:1"], ["add", "pc", "--key", "x"], ["add", "pc", "--qr"], ["set", "pc", "--sites", "*"],
+    ["net", "setup", "-y"], ["net", "pause", "--yes"], ["net", "pause", "a", "b"], ["net", "traffic", "x"],
     ["list", "--all"], ["show", "pc", "--js"], ["access", "apply", "--dry-run"],
     # argv injection: a positional that is really an option, a value that is the next option, "--" tricks
     ["set", "--admin", "on"], ["show", "-y"], ["set", "pc", "--note", "--admin=on"], ["revoke", "pc", "-y=1"],

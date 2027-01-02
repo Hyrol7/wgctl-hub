@@ -47,6 +47,8 @@ var gone=function(n){return n&&n.nodeType===1&&n.classList.contains('gone')};
 var words=function(s){return s.replace(/\d+/g,'')};
 var morph=function(a,b){
 if(a.nodeType!==1){if(a.data!==b.data){var tick=L.ago&&a.data.indexOf(L.ago)>=0&&b.data.indexOf(L.ago)>=0;a.data=b.data;delete a._at;if(!tick)flash(a.parentNode)}return}
+/* drawn by map.js: only its data comes from the server */
+if(a.hasAttribute('data-own')&&b.hasAttribute('data-own')){if(b.hasAttribute('data-net'))a.setAttribute('data-net',b.getAttribute('data-net'));return}
 if(a.dataset&&a.dataset.dirty||a.nodeType===1&&a.hasAttribute('data-lv')&&a.getAttribute('data-lv')===b.getAttribute('data-lv'))return;
 if(a._loaded&&b.hasAttribute('data-lazy'))return;
 if(a.nodeName==='DIALOG'&&a.open&&$('[data-dirty]',a))return;
@@ -172,7 +174,7 @@ d.addEventListener('visibilitychange',function(){if(bare||!body.hasAttribute('da
 /* ---- live data: one connection for a visible page; numbers change in place, the page is re-read when the hub's data changed ---- */
 var src=null,live=0,ver=null,heard=0,tries=0,due=0,P={};WG.live=P;
 var unit=function(v){var u=['B','KiB','MiB','GiB','TiB'],i=0;while(v>=1000&&i<4){v/=1024;i++}return (i?v.toFixed(v<10?1:0):Math.round(v))+' '+u[i]+L.ps};
-var speed=function(k){if(k!=='*')return P[k]&&[P[k][3],P[k][4]];var a=0,b=0,n=0;Object.keys(P).forEach(function(x){if(x[0]!=='c')return;n++;a+=P[x][3];b+=P[x][4]});return n?[a,b]:null};WG.speed=speed;WG.unit=unit;
+var speed=function(k){if(k!=='*')return P[k]&&[P[k][3],P[k][4]];var a=0,b=0,n=0;Object.keys(P).forEach(function(x){if(x[0]!=='c')return;n++;a+=P[x][3];b+=P[x][4]});return n?[a,b]:null};WG.speed=speed;WG.unit=unit;WG.on=function(){return live===1};
 var glue=function(n){return unit(n).replace(' ','\u00a0').replace('/','/\u2060')};
 /* ↓ what the hub receives, ↑ what it sends, as in the tables */
 WG.show=function(){$$('[data-lv]').forEach(function(e){var k=e.getAttribute('data-lv'),v=live===1&&speed(k),t=v&&(k==='*'||v[0]+v[1]>0)?'↓\u00a0'+glue(v[0])+'  ↑\u00a0'+glue(v[1]):'';if(e.textContent!==t)e.textContent=t})};
@@ -186,7 +188,7 @@ src.addEventListener('bye',function(){unplug();d.dispatchEvent(new Event('wg:bye
 src.onerror=function(){unplug();if(live!==-1){live=-1;WG.show();next()}setTimeout(plug,Math.min(60000,2000*Math.pow(2,tries++)))}};
 d.addEventListener('wg:lost',function(){bare=true;unplug()});
 /* the last minute of traffic, and the links of the map: a lane per direction, wider and quicker with more traffic */
-var H={},MIN=60,calm=matchMedia('(prefers-reduced-motion:reduce)');
+var H=WG.hist={},MIN=60,calm=matchMedia('(prefers-reduced-motion:reduce)');
 var spark=function(box,q){var top=Math.max.apply(0,q.map(function(p){return Math.max(p[0],p[1])}).concat(2000));
 $$('path',box).forEach(function(p,i){p.setAttribute('d',q.map(function(v,j){return (j?'L':'M')+((MIN-q.length+j)*300/(MIN-1)).toFixed(1)+' '+(32-30*v[i]/top).toFixed(1)}).join(''))})};
 var lanes=function(tick){$$('.flow').forEach(function(l){var s=live===1&&speed(l.getAttribute('data-flow')),v=s?s[+l.getAttribute('data-i')]:0;

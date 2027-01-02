@@ -141,10 +141,43 @@ def demo_life(hub):
                         "-keyout", os.devnull, "-out", str(crt / "wildcard_.example.org.crt")], check=True, capture_output=True)
 
 
+def demo_nets(hub):
+    """Two networks with rules; what nftables would say about their traffic comes from a file."""
+    hub.run("add", "olena-phone", "--sites", "nas,photos")
+    hub.set_online("olena-phone", "198.51.100.31:42100", age=40)
+    hub.set_online("work-laptop", "198.51.100.32:42200", age=40)
+    (hub.root / "etc/nftables.conf").write_text((Path(__file__).resolve().parent.parent / "templates/nftables.conf.in").read_text())
+    hub.env["WGCTL_ALLOW_NOTTY"] = "1"
+    hub.run("net", "setup", "-y")
+    hub.run("net", "add", "home-office", "--title", "Home and office", "--members", "olena-mac,work-laptop,home,office")
+    hub.run("net", "add", "family", "--title", "Family", "--members", "olena-phone,family-tablet,home")
+    for a in (("home-office", "olena-mac", "home", "--ports", "any"), ("home-office", "olena-mac", "office", "--ports", "ssh,rdp"), ("home-office", "work-laptop", "office", "--ports", "files"),
+              ("family", "*", "home", "--ports", "web"), ("family", "olena-phone", "family-tablet", "--ports", "files", "--both")):
+        hub.run("net", "rule", *a)
+    for who in ("olena-mac", "work-laptop", "olena-phone", "family-tablet", "home", "office"):
+        hub.run("net", "done", who)
+    nft_file(hub, 1)
+    hub.run("monitor")
+
+
+def nft_file(hub, n):
+    """n seconds of traffic by the rules 1-5."""
+    ip = {k: v["ip"] for k, v in hub.state()["clients"].items()}
+    tried = {"elem": {"val": {"concat": [ip["family-tablet"], ip["olena-phone"], "tcp", 22]}, "expires": 86400 - 300, "counter": {"packets": 3, "bytes": 180}}}
+    f = hub.root / "nft.json"
+    new = f.with_name("nft.new")
+    new.write_text(json.dumps({"nftables": [{"counter": {"name": f"wgctl_r{i}{d}", "bytes": int(n * v)}} for i, both in
+                                            enumerate(((90e3, 2.4e6), (30e3, 410e3), (700e3, 60e3), (20e3, 950e3), (5e3, 120e3)), 1) for d, v in zip("ab", both)]
+                                           + [{"set": {"name": "wgctl_denied", "elem": [tried]}}]}))
+    new.replace(f)
+    hub.env["WGCTL_NFT_JSON"] = str(f)
+
+
 def run_traffic(hub, stop):
     """Counters that grow while the pictures are taken, so the map and the tables show live speeds."""
-    dump, rnd = hub.root / "dump", random.Random(3)
+    dump, rnd, t = hub.root / "dump", random.Random(3), time.time()
     while not stop.wait(.5):
+        nft_file(hub, 2 + time.time() - t)
         rows = [ln.split("\t") for ln in dump.read_text().splitlines()]
         for r in rows:
             if len(r) > 6 and r[4] not in ("0", "(none)") and r[6].isdigit():
@@ -260,6 +293,7 @@ def main():
         web = None
         if a.docs:
             demo_life(hub)
+            demo_nets(hub)
             web = demo_home(hub)
         if a.empty:
             hub.run("add", "admin-phone", "--admin")

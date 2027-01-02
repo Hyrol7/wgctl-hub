@@ -1,6 +1,8 @@
 """Networks: direct access between keys and locations, by rules only (wgctl net)."""
+import html
 import json
 import re
+import socket
 
 import pytest
 from conftest import Client, Panel
@@ -159,6 +161,7 @@ def test_router_commands(hub_en):
 @pytest.fixture
 def web(hub_en):
     setup(hub_en)
+    nft_json(hub_en, {})                                 # before the panel starts: its agent takes the environment from here
     p = Panel(hub_en)
     c = Client(p)
     c.login()
@@ -288,3 +291,164 @@ def test_empty_list_of_sites_means_none(hub):
     hub.run("location", "device-set", "home", "pc", "--sites", "")
     st = hub.state()
     assert st["clients"]["laptop"]["sites"] == st["locations"]["home"]["sites"] == st["locations"]["home"]["devices"]["pc"]["sites"] == []
+
+
+def nft_json(hub, counters, denied=()):
+    """What `nft -j list` would say: {"5a": bytes}, [(from, to, proto, port, packets, seconds ago)]."""
+    f = hub.root / "nft.json"
+    elem = [{"elem": {"val": {"concat": [a, b, proto, port]}, "expires": 86400 - ago, "counter": {"packets": n, "bytes": 60 * n}}} for a, b, proto, port, n, ago in denied]
+    f.write_text(json.dumps({"nftables": [{"counter": {"name": f"wgctl_r{k}", "bytes": v, "packets": 1}} for k, v in counters.items()]
+                             + [{"set": {"name": "wgctl_denied", "elem": elem}}, {"set": {"name": "wgctl_denied_ping"}}]}))
+    hub.env["WGCTL_NFT_JSON"] = str(f)
+
+
+def traffic(hub, *a):
+    return json.loads(hub.run("net", "traffic", "--json", *a).stdout)
+
+
+def test_pause_closes_and_keeps_rules_and_configs(hub_en):
+    setup(hub_en)
+    hub_en.run("net", "add", "office", "--members", "laptop,home")
+    hub_en.run("net", "add", "lab", "--members", "phone")
+    hub_en.run("net", "rule", "office", "laptop", "home", "--ports", "22")
+    hub_en.run("net", "rule", "office", "laptop", "phone", "--to-net", "lab", "--ports", "80")
+    was = conf(hub_en, "laptop")
+    hub_en.run("net", "pause", "office")
+    assert chain(hub_en) == [] and conf(hub_en, "laptop") == was, "a pause must not ask to change configs"
+    got = check(hub_en, "laptop", "192.168.1.5", "22")
+    assert not got["ok"] and "pause" in got["why"]
+    assert "pause" not in check(hub_en, "phone", "192.168.1.5", "22")["why"]
+    assert hub_en.run("net", "pause", "office", ok=False).returncode
+    hub_en.run("net", "resume", "office")
+    assert len(chain(hub_en)) == 2 and check(hub_en, "laptop", "phone", "80")["ok"]
+    hub_en.run("net", "pause", "lab")
+    assert len(chain(hub_en)) == 1 and not check(hub_en, "laptop", "phone", "80")["ok"], "either side's pause closes a rule between networks"
+
+
+def test_rule_for_a_time(hub_en):
+    setup(hub_en)
+    hub_en.run("net", "add", "office", "--members", "laptop,phone")
+    hub_en.run("net", "rule", "office", "laptop", "phone", "--ports", "22", "--for", "1h")
+    [r] = hub_en.state()["networks"]["office"]["rules"]
+    assert 3500 < r["until"] - r["created"] <= 3600 and len(chain(hub_en)) == 1
+    hub_en.run("net", "rule", "office", "laptop", "phone", "--ports", "22", "--for", "7d")
+    [r2] = hub_en.state()["networks"]["office"]["rules"]
+    assert r2["id"] == r["id"] and r2["until"] > r["until"], "the same access for another time is the same rule"
+    for bad in ("0m", "5", "1y", "400d", "-1h", "99999d"):
+        assert hub_en.run("net", "rule", "office", "phone", "laptop", "--ports", "22", f"--for={bad}", ok=False).returncode, bad
+    st = hub_en.state()
+    st["networks"]["office"]["rules"][0]["until"] = 1000
+    hub_en.save_state(st) if hasattr(hub_en, "save_state") else (hub_en.root / "etc/wgctl/state.json").write_text(json.dumps(st))
+    assert not check(hub_en, "laptop", "phone", "22")["ok"] and chain(hub_en) == [], "closed even before the monitor"
+    hub_en.run("monitor")
+    assert hub_en.state()["networks"]["office"]["rules"] == []
+    assert "laptop -> phone" in hub_en.run("log", "--json").stdout
+
+
+def test_traffic_and_refused(hub_en):
+    setup(hub_en)
+    hub_en.run("net", "add", "office", "--members", "laptop,phone,home")
+    hub_en.run("net", "rule", "office", "laptop", "phone", "--ports", "22", "--both")
+    hub_en.run("net", "rule", "office", "laptop", "home", "--ports", "80")
+    text = "\n".join(chain(hub_en))
+    assert 'original : "wgctl_r1a", reply : "wgctl_r1b"' in text and 'original : "wgctl_r1b", reply : "wgctl_r1a"' in text
+    assert hub_en.read("/etc/nftables.d/wgctl-net.nft").index("counter wgctl_r1a { }") < hub_en.read("/etc/nftables.d/wgctl-net.nft").index("chain wgctl_net")
+    la, ph = ip(hub_en, "laptop"), ip(hub_en, "phone")
+    nft_json(hub_en, {"1a": 1000, "1b": 50, "2a": 0, "2b": 0, "9a": 7},
+             [(la, ph, "tcp", 3389, 3, 60), (la, ph, "tcp", 22, 1, 90), (ph, "192.168.1.7", "udp", 53, 1, 5), ("10.9.9.9", ph, "tcp", 1, 1, 7)])
+    hub_en.run("monitor")
+    nft_json(hub_en, {"1a": 1500, "1b": 20}, [(la, ph, "tcp", 3389, 3, 60), (la, ph, "tcp", 22, 1, 90), (ph, "192.168.1.7", "udp", 53, 1, 5)])
+    hub_en.run("monitor")
+    for rng in ("24h", "7d"):
+        v = traffic(hub_en, "--range", rng)
+        r = v["rules"]
+        assert r["1"]["used"] and not r["2"]["used"] and r["2"]["since"] and set(r) == {"1", "2"}
+        assert r["1"]["b"] in (20, 70), "a counter that went back starts again"
+        assert r["1"]["a"] in (500, 1500) and sum(p[1] for p in r["1"]["pts"]) == r["1"]["a"]
+    assert [(d["from"], d["to"], d["port"]) for d in v["denied"]] == [("phone", "home", "udp/53"), ("laptop", "phone", "tcp/3389")], "what a rule allows by now is not listed"
+    hub_en.run("net", "unrule", "1")
+    assert set(traffic(hub_en)["rules"]) == {"2"}
+
+
+def model(c):
+    """The data of the map on the overview; None while there are no networks."""
+    m = re.search(r'data-net="([^"]*)"', c.req("GET", "/")[2])
+    return json.loads(html.unescape(m.group(1))) if m else None
+
+
+def test_map_on_the_overview(web):
+    hub, c = web
+    assert model(c) is None, "without networks the overview is as before"
+    hub.run("net", "add", "office", "--title", '"><script>x</script>', "--members", "laptop,phone,home")
+    hub.run("net", "add", "lab", "--members", "other")
+    nft_json(hub, {"1a": 0, "1b": 0}, [(ip(hub, "phone"), ip(hub, "laptop"), "tcp", 22, 2, 30)])
+    c.req("POST", "/nets", {"csrf": c.csrf(c.req("GET", "/nets")[2]), "act": "rule", "src": "office:laptop", "dst": "lab:other", "p": "ssh"})
+    page, m = c.req("GET", "/")[2], model(c)
+    assert "<script>x" not in page and "/static/map.js?v=" in page
+    assert {n["n"]: n["m"] for n in m["nets"]} == {"office": ["laptop", "phone", "home"], "lab": ["other"]}
+    assert set(m["nodes"]) >= {"laptop", "phone", "other", "home", "shop"}
+    assert [(r["f"], r["t"], r["n"], r["m"]) for r in m["rules"]] == [("laptop", "other", "office", "lab")]
+    assert [(d["from"], d["to"], d["port"]) for d in m["tr"]["denied"]] == [("phone", "laptop", "tcp/22")]
+    assert "pts" not in m["tr"]["rules"]["1"], "the charts come only when asked for"
+    assert hub.state()["clients"]["laptop"]["pubkey"] not in page
+
+    def post(**d):
+        assert c.req("POST", "/", {"csrf": m["csrf"], **d})[0] in (302, 303), d
+
+    post(act="rule", src="office:phone", dst="office:laptop", p="ssh", term="1h")
+    [r] = hub.state()["networks"]["office"]["rules"]
+    assert r["until"] and r["ports"] == ["tcp/22"] and "to_net" not in r
+    assert model(c)["tr"]["denied"] == [], "allowed from the list: gone from it"
+    post(act="turn", id=str(r["id"]), both="1")
+    assert hub.state()["networks"]["office"]["rules"][0]["both"]
+    post(act="pause", net="office")
+    assert hub.state()["networks"]["office"]["paused"] and all(x["off"] for x in model(c)["rules"])
+    assert "Paused" in c.req("GET", "/n/office")[2]
+    post(act="resume", net="office")
+    post(act="join", net="lab", m="shop")
+    assert hub.state()["networks"]["lab"]["members"] == ["other", "shop"]
+    post(act="rule_rm", id=str(r["id"]))
+    was = hub.state()
+    assert was["networks"]["office"]["rules"] == [] and not was["networks"]["office"].get("paused")
+    for d in ({"act": "pause", "net": "--yes"}, {"act": "pause", "net": "ghost"}, {"act": "pause", "net": ["office", "lab"]}, {"act": "join", "net": "lab", "m": "--rm=other"}, {"act": "delete", "net": "lab"},
+              {"act": "rule", "src": "office:phone", "dst": "laptop", "p": "ssh"}, {"act": "rule", "src": "ghost:phone", "dst": "office:laptop", "p": "ssh"}, {"act": "rule_rm", "id": "x"}, {}):
+        post(**d)
+        assert hub.state() == was, d
+    assert c.req("POST", "/", {"act": "pause", "net": "office"})[0] == 403 and hub.state() == was
+
+
+def test_traffic_for_the_charts(web):
+    hub, c = web
+    hub.run("net", "add", "office", "--members", "laptop,phone")
+    hub.run("net", "rule", "office", "laptop", "phone", "--ports", "22")
+    for n in (100, 700):
+        nft_json(hub, {"1a": n, "1b": 2 * n})
+        hub.run("monitor")
+    for q, rng in (("", "24h"), ("?r=7d", "7d"), ("?r=--help", "24h")):
+        code, _, body = c.req("GET", "/api/traffic" + q)[:3]
+        v = json.loads(body)
+        assert code == 200 and v["range"] == rng and sum(p[1] for p in v["rules"]["1"]["pts"]) == v["rules"]["1"]["a"] > 0
+    assert Client(c.p).req("GET", "/api/traffic")[0] != 200, "only for those signed in"
+
+
+def test_rule_speed_in_the_live_stream(hub_en):
+    from conftest import Agent
+    setup(hub_en)
+    nft_json(hub_en, {"1a": 5, "1b": 7})
+
+    def first():
+        a = Agent(hub_en)
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(10)
+                s.connect(a.sock)
+                s.sendall(b'{"argv": ["live"]}')
+                s.shutdown(socket.SHUT_WR)
+                return json.loads(s.makefile("rb").readline())["p"]
+        finally:
+            a.stop()
+
+    assert not [k for k in first() if k.startswith("r/")], "no rules: nothing is asked of nftables"
+    hub_en.run("net", "add", "office", "--members", "laptop,phone")
+    hub_en.run("net", "rule", "office", "laptop", "phone", "--ports", "22")
+    assert first()["r/1"] == [0, 5, 7]

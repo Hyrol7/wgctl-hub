@@ -16,7 +16,7 @@ pip install pytest pytest-xdist pyflakes
 python3 -m pytest -q -n auto tests        # a throw-away hub in a temp dir; no root, no WireGuard needed
 pyflakes src/wgctl src/vpnadmin src/wgctl-agent src/wgctl-ask tools/*.py tests/*.py
 shellcheck install.sh uninstall.sh src/wgctl-update tests/caddy_validate.sh tests/nft_check.sh
-node --check share/static/app.js
+node --check share/static/app.js && node --check share/static/map.js
 python3 tools/i18n.py check
 ```
 
